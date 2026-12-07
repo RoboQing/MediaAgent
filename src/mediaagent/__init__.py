@@ -1,0 +1,1 @@
+"""MediaAgent application."""

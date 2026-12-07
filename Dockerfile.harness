@@ -1,0 +1,18 @@
+FROM node:24-bookworm-slim
+ARG ENGINE
+ARG HARNESS_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && test -n "$HARNESS_VERSION" \
+    && case "$ENGINE" in \
+         codex) package=@openai/codex ;; \
+         claude_code) package=@anthropic-ai/claude-code ;; \
+         deepseek_harness) package=@deepseek-ai/dsh ;; \
+         *) exit 1 ;; \
+       esac \
+    && npm install --omit=dev -g "$package@$HARNESS_VERSION" \
+    && npm cache clean --force
+COPY scripts/harness_runner.py /usr/local/lib/mediaagent/harness_runner.py
+ENV MEDIAAGENT_HARNESS=$ENGINE PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER 1000:1000
+ENTRYPOINT ["python3", "/usr/local/lib/mediaagent/harness_runner.py"]

@@ -1,0 +1,41 @@
+name: Publish Docker release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+  packages: write
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.repository.private == false && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check for an already published release
+        id: check
+        run: |
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [[ "$draft" == false ]]; then echo "done=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Build images, exercise entry points and package deployment
+        if: steps.check.outputs.done != 'true'
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          /usr/bin/python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
+          /usr/bin/python3 .github/release_images.py
+      - name: Publish release and installation bundle
+        if: steps.check.outputs.done != 'true'
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --title "MediaAgent $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" "MediaAgent-deploy-$TAG.tar.gz" "MediaAgent-deploy-$TAG.tar.gz.sha256" --clobber
+          gh release edit "$TAG" --draft=false

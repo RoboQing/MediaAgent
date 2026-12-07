@@ -1,0 +1,146 @@
+[sources]
+nas1 = "/srv/storage/nas1/downloads"
+nas2 = "/srv/storage/nas2/downloads"
+archive = "/srv/storage/archive"
+
+[library]
+path = "/srv/storage/library"
+link_mode = "symlink"
+# Metadata language of the whole library (TMDB lookups, names, expected TMM scraper language).
+# language = "zh-CN"
+# Seed NFOs with the verified TMDB id; defaults to on when [tmm] is configured.
+# seed_nfo = true
+
+# When filename-rule identifications need confirmation by the intelligence backend.
+# [recognition]
+# verify = "auto"   # auto | always | never
+
+[state]
+path = "./state"
+
+# Create these files on the actual filesystems before first use.
+[mount_markers]
+nas1 = ".mediaagent-online"
+nas2 = ".mediaagent-online"
+archive = ".mediaagent-online"
+library = ".mediaagent-online"
+
+[automation]
+mode = "plan"
+scan_sources = []
+# approval = "manual"
+# execution = "dry_run"
+
+# [[automation.triggers]]
+# event = "download_completed"
+# instance = "nas1"
+# category = "anime"
+# tags = ["preview"]
+# approval = "auto"
+# execution = "dry_run"
+
+[permissions]
+create_links = false
+migrate_links = false
+scrape_metadata = false
+refresh_plex = false
+copy_subtitles = false
+submit_downloads = false
+
+[qbittorrent.nas1]
+url = "http://qbittorrent.example.invalid:8080"
+# category = "media"
+username_env = "QBIT_NAS1_USER"
+password_env = "QBIT_NAS1_PASSWORD"
+# Replace /downloads with the save-path prefix reported by the NAS qBittorrent API.
+mappings = [{ remote = "/downloads", source = "nas1" }]
+
+# [tmdb]
+# token_env = "TMDB_READ_TOKEN"
+# language = "zh-CN"
+# include_adult = false          # true lets searches find titles TMDB marks as adult
+
+# [tmm]
+# executable = "/opt/tmm/tinyMediaManager"
+# timeout = 600
+
+# [plex]
+# url = "http://plex:32400"
+# token_env = "PLEX_TOKEN"
+# visible_root = "/srv/storage/library"
+# sections = { movie = 1, tv = 2 }
+
+# [intelligence]
+# default = "local"
+
+# [intelligence.backends.local]
+# type = "model_api"
+# provider = "ollama"
+# url = "http://localhost:11434/v1"
+# model = "your-model"
+
+# [resource_source]
+# url = "https://resources.example.invalid"
+# token_env = "RESOURCE_SOURCE_TOKEN"
+
+# For a running tinyMediaManager v5.3.5+ use HTTP settings instead of the CLI
+[tmm]
+url = "http://host.docker.internal:7878"
+key_env = "TMM_API_KEY"
+# Set this when TMM sees the same library at a different absolute path.
+# visible_root = '/path/to/library/as-seen-by-tmm'
+# For Windows TMM, a TOML literal string can hold its UNC library root.
+
+# Explicit, authorized download submission
+# [download_policy]
+# instance = "nas1"
+# save_path = "/downloads"
+# max_bytes = 50000000000
+# reserve_bytes = 10000000000
+# qualities = ["1080p", "2160p"]
+# timeout_hours = 168
+
+# Optional authenticated Streamable HTTP MCP
+# [mcp]
+# bind = "0.0.0.0"
+# port = 8765
+# token_env = "MEDIAAGENT_MCP_TOKEN"
+# allowed_hosts = ["localhost:8765", "127.0.0.1:8765"]
+# tls_certificate = "/run/secrets/mcp_cert"
+# tls_key = "/run/secrets/mcp_key"
+
+# Ordered named destinations within the library root. First match wins.
+# [[destinations]]
+# name = "Anime"
+# type = "tv"
+# source = "nas1"
+# path = "anime/Series"
+
+# [[destinations]]
+# name = "Movies"
+# type = "movie"
+# path = "Movies"
+
+# [goals]
+# default = "dsh"
+# mcp_url = "https://goal-mcp:8765/mcp"
+#
+# [goals.backends.dsh]
+# url = "http://harness-dsh:8786"
+# key_env = "MEDIAAGENT_DSH_RUNNER_KEY"
+# timeout = 420
+#
+# [goals.backends.codex]
+# url = "http://harness-codex:8786"
+# key_env = "MEDIAAGENT_CODEX_RUNNER_KEY"
+#
+# [goals.backends.claude]
+# url = "http://harness-claude:8786"
+# key_env = "MEDIAAGENT_CLAUDE_RUNNER_KEY"
+#
+# [goal_mcp]
+# bind = "0.0.0.0"
+# port = 8765
+# allowed_hosts = ["goal-mcp:8765"]
+# tls_certificate = "/run/secrets/mcp_cert"
+# tls_key = "/run/secrets/mcp_key"

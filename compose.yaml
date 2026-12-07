@@ -1,0 +1,167 @@
+x-mediaagent: &mediaagent
+  image: mediaagent:local
+  build:
+    context: .
+    target: runtime
+    args:
+      PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
+  user: "${MEDIAAGENT_UID:-1000}:${MEDIAAGENT_GID:-1000}"
+  init: true
+  read_only: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+  environment:
+    MEDIAAGENT_SECRET_DIR: /run/mediaagent-secrets
+  env_file:
+    - .env
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - &config-volume
+      type: bind
+      source: ./config.toml
+      target: /config/config.toml
+      read_only: true
+      bind: {create_host_path: false}
+    - &state-volume
+      type: bind
+      source: ./state
+      target: /config/state
+      bind: {create_host_path: false}
+    - &private-volume
+      type: bind
+      source: ./private
+      target: /run/mediaagent-secrets
+      bind: {create_host_path: false}
+    - type: bind
+      source: /srv/storage/nas1
+      target: /srv/storage/nas1
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: /srv/storage/nas2
+      target: /srv/storage/nas2
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: /srv/storage/archive
+      target: /srv/storage/archive
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: /srv/storage/library
+      target: /srv/storage/library
+      bind: {create_host_path: false}
+
+x-harness-runner: &harness-runner
+  init: true
+  read_only: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
+  networks: [goal-runners, harness-egress]
+  volumes:
+    - type: bind
+      source: ./tls/ca.pem
+      target: /run/mediaagent-goal-ca.pem
+      read_only: true
+      bind: {create_host_path: false}
+
+x-harness-env: &harness-env
+  MEDIAAGENT_GOAL_MCP_URL: "${MEDIAAGENT_GOAL_MCP_URL:-https://goal-mcp:8765/mcp}"
+  MEDIAAGENT_HARNESS_CA: /run/mediaagent-goal-ca.pem
+
+services:
+  bootstrap:
+    <<: *mediaagent
+    profiles: [bootstrap]
+    volumes: [*config-volume, *state-volume, *private-volume]
+
+  mediaagent:
+    <<: *mediaagent
+
+  mcp:
+    <<: *mediaagent
+    profiles: [mcp]
+    command: ["mcp", "--transport", "http"]
+    ports: ["127.0.0.1:8765:8765"]
+    secrets:
+      - mcp_cert
+      - mcp_key
+
+  goal-mcp:
+    <<: *mediaagent
+    profiles: [goals]
+    command: ["mcp", "--transport", "goal-http"]
+    networks: [default, goal-runners]
+    secrets: [mcp_cert, mcp_key]
+
+  goal-worker:
+    <<: *mediaagent
+    profiles: [goals]
+    command: ["goals", "serve"]
+    networks: [default, goal-runners]
+
+  harness-codex:
+    <<: *harness-runner
+    profiles: [codex]
+    build:
+      context: .
+      dockerfile: Dockerfile.harness
+      args:
+        ENGINE: codex
+        HARNESS_VERSION: "${CODEX_HARNESS_VERSION:-0.154.0}"
+    environment:
+      <<: *harness-env
+      MEDIAAGENT_RUNNER_KEY: "${MEDIAAGENT_CODEX_RUNNER_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OPENAI_BASE_URL: "${OPENAI_BASE_URL:-}"
+      MEDIAAGENT_HARNESS_MODEL: "${CODEX_HARNESS_MODEL:-}"
+
+  harness-claude:
+    <<: *harness-runner
+    profiles: [claude]
+    build:
+      context: .
+      dockerfile: Dockerfile.harness
+      args:
+        ENGINE: claude_code
+        HARNESS_VERSION: "${CLAUDE_HARNESS_VERSION:-2.1.283}"
+    environment:
+      <<: *harness-env
+      MEDIAAGENT_RUNNER_KEY: "${MEDIAAGENT_CLAUDE_RUNNER_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      ANTHROPIC_BASE_URL: "${ANTHROPIC_BASE_URL:-}"
+      MEDIAAGENT_HARNESS_MODEL: "${CLAUDE_HARNESS_MODEL:-}"
+
+  harness-dsh:
+    <<: *harness-runner
+    profiles: [dsh]
+    # DSH loads its native helpers from its temporary cache.
+    tmpfs: ["/tmp:rw,nosuid,nodev,exec,size=256m"]
+    build:
+      context: .
+      dockerfile: Dockerfile.harness
+      args:
+        ENGINE: deepseek_harness
+        HARNESS_VERSION: "${DSH_HARNESS_VERSION:-0.2.1-rc.3}"
+    environment:
+      <<: *harness-env
+      MEDIAAGENT_RUNNER_KEY: "${MEDIAAGENT_DSH_RUNNER_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      DEEPSEEK_BASE_URL: "${DSH_MESSAGES_BASE_URL:-}"
+      DEEPSEEK_MODEL: "${DEEPSEEK_MODEL:-}"
+
+networks:
+  goal-runners:
+    internal: true
+  harness-egress: {}
+
+secrets:
+  mcp_cert:
+    file: ./tls/cert.pem
+  mcp_key:
+    file: ./tls/key.pem

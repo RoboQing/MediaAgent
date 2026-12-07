@@ -1,0 +1,202 @@
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+
+@dataclass(frozen=True)
+class MediaRef:
+    root: str
+    path: str
+    fingerprint: tuple[int, ...] | None = None
+    size: int | None = None
+    index: int | None = None
+
+    @classmethod
+    def from_record(cls, value):
+        fingerprint = value.get("fingerprint")
+        return cls(value["root"], value["path"], tuple(fingerprint) if fingerprint is not None else None,
+                   value.get("size"), value.get("index"))
+
+    def record(self):
+        value = {"root": self.root, "path": self.path}
+        if self.fingerprint is not None:
+            value["fingerprint"] = list(self.fingerprint)
+        if self.size is not None:
+            value["size"] = self.size
+        if self.index is not None:
+            value["index"] = self.index
+        return value
+
+
+class JobStatus(StrEnum):
+    READY = "READY"
+    RUNNING = "RUNNING"
+    WAITING_EVENT = "WAITING_EVENT"
+    NEEDS_INPUT = "NEEDS_INPUT"
+    NEEDS_APPROVAL = "NEEDS_APPROVAL"
+    DRY_RUN = "DRY_RUN"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class JobStep(StrEnum):
+    DOWNLOAD = "download"
+    DOWNLOAD_WAIT = "download_wait"
+    ADDED_WAIT = "added_wait"
+    PLAN = "plan"
+    APPLY = "apply"
+    SCRAPE = "scrape"
+    REFRESH = "refresh"
+    VERIFY = "verify"
+    DONE = "done"
+
+
+@dataclass(frozen=True)
+class TaskPolicy:
+    approval: str
+    execution: str
+    trigger: str = "legacy"
+
+    @classmethod
+    def from_record(cls, value):
+        return cls(value["approval"], value["execution"], value.get("trigger", "legacy"))
+
+    def record(self):
+        return {"approval": self.approval, "execution": self.execution, "trigger": self.trigger}
+
+
+@dataclass(frozen=True)
+class DownloadRequest:
+    resource_id: str
+    torrent_hash: str
+    size: int
+    instance: str
+    policy_version: str
+
+    @classmethod
+    def from_record(cls, value):
+        if "resource_id" not in value:
+            return None
+        return cls(value["resource_id"], value["hash"], value["size"], value["instance"], value["policy"])
+
+    def record(self):
+        return {"resource_id": self.resource_id, "hash": self.torrent_hash, "size": self.size,
+                "instance": self.instance, "policy": self.policy_version}
+
+
+@dataclass(frozen=True)
+class TaskPayload:
+    files: tuple[MediaRef, ...] = ()
+    policy: TaskPolicy | None = None
+    download: dict[str, Any] | None = None
+    added: dict[str, Any] | None = None
+    request: DownloadRequest | None = None
+
+    @classmethod
+    def from_record(cls, value):
+        policy = value.get("task_policy")
+        return cls(tuple(MediaRef.from_record(file) for file in value.get("files", ())),
+                   TaskPolicy.from_record(policy) if policy else None, value.get("download"),
+                   value.get("added"), DownloadRequest.from_record(value))
+
+    def refs(self):
+        return [item.record() for item in self.files]
+
+    def record(self):
+        value = {"files": self.refs()}
+        if self.policy is not None:
+            value["task_policy"] = self.policy.record()
+        if self.download is not None:
+            value["download"] = self.download
+        if self.added is not None:
+            value["added"] = self.added
+        if self.request is not None:
+            value.update(self.request.record())
+        return value
+
+
+@dataclass(frozen=True)
+class Job:
+    id: str
+    goal: str
+    task: TaskPayload
+    status: JobStatus
+    step: JobStep
+    plan_id: str | None
+    attempts: int
+    created: float
+
+    @classmethod
+    def from_record(cls, value):
+        return cls(value["id"], value["goal"], TaskPayload.from_record(value["body"]), JobStatus(value["status"]),
+                   JobStep(value["step"]), value["plan"], value["attempts"], value["created"])
+
+
+@dataclass(frozen=True)
+class MediaIdentity:
+    kind: str
+    tmdb_id: int
+    title: str
+    year: int
+    season: int | None = None
+    episodes: tuple[int, ...] = ()
+    aliases: tuple[str, ...] = ()
+    edition: str | None = None
+
+    @classmethod
+    def from_record(cls, row):
+        return cls(row["type"], row["tmdb_id"], row["title"], row["year"], row.get("season"),
+                   tuple(row.get("episodes", ())), tuple(row.get("aliases", ())), row.get("edition"))
+
+    def record(self):
+        value = {"type": self.kind, "tmdb_id": self.tmdb_id, "title": self.title, "year": self.year}
+        if self.season is not None:
+            value.update(season=self.season, episodes=list(self.episodes))
+        if self.aliases:
+            value["aliases"] = list(self.aliases)
+        if self.edition is not None:
+            value["edition"] = self.edition
+        return value
+
+
+@dataclass(frozen=True)
+class ExcludedWork:
+    kind: str
+    tmdb_id: int
+
+
+@dataclass(frozen=True)
+class LinkItem:
+    root: str
+    source: str
+    target: str
+    mode: str
+    fingerprint: tuple[int, ...]
+    details: dict[str, Any]
+
+    @classmethod
+    def from_record(cls, value):
+        return cls(value["root"], value["source"], value["target"], value["mode"], tuple(value["fingerprint"]),
+                   {key: item for key, item in value.items()
+                    if key not in ("root", "source", "target", "mode", "fingerprint")})
+
+    def record(self):
+        return {"root": self.root, "source": self.source, "target": self.target, "mode": self.mode,
+                "fingerprint": list(self.fingerprint), **self.details}
+
+
+@dataclass(frozen=True)
+class LinkPlan:
+    id: str
+    kind: str
+    status: str
+    policy: str
+    storage: str | None
+    items: tuple[LinkItem, ...]
+    operations: dict[int, str]
+
+    @classmethod
+    def from_record(cls, value):
+        return cls(value["id"], value["kind"], value["status"], value["policy"], value.get("storage"),
+                   tuple(map(LinkItem.from_record, value["items"])), value["operations"])
