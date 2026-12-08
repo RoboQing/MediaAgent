@@ -128,6 +128,7 @@ CAPABILITY_DESCRIPTIONS = {
     "notify_download": "处理指定种子的完成通知，返回对应的整理任务。",
     "probe_source_media": "读取最多四个指定源视频的时长、章节和轨道信息。",
     "probe_subtitle_tracks": "检查媒体库视频的内嵌字幕轨。",
+    "propose_credential_rotation": "为已有集成生成使用新凭据引用的提案，供管理员录入、验证和批准。",
     "propose_service": "提出一项配置变更，供管理员核对和批准。",
     "propose_subtitles": "根据字幕来源、目标视频和语言生成复制计划。",
     "queue_harness_goal": "将当前聊天目标按本轮执行策略交给 harness。",

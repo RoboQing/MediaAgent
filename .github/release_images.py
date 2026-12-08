@@ -1,4 +1,5 @@
 """Build, smoke-test and publish the four source-tagged Docker images for a release."""
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -10,26 +11,33 @@ import tarfile
 import tempfile
 import tomllib
 
-import yaml
+PLATFORMS = ("linux/amd64", "linux/arm64")
+DIGEST = r"sha256:[0-9a-f]{64}"
+REVISION_LABEL = "org.opencontainers.image.revision"
 
 
 def docker(*args, **kwargs):
     return subprocess.run(["docker", *args], check=True, text=True, **kwargs)
 
 
-def bundle(compose, refs, tag):
+def pinned_compose(source, refs):
+    compose = deepcopy(source)
     for service, spec in compose["services"].items():
         spec.pop("build")
         spec["image"] = refs[service] if service.startswith("harness-") else refs["mediaagent"]
     compose["x-mediaagent"].pop("build")
     compose["x-mediaagent"]["image"] = refs["mediaagent"]
+    return compose
+
+
+def bundle(compose_yaml, tag):
     filename = Path(f"MediaAgent-deploy-{tag}.tar.gz")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "MediaAgent"
         folder.mkdir()
         for name in (".env.example", "config.example.toml", "LICENSE", "NOTICE", "README.md"):
             shutil.copyfile(name, folder / name)
-        (folder / "compose.yaml").write_text(yaml.safe_dump(compose, allow_unicode=True, sort_keys=False))
+        (folder / "compose.yaml").write_text(compose_yaml)
         shutil.copyfile(folder / ".env.example", folder / ".env")
         subprocess.run(["docker", "compose", "--profile", "*", "config", "--quiet"], cwd=folder, check=True)
         (folder / ".env").unlink()
@@ -39,22 +47,86 @@ def bundle(compose, refs, tag):
         hashlib.sha256(filename.read_bytes()).hexdigest() + "  " + filename.name + "\n")
 
 
-def build_image(args, target, revision, repo, version):
-    docker("build", *args, "--label", f"org.opencontainers.image.revision={revision}",
+def check_version(tag, version):
+    if tag != f"v{version}" or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise SystemExit("Expected vMAJOR.MINOR.PATCH matching project.version")
+
+
+def index_digest(summary):
+    # Only the unindented Digest header describes the object addressed by the tag.
+    match = re.search(rf"^Digest:[ \t]+({DIGEST})[ \t]*$", summary, re.M)
+    if not match:
+        raise SystemExit("Missing top-level digest in imagetools inspect output")
+    return match.group(1)
+
+
+def lookup_digest(ref, *, allow_new_package=False):
+    result = subprocess.run(["docker", "buildx", "imagetools", "inspect", ref],
+                            text=True, capture_output=True)
+    if result.returncode == 0:
+        return index_digest(result.stdout)
+    error = result.stderr.lower()
+    if re.search(r"denied|unauthorized|forbidden", error):
+        # GHCR can deny reads before the first candidate push creates the package.
+        if allow_new_package:
+            return None
+    elif "manifest unknown" in error or "name unknown" in error or f"{ref}: not found" in error:
+        return None
+    raise SystemExit(f"Cannot check {ref}: {result.stderr.strip()}")
+
+
+def platform_digests(manifest, target):
+    children = {}
+    if "manifests" not in manifest:
+        raise SystemExit(f"{target} is a single-platform image. Keep the tag intact and release a new version.")
+    for child in manifest["manifests"]:
+        platform = child.get("platform", {})
+        name = f"{platform.get('os')}/{platform.get('architecture')}"
+        kind = child.get("annotations", {}).get("vnd.docker.reference.type")
+        if kind == "attestation-manifest" and name == "unknown/unknown":
+            continue
+        if name not in PLATFORMS or name in children or not re.fullmatch(DIGEST, child.get("digest", "")):
+            raise SystemExit(f"Unexpected or invalid platform manifest for {name} in {target}")
+        children[name] = child["digest"]
+    if children.keys() != set(PLATFORMS):
+        raise SystemExit(f"{target} must include both {', '.join(PLATFORMS)}. Release a new version for an existing tag.")
+    return children
+
+
+def check_revision(labels, revision, target, platform):
+    if (labels or {}).get(REVISION_LABEL) != revision:
+        raise SystemExit(f"Refusing to publish {target}: revision label mismatch for {platform}")
+
+
+def build_image(args, candidate, revision, repo, version):
+    docker("buildx", "build", "--platform", ",".join(PLATFORMS), "--push", *args,
+           "--label", f"{REVISION_LABEL}={revision}",
            "--label", f"org.opencontainers.image.source=https://github.com/{repo}",
-           "--label", f"org.opencontainers.image.version={version}", "-t", target, ".")
+           "--label", f"org.opencontainers.image.version={version}", "-t", candidate, ".")
+
+
+def smoke_test(image, digest, target, revision, program):
+    raw = docker("buildx", "imagetools", "inspect", "--raw", f"{image}@{digest}", capture_output=True)
+    for platform, child in platform_digests(json.loads(raw.stdout), target).items():
+        ref = f"{image}@{child}"
+        docker("pull", "--platform", platform, ref)
+        labels = docker("image", "inspect", "--format", "{{json .Config.Labels}}", ref, capture_output=True)
+        check_revision(json.loads(labels.stdout), revision, target, platform)
+        command = ["--entrypoint", program, ref, "--version"] if program else [ref, "--help"]
+        docker("run", "--rm", "--network", "none", "--platform", platform, *command)
 
 
 def main():
+    import yaml
+
     tag = os.environ["GITHUB_REF_NAME"]
     revision = os.environ["GITHUB_SHA"]
     repo = os.environ["GITHUB_REPOSITORY"]
     version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
-    if tag != f"v{version}" or not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise SystemExit("Expected vMAJOR.MINOR.PATCH matching project.version")
+    check_version(tag, version)
     image = "ghcr.io/" + repo.lower()
     compose = yaml.safe_load(Path("compose.yaml").read_text())
-    builds = {"mediaagent": (version, ["--target", "runtime"], ["--help"])}
+    builds = {"mediaagent": (version, ["--target", "runtime"], None)}
     programs = {"codex": "codex", "claude_code": "claude", "deepseek_harness": "dsh"}
     for name, spec in compose["services"].items():
         if not name.startswith("harness-"):
@@ -65,45 +137,32 @@ def main():
         pinned = re.fullmatch(r"\$\{[A-Z_]+:-([^}]+)\}", settings["args"]["HARNESS_VERSION"]).group(1)
         args = ["-f", settings["dockerfile"], "--build-arg", "ENGINE=" + engine,
                 "--build-arg", "HARNESS_VERSION=" + pinned]
-        builds[name] = (f"{name}-{version}", args, ["--entrypoint", programs[engine]])
+        builds[name] = (f"{name}-{version}", args, programs[engine])
     refs = {}
-    pending = {}
-    for name, (label, args, check) in builds.items():
+    targets = {}
+    for name, (label, args, program) in builds.items():
         target = f"{image}:{label}"
-        pull = subprocess.run(["docker", "pull", target], text=True, capture_output=True)
-        # GHCR can deny a pull before a new package exists. Establish the package
-        # under a commit-specific tag and check the version again before publishing.
-        built = False
-        if name == "mediaagent" and pull.returncode and re.search(r"denied|unauthorized", pull.stderr, re.I):
-            candidate = f"{image}:build-{revision}"
+        digest = lookup_digest(target, allow_new_package=name == "mediaagent")
+        if digest is None:
+            candidate = f"{image}:build-{name}-{revision}"
             build_image(args, candidate, revision, repo, version)
-            docker("run", "--rm", "--network", "none", candidate, "--help")
-            docker("push", candidate)
-            docker("tag", candidate, target)
-            built = True
-            pull = subprocess.run(["docker", "pull", target], text=True, capture_output=True)
-        if pull.returncode == 0:
-            labels = json.loads(docker("image", "inspect", target, "--format", "{{json .Config.Labels}}",
-                                      capture_output=True).stdout) or {}
-            if labels.get("org.opencontainers.image.revision") != revision:
-                raise SystemExit(f"Refusing to overwrite existing tag {target}")
-        elif re.search(r"manifest unknown|name unknown|not found", pull.stderr, re.I):
-            if not built:
-                build_image(args, target, revision, repo, version)
-            pending[name] = target
-        else:
-            raise SystemExit(f"Cannot check {target}: {pull.stderr}")
-        if name == "mediaagent":
-            docker("run", "--rm", "--network", "none", target, *check)
-        else:
-            docker("run", "--rm", "--network", "none", *check, target, "--version")
-    for target in pending.values():
-        docker("push", target)
-    for name, (label, _, _) in builds.items():
-        digests = json.loads(docker("image", "inspect", f"{image}:{label}", "--format",
-                                    "{{json .RepoDigests}}", capture_output=True).stdout)
-        refs[name] = next(ref for ref in digests if ref.startswith(image + "@sha256:"))
-    bundle(compose, refs, tag)
+            # Retry after the candidate push with normal, fail-closed registry checks.
+            digest = lookup_digest(target) or lookup_digest(candidate)
+            if digest is None:
+                raise SystemExit(f"Missing candidate {candidate} after push")
+        smoke_test(image, digest, target, revision, program)
+        refs[name] = f"{image}@{digest}"
+        targets[target] = digest
+
+    # All eight entry points have passed. Promote the exact tested indexes.
+    for target, digest in targets.items():
+        current = lookup_digest(target)
+        if current is None:
+            docker("buildx", "imagetools", "create", "--tag", target, f"{image}@{digest}")
+            current = lookup_digest(target)
+        if current != digest:
+            raise SystemExit(f"Release tag {target} differs from the tested index {digest}")
+    bundle(yaml.safe_dump(pinned_compose(compose, refs), allow_unicode=True, sort_keys=False), tag)
 
 
 if __name__ == "__main__":

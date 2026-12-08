@@ -196,12 +196,15 @@ def parse_destinations(rules):
 class Config:
     def __init__(self, filename):
         self.filename = Path(filename).absolute()
-        with self.filename.open("rb") as handle:
-            self.base = tomllib.load(handle)
+        self.base = self.read_base()
         self.configure({})
 
-    def configure(self, services):
-        data = deepcopy(self.base)
+    def read_base(self):
+        with self.filename.open("rb") as handle:
+            return tomllib.load(handle)
+
+    def effective_data(self, services, *, from_disk=False):
+        data = self.read_base() if from_disk else deepcopy(self.base)
         for item in services.values():
             kind, settings = item["kind"], item["settings"]
             if kind == "qbittorrent":
@@ -215,7 +218,10 @@ class Config:
                 data[kind] = settings["rules"]
             else:
                 data[kind] = settings
-        self.data = data
+        return data
+
+    def configure(self, services):
+        self.data = data = self.effective_data(services)
 
         def local(value):
             return (self.filename.parent / value).absolute()

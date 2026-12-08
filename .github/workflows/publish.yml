@@ -35,6 +35,10 @@ jobs:
             found { print; if (NF && $0 != heading) body = 1 }
             END { if (!body) exit 1 }
           ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md" || { echo "::error::CHANGELOG.md has no section for $TAG"; exit 1; }
+      - uses: docker/setup-qemu-action@v3
+        if: steps.check.outputs.done != 'true'
+      - uses: docker/setup-buildx-action@v3
+        if: steps.check.outputs.done != 'true'
       - name: Build images, exercise entry points and package deployment
         if: steps.check.outputs.done != 'true'
         run: |

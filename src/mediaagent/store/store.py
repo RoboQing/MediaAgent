@@ -266,8 +266,9 @@ class Store:
     def remember(self, scope, value):
         self.remember_many([(scope, value)])
 
-    def remember_many(self, entries):
+    def remember_many(self, entries, *, forget=()):
         with self.connect() as db:
+            db.executemany("DELETE FROM memory WHERE scope=?", ((scope,) for scope in forget))
             db.executemany("INSERT OR REPLACE INTO memory VALUES (?, ?, ?)",
                            ((scope, encode(value), time.time()) for scope, value in entries))
 

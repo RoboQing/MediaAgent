@@ -125,7 +125,7 @@ submit_downloads = false  # 提交授权下载
 | 环境变量 | `key_env = "TMM_API_KEY"` 等 `*_env` 键 | `.env`，由 Compose 注入容器 |
 | 凭据文件 | `key_file = "引用名"` 等 `*_file` 键 | `private/引用名`，容器内 `/run/mediaagent-secrets/引用名` |
 
-登录 WebUI 后，可向 `POST /api/private/{reference}` 提交仅含 `value` 字符串的 JSON。引用必须属于当前待批准的配置提案。响应只返回引用和 `provided: true`。查看 `get_setup_proposal` 或 `list_setup_proposals` 的 `credentials` 可得知每个字段的引用和录入状态。`provided` 表示凭据目录下已有非空普通文件，符号链接不算，连接验证在批准时进行。
+登录 WebUI 后，可向 `POST /api/private/{reference}` 提交仅含 `value` 字符串的 JSON。引用必须属于当前待批准的配置提案。向生效配置正在使用的引用提交值时，服务器会返回 HTTP 409 和 `invalid_state`。响应只返回引用和 `provided: true`。查看 `get_setup_proposal` 或 `list_setup_proposals` 的 `credentials` 可得知每个字段的引用和录入状态。`provided` 表示凭据目录下已有非空普通文件，符号链接不算，连接验证在批准时进行。`in_use` 表示生效配置正在使用该引用。聊天只为待批准提案中 `provided` 和 `in_use` 都为 `false` 的字段显示输入框。
 
 也可以用交互终端录入，输入不回显、不进入命令历史：
 
@@ -134,6 +134,16 @@ docker compose exec mediaagent mediaagent private-input 引用名
 ```
 
 `private-input` 只接受符合配置提案引用格式的名称（形如 `tmm_default_<12 位十六进制>_key`），请使用提案中给出的引用名；它只检查格式，不核对提案是否存在。命令必须在交互终端中运行。值写入 `private` 目录，不经过聊天、MCP 或数据库。
+
+**对正在使用的引用运行 `private-input` 会立即替换线上凭据文件。** 集成下次读取该文件时就会使用新值。此操作跳过连接验证，回滚提案也无法找回被覆盖的文件内容。
+
+要先验证再切换，可以在聊天中说“请更换 nas1 的 qBittorrent 密码”，或运行：
+
+```sh
+mediaagent call propose_credential_rotation --args '{"kind":"qbittorrent","name":"nas1"}'
+```
+
+更换提案为该集成的所有凭据生成新引用。qBittorrent 需要重新录入用户名和密码，TMM 需要 API 密钥，Plex 需要令牌。在 WebUI 凭据卡片中填写新值，或对**新引用**运行 `private-input`。管理员调用 `approve_setup` 后，MediaAgent 使用新凭据验证连接，成功后才切换引用。验证失败时仍使用旧配置。调用 `rollback_setup` 会恢复原配置和原凭据引用，旧文件保留在凭据目录中。
 
 ## 方式二：通过聊天生成配置
 
@@ -151,7 +161,7 @@ docker compose exec bootstrap mediaagent chat '我要接入另一台主机上的
 - 回复中的 `session` 用于继续同一段对话（`--session SESSION`）；相同的 `session` 和 `--turn` 可用于重试同一轮，不会重复执行。`steps` 记录这一轮实际调用的工具和创建的任务或提案 ID。
 - 聊天可以提出下载器、TMM、Plex、存储、路径证据、自动化、整理目的地和权限的配置提案。聊天不会索要密码或令牌，也不能批准提案。
 
-提案生成后，先检查 `before` 和 `after`，再按提案中的凭据文件引用录入凭据，最后批准：
+提案生成后，先检查 `before` 和 `after`，再为尚未提供且未在使用的引用录入凭据，最后批准：
 
 ```sh
 mediaagent call get_setup_proposal --args '{"proposal_id":"PROPOSAL_ID"}'

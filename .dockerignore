@@ -12,6 +12,7 @@
 !scripts/harness_runner.py
 
 # Development image targets: test, eval and pal-probe
+!.github/release_images.py
 !tests/test*.py
 !tests/evaluation/*.py
 !tests/e2e/mediaagent.toml

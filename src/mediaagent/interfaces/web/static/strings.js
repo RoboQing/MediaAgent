@@ -38,7 +38,6 @@ const strings = {
   credentialHint: '凭据直接保存到服务器，AI 助手不可见，提案仍需批准。',
   saveCredential: '保存',
   credentialSaved: '已保存',
-  confirmCredential: '重新确认',
   credentialMissing: '提案尚未确认收到此凭据，请重新录入。',
   goals: '目标',
   settings: '设置',
@@ -126,6 +125,7 @@ const labels = {
   },
   message: {
     'Invalid username or password': '用户名或密码错误',
+    'Credential is in use. Propose a credential change instead.': '凭据正在使用。请先提出更换凭据的配置提案。',
     'Invalid current password': '当前密码错误',
     'Invalid setup code': '设置码无效',
     'Use a password of at least 10 characters': strings.minLength,
@@ -164,6 +164,7 @@ const toolLabels = {
   probe_source_media: '检查源媒体信息',
   probe_subtitle_tracks: '检查字幕轨道',
   propose_service: '生成配置提案',
+  propose_credential_rotation: '生成凭据更换提案',
   propose_subtitles: '生成字幕提案',
   queue_harness_goal: '提交目标',
   search_metadata: '查询 TMDB',

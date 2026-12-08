@@ -4,7 +4,7 @@ MediaAgent 以 Docker Compose 方式运行在 Linux NAS 或 Linux 服务器上�
 
 ## 准备条件
 
-- Linux 主机，安装 Docker Engine 和 Docker Compose。发布的镜像为 Linux amd64。
+- Linux 主机，安装 Docker Engine 和 Docker Compose。发布镜像支持 `linux/amd64` 和 `linux/arm64`。ARM NAS 和运行 64 位 Linux 的树莓派可使用同一个部署包，Docker 会自动选择对应架构的镜像。
 - 下载目录与媒体库所在的存储。默认使用符号链接建库；改用硬链接时，源文件与媒体库必须在同一个可写挂载中。
 - TMDB 读取令牌（v4 Read Access Token），用于识别和核验作品。
 - 可选：qBittorrent Web UI、TMM（推荐 v5.3.5 或更高版本并开启 HTTP API）、Plex，以及一个模型 API（OpenAI 兼容接口、Ollama 或 Anthropic）。

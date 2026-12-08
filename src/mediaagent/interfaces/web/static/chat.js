@@ -168,7 +168,8 @@ function Turn({ turn, session, retry, sending, signal }) {
     return () => { clearTimeout(timer); stop(); };
   }, [session, turn.id]);
 
-  const proposals = new Set(events.filter(e => e.type === 'tool_finished' && e.tool === 'propose_service'
+  const proposals = new Set(events.filter(e => e.type === 'tool_finished'
+    && ['propose_service', 'propose_credential_rotation'].includes(e.tool)
     && typeof e.result?.id === 'string').map(e => e.result.id));
   const first = events.find(event => event.type === 'turn_started');
   const last = events.at(-1);

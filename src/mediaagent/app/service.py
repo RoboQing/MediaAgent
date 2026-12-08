@@ -46,6 +46,7 @@ class Service(ConfigurationService, InspectionService, DownloadService, Planning
         self.chat_workers = ChatWorkers()
         self.setup_active = {}
         self.config.active_setup = self.setup_active
+        self.retire_loaded_credentials()
         self.reload_setup()
         self.files = Files(config)
         self.executor = Executor(config, self.store, self.files)

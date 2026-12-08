@@ -9,16 +9,16 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
 from ..errors import AgentError
-from ..app.secrets import private_reference, write_private_value
+from ..app.secrets import private_reference
 from ..app.service import REGISTRY, Service
 
 
-def private_input(reference):
+def private_input(service, reference):
     """Read a credential from the operator's terminal without echo and store it."""
     private_reference(reference)
     if not sys.stdin.isatty():
         raise AgentError("invalid_arguments", "Private input requires an interactive terminal")
-    write_private_value(reference, getpass("Private value: "))
+    service.replace_private_credential(reference, getpass("Private value: "))
 
 
 def web_reset_password(service):
@@ -233,9 +233,6 @@ def main(argv=None):
     args = parser.parse_args(arguments)
     try:
         command = args.command
-        if command == "private-input":
-            private_input(args.reference)
-            return 0
         if command == "collect-mounts":
             from ..app.host import collect_mounts
             print(json.dumps(collect_mounts(args.storage, args.containers, args.docker), ensure_ascii=False, indent=2))
@@ -246,6 +243,9 @@ def main(argv=None):
             print(json.dumps({"path": str(path), **sample_signature(path)}, ensure_ascii=False, indent=2))
             return 0
         service = Service.from_file(args.config)
+        if command == "private-input":
+            private_input(service, args.reference)
+            return 0
         if command == "web":
             if args.action == "reset-password":
                 web_reset_password(service)

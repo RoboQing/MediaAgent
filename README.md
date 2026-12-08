@@ -26,7 +26,7 @@ MediaAgent 把下载完成的电影和剧集识别清楚，经你确认后以链
 
 ## 准备条件
 
-- 一台 Linux NAS 或服务器，安装 Docker Engine 和 Docker Compose（镜像为 Linux amd64）
+- 一台 Linux NAS 或服务器，安装 Docker Engine 和 Docker Compose（镜像支持 linux/amd64 和 linux/arm64，包括运行 64 位 Linux 的树莓派）
 - 下载目录和媒体库所在的存储
 - TMDB 读取令牌（用于识别）
 - qBittorrent（推荐）、TMM v5.3.5 或更高版本（HTTP API）、Plex

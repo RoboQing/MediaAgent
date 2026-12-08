@@ -1,5 +1,6 @@
 """HTTP client, service endpoints and credential references shared by the integration clients."""
 
+import http.client
 import http.cookiejar
 import json
 import os
@@ -28,7 +29,16 @@ class HTTP:
 
     def request(self, path, query=None, data=None, headers=None, method=None):
         url = self.url + path + ("?" + urlencode(query) if query else "")
-        request = Request(url, data=data, headers=headers or {}, method=method)
+        headers = headers or {}
+        # http.client encodes header values as Latin-1. Reject controls other than horizontal tab
+        # (including folded lines) before urllib can send or quote a credential in an error.
+        if any(not isinstance(value, str) or not re.fullmatch(r"[\t\x20-\x7e\xa0-\xff]*", value)
+               for value in headers.values()):
+            raise AgentError("configuration", "Invalid HTTP header value")
+        try:
+            request = Request(url, data=data, headers=headers, method=method)
+        except Exception:
+            raise AgentError("configuration", "Invalid HTTP request") from None
         try:
             with self.opener.open(request, timeout=self.timeout) as response:
                 payload = response.read(16 * 1024 * 1024 + 1)
@@ -36,8 +46,10 @@ class HTTP:
             if exc.code == 402:  # an exhausted balance or quota needs an operator, not quick retries
                 raise AgentError("remote_quota", "Service returned HTTP 402: balance or quota exhausted") from exc
             raise AgentError("remote_error", f"Service returned HTTP {exc.code}") from exc
-        except (URLError, TimeoutError, OSError) as exc:
-            raise AgentError("remote_unavailable", "Service did not respond") from exc
+        except (URLError, TimeoutError, OSError):
+            raise AgentError("remote_unavailable", "Service did not respond") from None
+        except (ValueError, TypeError, http.client.InvalidURL):
+            raise AgentError("configuration", "Invalid HTTP request") from None
         if len(payload) > 16 * 1024 * 1024:
             raise AgentError("remote_error", "Service response exceeded size limit")
         return payload
@@ -53,11 +65,19 @@ class HTTP:
             raise AgentError("remote_error", "Service returned invalid JSON") from exc
 
 
+def secret_directory():
+    return Path(os.environ.get("MEDIAAGENT_SECRET_DIR", "/run/secrets"))
+
+
+def secret_path(filename):
+    if not isinstance(filename, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,96}", filename):
+        raise AgentError("configuration", "Invalid secret reference")
+    return secret_directory() / filename
+
+
 def secret(settings, name):
     if filename := settings.get(f"{name}_file"):
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,96}", filename):
-            raise AgentError("configuration", "Invalid secret reference")
-        location = Path(os.environ.get("MEDIAAGENT_SECRET_DIR", "/run/secrets")) / filename
+        location = secret_path(filename)
         try:
             with location.open("rb") as handle:
                 value = handle.read(8193)

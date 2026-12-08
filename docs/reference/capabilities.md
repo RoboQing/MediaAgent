@@ -77,6 +77,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`notify_download`](#notify_download) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`probe_source_media`](#probe_source_media) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`probe_subtitle_tracks`](#probe_subtitle_tracks) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`propose_credential_rotation`](#propose_credential_rotation) | 提议 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`propose_service`](#propose_service) | 提议 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`propose_subtitles`](#propose_subtitles) | 提议 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`queue_harness_goal`](#queue_harness_goal) | 提议 | ✓ | ✓ |  | ✓ |  |  |
@@ -843,6 +844,17 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `video` | `string` | 是 |  |
+
+### `propose_credential_rotation`
+
+- 副作用：提议（`propose`）
+- 受众：`operator`、`web`、`mcp`、`chat`
+- 说明：为已有集成生成使用新凭据引用的提案，供管理员录入、验证和批准。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `kind` | `string` | 是 | `{"enum": ["qbittorrent", "tmm", "plex"]}` |
+| `name` | `string` | 是 |  |
 
 ### `propose_service`
 
