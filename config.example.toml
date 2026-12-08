@@ -29,7 +29,8 @@ library = ".mediaagent-online"
 mode = "plan"
 scan_sources = []
 # approval = "manual"
-# execution = "dry_run"
+# Tasks only preview by default. Set "apply" to create links once a task is approved.
+# execution = "dry_run"   # dry_run | apply
 
 # [[automation.triggers]]
 # event = "download_completed"
@@ -99,6 +100,22 @@ key_env = "TMM_API_KEY"
 # reserve_bytes = 10000000000
 # qualities = ["1080p", "2160p"]
 # timeout_hours = 168
+
+# The container listens on all interfaces. Compose publishes this HTTP port only on host loopback.
+# For remote access, use an SSH tunnel or a TLS reverse proxy. Include the browser host in allowed_hosts.
+[web]
+bind = "0.0.0.0"
+port = 8080
+allow_insecure_http = true
+# allowed_hosts = ["localhost:8080", "127.0.0.1:8080", "[::1]:8080"]
+# tls_certificate = "/path/to/certificate.pem"
+# tls_key = "/path/to/key.pem"
+
+# Optional limits for attachments staged under the state directory.
+# [uploads]
+# max_file_bytes = 67108864
+# max_total_bytes = 1073741824
+# retention_days = 30
 
 # Optional authenticated Streamable HTTP MCP
 # [mcp]

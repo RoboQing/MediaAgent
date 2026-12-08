@@ -4,6 +4,7 @@ Each capability is a service method marked with @capability. Its argument schema
 method signature, refined by the decorator. The audiences decide where it is offered:
 
   operator  local CLI (always included)
+  web       the WebUI (included unless the capability sets web=False)
   mcp       MCP clients, including harness sessions
   chat      the operator assistant
   planner   identification backends resolving a collection
@@ -11,6 +12,10 @@ method signature, refined by the decorator. The audiences decide where it is off
 
 The effect classifies what a call can do: read, propose (records a plan, proposal or job), or
 mutate (changes files, external services or applied configuration).
+
+The web audience is derived: every operator capability is offered on the WebUI except internal scheduling
+and Goal session capabilities, which opt out with web=False. New capabilities are therefore on the web
+unless they say otherwise.
 """
 
 import inspect
@@ -18,9 +23,9 @@ import types
 import typing
 from dataclasses import dataclass, field
 
-from .config import AgentError
+from .errors import AgentError
 
-AUDIENCES = {"operator", "mcp", "chat", "planner", "goal"}
+AUDIENCES = {"operator", "web", "mcp", "chat", "planner", "goal"}
 EFFECTS = {"read", "propose", "mutate"}
 
 # Shared parameter schemas
@@ -78,13 +83,17 @@ class Capability:
                                "required": list(self.required), "additionalProperties": False}}
 
 
-def capability(effect, audiences=(), description="", hidden=(), **properties):
-    """Mark a service method as a capability. Keyword arguments refine parameter schemas."""
-    if effect not in EFFECTS or not set(audiences) <= AUDIENCES:
+def capability(effect, audiences=(), description="", hidden=(), web=True, **properties):
+    """Mark a service method as a capability. Keyword arguments refine parameter schemas.
+
+    The operator audience is always included and the web audience unless web is False.
+    """
+    if effect not in EFFECTS or not set(audiences) <= AUDIENCES - {"operator", "web"} or type(web) is not bool:
         raise ValueError("Unknown capability effect or audience")
+    derived = {"operator", *(("web",) if web else ())}
 
     def mark(function):
-        function.__capability__ = {"effect": effect, "audiences": frozenset({"operator", *audiences}),
+        function.__capability__ = {"effect": effect, "audiences": frozenset({*derived, *audiences}),
                                    "description": description, "properties": properties, "hidden": tuple(hidden)}
         return function
 
@@ -148,8 +157,12 @@ class Registry:
     def schemas(self, audience):
         return [self.capabilities[name].schema() for name in self.names(audience)]
 
-    def validate(self, name, arguments, audience="operator"):
-        """Check the shape of untrusted arguments before the capability applies its own rules."""
+    def validate(self, name, arguments, audience="operator", deferred=()):
+        """Check the shape of untrusted arguments before the capability applies its own rules.
+
+        Arguments named in deferred skip the type check here and are left to the capability, which has
+        validated them itself since v0.1.0; unknown and missing arguments are still rejected.
+        """
         item = self.get(name, audience)
         if not isinstance(arguments, dict):
             raise AgentError("invalid_arguments", "Capability arguments must be an object")
@@ -158,7 +171,8 @@ class Registry:
         if unknown or missing:
             raise AgentError("invalid_arguments", f"Unexpected {sorted(unknown)} or missing {sorted(missing)} arguments")
         for key, value in arguments.items():
-            check(key, value, item.properties[key])
+            if key not in deferred:
+                check(key, value, item.properties[key])
         return item
 
 

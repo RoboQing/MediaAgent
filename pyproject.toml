@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mediaagent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Event-driven media organization and link migration"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,9 +14,13 @@ license-files = ["LICENSE", "NOTICE"]
 [project.optional-dependencies]
 mcp = ["mcp==1.30.0"]
 recognition = ["guessit==3.8.0"]
+web = ["starlette==1.10.0", "uvicorn==0.55.0"]
 
 [project.scripts]
-mediaagent = "mediaagent.cli:main"
+mediaagent = "mediaagent.interfaces.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+mediaagent = ["interfaces/web/static/*", "interfaces/web/static/**/*"]

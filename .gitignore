@@ -1,27 +1,31 @@
+# Python environments, build artifacts and test caches
 __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
 build/
 dist/
+.pytest_cache/
+.coverage
+.coverage.*
+
+# Local configuration, credentials and runtime state
 config.toml
 state/
 .env
 .env.*
+*.env
 !.env.example
 tls/
 private/
+
+# Private recognition datasets, replays, test media and local archives
 /tmp/
 /tmp????????/
 /testfile/
 /*.zip
 /*.7z
-/deploy/e2e/data/
-/deploy/e2e/state/
-/deploy/e2e/private/
-/deploy/e2e/config.toml
 
+# Generated media and service data in the current and legacy e2e layouts
 /tests/e2e/data/
-/tests/e2e/state/
-/tests/e2e/private/
-/tests/e2e/config.toml
+/deploy/e2e/data/

@@ -25,6 +25,16 @@ jobs:
         run: |
           draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)
           if [[ "$draft" == false ]]; then echo "done=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Extract release notes from the CHANGELOG
+        if: steps.check.outputs.done != 'true'
+        run: |
+          # The public history is a series of snapshots, so the notes come from this version's
+          # CHANGELOG section. Without one, stop before any image or release is published.
+          awk -v heading="## $TAG" '
+            /^## / { if (found) exit; found = ($0 == heading) }
+            found { print; if (NF && $0 != heading) body = 1 }
+            END { if (!body) exit 1 }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md" || { echo "::error::CHANGELOG.md has no section for $TAG"; exit 1; }
       - name: Build images, exercise entry points and package deployment
         if: steps.check.outputs.done != 'true'
         run: |
@@ -34,8 +44,9 @@ jobs:
       - name: Publish release and installation bundle
         if: steps.check.outputs.done != 'true'
         run: |
+          notes="$RUNNER_TEMP/release-notes.md"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --draft --title "MediaAgent $TAG" --generate-notes
+            gh release create "$TAG" --verify-tag --draft --title "MediaAgent $TAG" --notes-file "$notes"
           fi
           gh release upload "$TAG" "MediaAgent-deploy-$TAG.tar.gz" "MediaAgent-deploy-$TAG.tar.gz.sha256" --clobber
-          gh release edit "$TAG" --draft=false
+          gh release edit "$TAG" --notes-file "$notes" --draft=false

@@ -6,7 +6,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
-RUN python -m pip install --no-cache-dir ".[mcp,recognition]"
+RUN python -m pip install --no-cache-dir ".[mcp,recognition,web]"
 ENV MEDIAAGENT_CONFIG=/config/config.toml \
     PYTHONUNBUFFERED=1 \
     PYTHONUTF8=1 \

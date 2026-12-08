@@ -1,0 +1,128 @@
+"""Web administrator authentication, shared by the HTTP interface and local password reset."""
+
+import hashlib
+import hmac
+import logging
+import secrets
+import threading
+import time
+from collections import OrderedDict
+
+from ..errors import AgentError
+from ..store.web_store import WebStore
+
+
+SESSION_SECONDS = 12 * 60 * 60
+REMEMBER_SECONDS = 30 * 24 * 60 * 60
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 32768, 8, 3
+CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+
+
+def digest(text):
+    return hashlib.sha256(text.encode("utf-8")).digest()
+
+
+def password_hash(password, salt, n, r, p):
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=64 * 1024 * 1024)
+
+
+def new_credentials(password):
+    if len(password) < 10:
+        raise AgentError("invalid_arguments", "Use a password of at least 10 characters")
+    salt = secrets.token_bytes(16)
+    return salt, password_hash(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P), SCRYPT_N, SCRYPT_R, SCRYPT_P
+
+
+def matches_password(password, account):
+    # Use the same work factor even before first setup and for an unknown username.
+    if account is None:
+        password_hash(password, bytes(16), SCRYPT_N, SCRYPT_R, SCRYPT_P)
+        return False
+    actual = password_hash(password, account["salt"], account["n"], account["r"], account["p"])
+    return hmac.compare_digest(actual, account["scrypt_hash"])
+
+
+def reset_password(store, password):
+    WebStore(store).replace_password(new_credentials(password))
+
+
+class Attempts:
+    def __init__(self):
+        self.peers = OrderedDict()
+        self.lock = threading.Lock()
+
+    def begin(self, peer):
+        with self.lock:
+            now = time.monotonic()
+            while self.peers and next(iter(self.peers.values()))[1] + 600 < now:
+                self.peers.popitem(last=False)
+            delay, last = self.peers.get(peer, (0, now))
+            if now < last + delay or (peer not in self.peers and len(self.peers) >= 8192):
+                raise AgentError("rate_limited", "Too many attempts. Try again later.")
+            # Reserve the next attempt before hashing, including for simultaneous requests.
+            self.peers[peer] = (min(60, max(1, delay * 2)), now)
+            self.peers.move_to_end(peer)
+
+    def clear(self, peer):
+        with self.lock:
+            self.peers.pop(peer, None)
+
+
+class WebAuth:
+    def __init__(self, store):
+        self.store = WebStore(store)
+        self.attempts = Attempts()
+        self.setup_digest = None
+
+    def startup(self):
+        self.setup_digest = None
+        if not self.store.admin_exists():
+            letters = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
+            code = f"{letters[:4]}-{letters[4:]}"
+            self.setup_digest = digest(code)
+            logging.getLogger(__name__).warning("WebUI setup code: %s", code)
+
+    def setup(self, peer, loopback, username, password, setup_code):
+        if self.store.admin_exists():
+            raise AgentError("invalid_state", "An administrator already exists")
+        self.attempts.begin(peer)
+        check_code = not loopback or bool(setup_code)
+        expected = self.setup_digest
+        if check_code and (expected is None or not hmac.compare_digest(digest(setup_code), expected)):
+            self.store.login_failure()
+            raise AgentError("authentication", "Invalid setup code")
+        if not username.strip() or len(username) > 128 or not username.isprintable():
+            raise AgentError("invalid_arguments", "Use a username of 1–128 printable characters")
+        credentials = new_credentials(password)
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        self.store.create_admin(username, credentials, digest(token), now + SESSION_SECONDS, now)
+        self.setup_digest = None
+        self.attempts.clear(peer)
+        return token
+
+    def login(self, peer, username, password, remember):
+        self.attempts.begin(peer)
+        account = self.store.account()
+        verified = matches_password(password, account)
+        if account is None or not hmac.compare_digest(username.encode(), account["username"].encode()) or not verified:
+            self.store.login_failure()
+            raise AgentError("authentication", "Invalid username or password")
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        seconds = REMEMBER_SECONDS if remember else SESSION_SECONDS
+        self.store.login(account["scrypt_hash"], digest(token), now + seconds, now)
+        self.attempts.clear(peer)
+        return token
+
+    def identity(self, token):
+        return self.store.username(digest(token), time.time()) if token else None
+
+    def logout(self, token):
+        self.store.logout(digest(token))
+
+    def change_password(self, current, new):
+        account = self.store.account()
+        if not matches_password(current, account):
+            raise AgentError("invalid_password", "Invalid current password")
+        self.store.replace_password(new_credentials(new), expected_hash=account["scrypt_hash"])

@@ -1,0 +1,100 @@
+# 错误码
+
+CLI 在执行命令时捕获应用或数据错误，会在标准错误输出 `{"error": {"code": "错误码", "message": "说明"}}` 并以状态码 1 退出；MCP 工具以同样的 `{"error": {...}}` 结构返回。任务失败或等待时，错误码记录在任务的 `error` 字段。各错误码在任务中如何重试，见 [任务状态与步骤](../concepts/jobs.md#自动重试)。
+
+命令行语法错误由 argparse 处理，标准错误显示用法和原因，退出码为 2，此时没有 JSON 错误对象。`attach-subtitle` 在暂存前向 stderr 输出弃用提示。捕获应用或数据错误时，请解析 stderr 最后一行的 JSON。成功执行 `private-input` 的退出码为 0，标准输出为空。
+
+`message` 是给人看的说明，可能随版本变化；程序请依据 `code` 判断。
+
+## 参数与数据
+
+| 错误码 | 含义 |
+|---|---|
+| `invalid_arguments` | 参数缺失、类型或取值不对，例如未知的源标识、超出范围的分页参数、非交互终端中运行 `private-input` |
+| `invalid_data` | 输入的 JSON 或外部数据无法解析 |
+| `invalid_path` | 路径不是要求的绝对路径或相对路径，或包含 `..` |
+| `invalid_mapping` | 人工或模型给出的映射格式错误，或未通过 TMDB 核验；也用于仍有文件缺少映射 |
+| `invalid_state` | 当前状态不允许该操作，例如继续已结束的任务、在规划步骤之外修改映射 |
+| `not_found` | 任务、计划、提案、能力、源目录或种子不存在 |
+
+## 配置与权限
+
+| 错误码 | 含义 |
+|---|---|
+| `configuration` | 配置缺失或无效，例如缺少凭据、后端未配置、路径重叠、监听非回环地址却没有 TLS |
+| `configuration_changed` | 配置在提案生成后已被修改，或执行前需要重新加载配置 |
+| `policy_changed` | 计划或下载请求生成后，权限、存储、自动化等配置发生了变化。请按当前配置重新生成计划。下载请求按实例和种子哈希去重，原任务的重试条件见[授权下载](../guides/authorized-downloads.md#提交) |
+| `storage_changed` | 存储配置与计划生成时不同，回滚前请恢复原来的存储配置 |
+| `permission_denied` | 缺少所需权限、处于 `consult` 模式，或操作需要人工批准 |
+| `invalid_password` | 在 WebUI 修改密码时输入的当前密码错误（HTTP 403），会话仍有效 |
+| `authentication` | 登录外部服务失败（如 qBittorrent）。Web 返回 HTTP 401 表示需要登录、登录凭据错误或首次设置码错误 |
+| `rate_limited` | 同一来源登录或首次设置尝试过频，Web 返回 HTTP 429，请稍后再试 |
+| `missing_dependency` | 缺少可选组件：7-Zip、ffprobe 或 MCP 依赖 |
+| `database_version` | 状态数据库由更新版本的 MediaAgent 创建 |
+
+Web HTTP 层还会返回 `host`、`origin`、`csrf`（403，对应请求头校验失败），`body_too_large`（413，非上传请求体超过 1 MiB），`method_not_allowed`（405）和 `internal_error`（500）。
+
+## 存储与文件
+
+| 错误码 | 含义 |
+|---|---|
+| `storage_unavailable` | 存储无法访问、挂载标记缺失、剩余空间不足，或文件大小尚未稳定 |
+| `unsafe_path` | 路径经过符号链接等重解析点，或解析到授权存储之外 |
+| `io_error` | 读写文件系统时出错 |
+| `source_changed` | 源文件或字幕输入在检查后发生了变化 |
+| `target_changed` | 目标文件与预期不符：链接被改动、回滚目标被改动，或其他服务看到的路径指向了不同内容 |
+| `target_conflict` | 多个源对应同一目标，或目标位置已有不同的文件 |
+| `duplicate_media` | 媒体库中已有同一部电影或同一集 |
+| `temporary_conflict` | 上次中断留下了无法识别的恢复文件，需要人工检查 |
+| `verification_failed` | 建链后的校验未通过 |
+| `invalid_media` | 不是受支持的视频，或合集中没有视频 |
+| `upload_too_large` | 上传超出单文件或暂存区总字节上限，Web 返回 HTTP 413。v0.1.0 的 `attach-subtitle` 单文件超限时返回 `invalid_subtitle` |
+| `empty_collection` | 没有找到任何媒体文件 |
+
+## 媒体探测与字幕
+
+| 错误码 | 含义 |
+|---|---|
+| `probe_failed` | 无法读取媒体容器的元数据 |
+| `probe_timeout` | 媒体探测超时 |
+| `invalid_subtitle` | 不受支持或内容不符的字幕文件，或超出大小限制 |
+| `invalid_archive` | 字幕压缩包损坏、成员过多、重名或处理超时 |
+
+## 外部服务
+
+| 错误码 | 含义 |
+|---|---|
+| `remote_unavailable` | 服务没有响应 |
+| `remote_error` | 服务返回错误状态、无效 JSON 或过大的响应。资源目录返回非对象，或 `search_resources` 的响应缺少对象列表 `items`（含非对象项也算）时也返回此码 |
+| `remote_quota` | 服务返回 HTTP 402，余额或额度不足 |
+| `backend_unavailable` | 后端不可用，主要出现在 harness 目标的结果中 |
+| `backend_waiting` | 模型后端要求再复核一轮，任务稍后自动继续 |
+| `invalid_decision` | 模型或 harness 没有返回有效结果 |
+| `decision_budget` | 合集超出模型上下文，或模型用完了工具、轮次或时间预算 |
+| `busy` | 另一个同类操作正在进行 |
+
+## 下载
+
+| 错误码 | 含义 |
+|---|---|
+| `unmapped_download` | 下载器报告的文件不在任何已配置的源目录映射之内 |
+| `download_changed` | 种子尚未完成、文件清单或位置已变化，或授权候选在提交前发生了变化 |
+| `download_denied` | 资源未获授权、超出下载策略、磁力链接不符合要求，或已有种子的分类或位置与策略不一致 |
+| `download_failed` | qBittorrent 没有接受下载 |
+| `download_timeout` | 等待下载完成超时 |
+| `invalid_download_data` | 下载器返回的数据格式异常。`sync` 可在结果的 `errors` 中按实例报告；`list_downloads` 收到非列表响应时会直接返回此错误 |
+
+## 刮削与入库
+
+| 错误码 | 含义 |
+|---|---|
+| `tmm_pending` | 正在等待 TMM 完成，任务会自动继续 |
+| `scrape_failed` | TMM 不可用，或刮削后缺少匹配的 NFO |
+| `scrape_unresolved` | 多次提交后 TMM 仍未生成匹配的元数据，需要人工处理 |
+| `plex_pending` | Plex 尚未收录全部路径，任务会自动重试 |
+
+## 保留
+
+| 错误码 | 含义 |
+|---|---|
+| `pal_probe_failed`、`pal_revision` | 保留给内部兼容性测试，公开版本不会产生 |

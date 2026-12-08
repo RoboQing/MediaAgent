@@ -1,0 +1,110 @@
+# 任务状态与步骤
+
+每一次整理都是一个持久化的任务，保存在状态数据库（`state/mediaagent.sqlite3`）中。任务有一个**状态**（现在能不能往前走）和一个**步骤**（走到了哪里）。常驻服务（`mediaagent serve`，或手动运行 `mediaagent tick`）每一轮取出到期的任务，执行当前步骤，再根据结果更新状态和步骤。
+
+## 步骤
+
+```mermaid
+flowchart LR
+    download --> download_wait --> plan
+    added_wait --> plan
+    plan --> apply --> scrape --> refresh --> verify --> done
+```
+
+| 步骤 | 做什么 | 需要的权限 |
+|---|---|---|
+| `download` | 授权下载：核对下载策略、剩余空间和资源候选，把磁力链接提交给 qBittorrent | `submit_downloads` |
+| `download_wait` | 未完成时至少等 30 秒，再由后续轮次检查，完成后按文件清单进入 `plan` | `submit_downloads` |
+| `added_wait` | 由 `download_added` 规则创建的任务，等待该种子下载完成后进入 `plan` | — |
+| `plan` | 识别文件、核验身份、生成整理计划，并去掉与库中已有内容冲突的条目 | — |
+| `apply` | 按计划在媒体库中建链，并按配置补写缺少的作品种子 NFO | `create_links` |
+| `scrape` | 提交 TMM 更新和刮削，核对 NFO 与已核实的身份一致 | `scrape_metadata` |
+| `refresh` | 刷新 Plex 中对应类型的媒体库 | `refresh_plex` |
+| `verify` | 确认 Plex 已按路径和 TMDB GUID 收录全部条目 | — |
+| `done` | 结束 | — |
+
+通过 `notify`、同步、扫描或 `goal` 创建的任务从 `plan` 开始；授权下载从 `download` 开始。
+
+## 状态
+
+| 状态 | 含义 |
+|---|---|
+| `READY` | 可以执行，常驻服务下一轮会处理 |
+| `RUNNING` | 正在执行当前步骤。进程中断后，任务会在下一轮重新执行该步骤 |
+| `WAITING_EVENT` | 等待外部条件（下载完成、TMM 空闲）或在退避后自动重试，`error` 记录原因 |
+| `NEEDS_INPUT` | 需要你提供信息：未决的文件映射、与库中已有内容冲突，或刮削重试后仍无结果 |
+| `NEEDS_APPROVAL` | 计划已生成，等待你批准 |
+| `DRY_RUN` | 预演完成，计划已核验，没有写入。终态 |
+| `COMPLETED` | 全部步骤完成，或合集中的文件都被判定为无需整理。终态 |
+| `FAILED` | 重试用尽或遇到无法自动恢复的错误。可以用 `jobs resume` 从当前步骤重试 |
+| `CANCELLED` | 已取消。终态 |
+
+```mermaid
+stateDiagram-v2
+    [*] --> READY: 创建任务
+    READY --> RUNNING: 常驻服务取出
+    WAITING_EVENT --> RUNNING: 到期
+    RUNNING --> READY: 步骤完成，进入下一步
+    RUNNING --> WAITING_EVENT: 等待外部条件或暂时性错误
+    RUNNING --> NEEDS_INPUT: 映射未决、冲突或刮削无结果
+    RUNNING --> NEEDS_APPROVAL: 计划需要批准
+    RUNNING --> DRY_RUN: auto + dry_run
+    RUNNING --> COMPLETED: 核验通过或无需整理
+    RUNNING --> FAILED: 重试用尽或不可恢复
+    NEEDS_INPUT --> NEEDS_APPROVAL: jobs resume --mappings
+    NEEDS_INPUT --> READY: jobs resume
+    NEEDS_APPROVAL --> READY: 批准 apply 任务，建链后进入 scrape
+    NEEDS_APPROVAL --> DRY_RUN: 批准 dry_run 任务
+    NEEDS_APPROVAL --> NEEDS_INPUT: 批准时发现冲突
+    FAILED --> READY: jobs resume
+    WAITING_EVENT --> READY: jobs resume
+    READY --> CANCELLED: jobs cancel
+    WAITING_EVENT --> CANCELLED: jobs cancel
+    NEEDS_INPUT --> CANCELLED: jobs cancel
+    NEEDS_APPROVAL --> CANCELLED: jobs cancel
+    FAILED --> CANCELLED: jobs cancel
+    DRY_RUN --> [*]
+    COMPLETED --> [*]
+    CANCELLED --> [*]
+```
+
+`plan` 步骤结束时的去向：
+
+- 仅部分视频通过身份核验、识别结果可部分采用时（配置了独立复核还须通过复核），已核实的文件继续，未决文件留在源目录，列入计划的 `notes.needs_review`。查重时，冲突条目记入 `skipped`，剩余视频继续按审批策略处理；
+- 仍需人工映射、独立复核有异议，计划内多个文件指向同一目标，或剔除库中冲突后没有可整理的视频时，进入 `NEEDS_INPUT`。若所有视频都已确认为忽略，则直接 `COMPLETED`；
+- 审批方式为 `auto`、执行方式为 `dry_run`：`DRY_RUN`；
+- 审批方式为 `auto`、执行方式为 `apply`，且运行模式为 `managed` 或 `autonomous`：`READY`，下一轮自动执行 `apply`；
+- 其他情况：`NEEDS_APPROVAL`。
+
+自动执行的 `apply` 新建链接，也会按配置补写缺少的作品种子 NFO。遇到需要覆盖、替换或删除的操作，任务回到 `NEEDS_APPROVAL`；遇到冲突，任务回到 `plan` 步骤的 `NEEDS_INPUT`。
+
+## 自动重试
+
+下表中的间隔是最短等待时间。任务到期后由常驻服务取出，实际开始时间还取决于轮询间隔、当前轮次的耗时和队列长度。
+
+| 错误 | 处理 |
+|---|---|
+| `remote_unavailable`、`remote_error`、`backend_waiting`、`plex_pending`、`download_changed`、`scrape_failed`、`configuration_changed`、`busy`、`io_error` | 进入 `WAITING_EVENT`，间隔从 2 秒起逐次翻倍；最多尝试 8 次（即重试 7 次，最长间隔约 2 分钟），仍失败则任务失败 |
+| `storage_unavailable` | 同样退避（间隔最长约 4 分钟），但不限次数，存储恢复后继续 |
+| `remote_quota` | 最早在 30 分钟后重试，不限次数，也不计入重试次数 |
+| `plan` 步骤的 `decision_budget`、`invalid_decision` | 重试一次，仍失败则 `NEEDS_INPUT` |
+| `plan` 步骤的 `invalid_mapping` | `NEEDS_INPUT` |
+| `apply` 步骤的 `duplicate_media`、`target_conflict` | 回到 `plan` 步骤，`NEEDS_INPUT` |
+| `apply` 步骤的 `permission_denied` | `NEEDS_APPROVAL`，等待人工批准 |
+| `scrape` 步骤的 `scrape_failed`（重试用尽）、`scrape_unresolved` | `NEEDS_INPUT`，修正后 `jobs resume` 会重新提交 TMM |
+| 其他错误 | `FAILED` |
+
+## 操作任务
+
+| 命令 | 作用 |
+|---|---|
+| `mediaagent jobs list` | 列出任务（`--limit`、`--offset` 分页） |
+| `mediaagent jobs pending` | 列出 `NEEDS_APPROVAL` 和 `NEEDS_INPUT` 两类待处理任务 |
+| `mediaagent jobs status JOB_ID` | 查看任务详情、识别过程和警告 |
+| `mediaagent jobs resume JOB_ID --approve` | 批准等待批准的任务 |
+| `mediaagent jobs resume JOB_ID --mappings FILE` | 在规划步骤提供人工映射 |
+| `mediaagent jobs resume JOB_ID` | 让 `NEEDS_INPUT`、`WAITING_EVENT` 或 `FAILED` 的任务从当前步骤重新执行 |
+| `mediaagent jobs approve JOB_ID...` | 逐个批准 `NEEDS_APPROVAL` 任务，`NEEDS_INPUT` 项返回 `invalid_state` |
+| `mediaagent jobs cancel JOB_ID` | 取消任务（已完成或已预演的任务不能取消） |
+
+`consult` 模式下不能创建、取消或继续任务。

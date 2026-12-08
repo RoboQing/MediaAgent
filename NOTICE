@@ -1,2 +1,6 @@
 MediaAgent
 Copyright (c) 2026 MediaAgent contributors
+
+This product includes third-party software served by the WebUI:
+- htm 3.1.1 (Apache License 2.0) and Preact 10 (MIT License), in
+  src/mediaagent/interfaces/web/static/vendor/. See the license files there.

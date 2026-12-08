@@ -83,6 +83,12 @@ services:
   mediaagent:
     <<: *mediaagent
 
+  web:
+    <<: *mediaagent
+    profiles: [web]
+    command: ["web"]
+    ports: ["127.0.0.1:8080:8080"]
+
   mcp:
     <<: *mediaagent
     profiles: [mcp]

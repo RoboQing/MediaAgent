@@ -1,26 +1,33 @@
-.git
-.venv
-.env
-.env.*
-config.toml
-state
-**/__pycache__
-tls/
-private/
-*.zip
-*.7z
-tmp/
-tmp????????/
-testfile/
-**/*.egg-info
-deploy/e2e/data
-deploy/e2e/state
-deploy/e2e/private
+# Only send inputs used by COPY in Dockerfile and Dockerfile.harness.
+**
 
-tests/e2e/data
-tests/e2e/state
-tests/e2e/private
-dist/
-build/
+# Application package and build metadata
+!pyproject.toml
+!README.md
+!LICENSE
+!NOTICE
+!src/mediaagent
+
+# Harness image
+!scripts/harness_runner.py
+
+# Development image targets: test, eval and pal-probe
+!tests/test*.py
+!tests/evaluation/*.py
+!tests/e2e/mediaagent.toml
+!release/public-files.txt
+!scripts/gen_reference.py
+!docs/reference/cli.md
+!docs/reference/capabilities.md
+!config.example.toml
+
+# Local files are excluded even inside the package tree.
+**/__pycache__
+**/*.py[cod]
 **/.env
 **/.env.*
+**/*.env
+**/config.toml
+**/private
+**/tls
+**/state

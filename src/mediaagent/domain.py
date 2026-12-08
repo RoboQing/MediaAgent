@@ -2,6 +2,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+VIDEO = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".webm", ".mpg", ".wmv", ".m2ts"}
+SUBTITLE = {".ass", ".ssa", ".srt", ".vtt", ".sub", ".idx", ".sup"}
+MEDIA = VIDEO | SUBTITLE
+
 
 @dataclass(frozen=True)
 class MediaRef:

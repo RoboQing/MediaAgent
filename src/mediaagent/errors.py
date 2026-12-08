@@ -23,6 +23,7 @@ class ErrorCode(StrEnum):
     INVALID_DOWNLOAD_DATA = "invalid_download_data"
     INVALID_MAPPING = "invalid_mapping"
     INVALID_MEDIA = "invalid_media"
+    INVALID_PASSWORD = "invalid_password"
     INVALID_PATH = "invalid_path"
     INVALID_STATE = "invalid_state"
     INVALID_SUBTITLE = "invalid_subtitle"
@@ -36,6 +37,7 @@ class ErrorCode(StrEnum):
     POLICY_CHANGED = "policy_changed"
     PROBE_FAILED = "probe_failed"
     PROBE_TIMEOUT = "probe_timeout"
+    RATE_LIMITED = "rate_limited"
     REMOTE_ERROR = "remote_error"
     REMOTE_QUOTA = "remote_quota"
     REMOTE_UNAVAILABLE = "remote_unavailable"
@@ -50,6 +52,7 @@ class ErrorCode(StrEnum):
     TMM_PENDING = "tmm_pending"
     UNMAPPED_DOWNLOAD = "unmapped_download"
     UNSAFE_PATH = "unsafe_path"
+    UPLOAD_TOO_LARGE = "upload_too_large"
     VERIFICATION_FAILED = "verification_failed"
 
 
