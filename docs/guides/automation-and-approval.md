@@ -34,7 +34,7 @@
 3. `[automation]` 中的 `approval` 和 `execution`；
 4. 默认值：`managed` 和 `autonomous` 模式下审批方式为 `auto`，其他模式为 `manual`；从 v0.2.0 起，新任务的执行方式默认为 `dry_run`，只预演不建链。v0.1.0 默认 `apply`，预演时请显式设置 `execution = "dry_run"`。要在批准后实际建链，设置 `execution = "apply"`。
 
-已排队的任务沿用保存的策略。没有 `body.task_policy` 的旧任务取生效的 `[automation].execution`，缺省时回退到 `apply`。用 `mediaagent call setup_status` 检查生效配置，已批准的自动化提案会覆盖 TOML 同名键。新增或修改生效的 `execution` 可能使旧计划或授权下载请求报 `policy_changed`。
+已排队的任务沿用保存的策略。没有 `body.task_policy` 的旧任务取生效的 `[automation].execution`，缺省时回退到 `apply`。用 `mediaagent call setup_status` 检查生效配置，批准的自动化变更已写入配置文件。新增或修改生效的 `execution` 可能使旧计划或授权下载请求报 `policy_changed`。
 
 在 `managed` 或 `autonomous` 模式下，普通目标（`manual` 触发器）或 harness 目标（`goal` 触发器）最终使用 `auto` + `apply` 时，只要审批方式或执行方式有一项不同于该触发器的有效默认策略，就需要 `auto_execute_tasks` 权限。默认已是这组策略时无需覆盖权限。`plan` 模式允许提交这类目标，实际整理仍须人工批准。
 
@@ -133,19 +133,32 @@ path = "Movies"
 
 ## 处理待批准和待补充信息的任务
 
+打开「工作台 → 待处理」（`#/workbench/pending`）。整理任务、配置提案、目标提案和失败任务分别列出。进入任务详情，先看执行方式，再逐文件核对识别结果、季集、目标、识别依据与冲突。需要修正时可搜索 TMDB 并提交映射，然后审阅新计划。冲突须先处理。批准绑定本次审阅的计划，其他页面改过计划时需要重新打开审阅。
+
+勾选多个任务时，确认框会列出各任务的执行方式和按 `apply` 执行的任务数。确认后逐项查看结果。预演任务批准后显示已记录批准，状态为 `DRY_RUN`。
+
 `jobs pending` 同时列出 `NEEDS_APPROVAL` 和 `NEEDS_INPUT`。前者可审阅计划并批准；后者先看 `jobs status JOB_ID`，规划阶段用 `jobs resume JOB_ID --mappings mappings.json` 补充映射，刮削阶段修正 TMM 后用 `jobs resume JOB_ID` 重试。
 
 ```sh
 mediaagent jobs pending
 mediaagent show PLAN_ID
-mediaagent jobs resume JOB_ID --approve
-mediaagent jobs approve JOB_ID1 JOB_ID2
+mediaagent jobs resume JOB_ID --approve --plan PLAN_ID
+mediaagent jobs approve JOB_ID1 JOB_ID2 --plan PLAN_ID1 --plan PLAN_ID2
 mediaagent jobs cancel JOB_ID
 ```
 
 `jobs approve` 逐个批准多个任务；不处于 `NEEDS_APPROVAL` 的任务会在结果中单独报错，不影响其他任务。已完成或已预演的任务不能取消。
 
 批准一个 `apply` 任务后，MediaAgent 立即建链，常驻服务随后提交 TMM 更新和刮削、核对 NFO、刷新 Plex 并检查收录路径。
+
+### 撤回前核对预览
+
+在「工作台 → 进行中和历史 → 任务」列表中，点击对应行的「撤回整理计划」。核对清单中的链接和 NFO 后再确认。CLI 用以下两步绑定同一份预览。若清单变化，请重新预览。
+
+```sh
+mediaagent call preview_rollback --args '{"plan_id":"PLAN_ID"}'
+mediaagent rollback PLAN_ID --digest DIGEST
+```
 
 ## 首次实际试用
 

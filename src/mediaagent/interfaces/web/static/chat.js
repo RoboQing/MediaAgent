@@ -1,8 +1,8 @@
-import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
+import { html, useEffect, useLayoutEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { errorText, invoke, request } from './api.js';
-import { ProposalCredentials } from './credentials.js';
+import { route } from './review-ui.js';
 import { label, plain, t, toolLabel } from './strings.js';
-import { ConfigGuideLink, Notice } from './ui.js';
+import { ConfigGuideLink, Notice, useModal } from './ui.js';
 
 const storageKey = 'mediaagent.chat.session';
 const activeKey = 'mediaagent.chat.active';
@@ -10,13 +10,24 @@ const activeKey = 'mediaagent.chat.active';
 // Only the active turn needs to survive a tab reload. Progress comes from the server.
 function restoredTurns(session) {
   try {
-    const turn = JSON.parse(sessionStorage.getItem(activeKey));
+    const turn = JSON.parse(sessionStorage.getItem(activeKey + '.' + session) || sessionStorage.getItem(activeKey));
     if (turn?.session === session && /^[0-9a-f]{32}$/.test(turn.id) &&
         typeof turn.args?.message === 'string' && Array.isArray(turn.names)) {
       return [{ ...turn, restore: true }];
     }
   } catch { /* Storage may be disabled. */ }
   return [];
+}
+
+function clearRecovery(session, turnId) {
+  for (const key of [activeKey + '.' + session, activeKey]) {
+    try {
+      const record = JSON.parse(sessionStorage.getItem(key));
+      if ((key !== activeKey || record?.session === session) && (!turnId || record?.id === turnId)) {
+        sessionStorage.removeItem(key);
+      }
+    } catch { /* Storage may be disabled. */ }
+  }
 }
 
 function newId() {
@@ -32,9 +43,9 @@ function newSession() {
   return id;
 }
 
-function currentSession() {
+export function currentSession() {
   try {
-    const id = localStorage.getItem(storageKey);
+    const id = sessionStorage.getItem(storageKey) || localStorage.getItem(storageKey);
     if (/^[0-9a-f]{32}$/.test(id)) return id;
   } catch { /* Use an in-memory session. */ }
   return newSession();
@@ -91,15 +102,17 @@ function Progress({ events, end }) {
 }
 
 function ChatSetupNotice() {
-  return html`<p class="notice" role="status">${t('chatSetup')} <${ConfigGuideLink} model /></p>`;
+  return html`<p class="notice" role="status">${t('chatUnavailable')} <${ConfigGuideLink} kind="model" /></p>`;
 }
 
-function Turn({ turn, session, retry, sending, signal }) {
-  const [events, setEvents] = useState([]);
-  const [end, setEnd] = useState(null);
+function Turn({ turn, session, retry, sending, signal, onFinish, onMissing }) {
+  const [verified, setVerified] = useState(!turn.restore);
+  const [events, setEvents] = useState(turn.history?.events || []);
+  const [end, setEnd] = useState(turn.history || null);
   const [reconnecting, setReconnecting] = useState(false);
 
   useEffect(() => {
+    if (turn.history) return;
     const path = '/api/chat/' + encodeURIComponent(session) + '/' + encodeURIComponent(turn.id) + '/events';
     const stream = new AbortController();
     const stop = () => stream.abort();
@@ -111,22 +124,27 @@ function Turn({ turn, session, retry, sending, signal }) {
     }
     function finish({ status, reply, error }) {
       stop();
-      try {
-        if (JSON.parse(sessionStorage.getItem(activeKey))?.id === turn.id) sessionStorage.removeItem(activeKey);
-      } catch { /* Storage may be disabled. */ }
+      clearRecovery(session, turn.id);
       setReconnecting(false);
       setEnd({ status, reply, error, at: Date.now() });
+      onFinish();
     }
     async function resume() {
       // Rebuild the rows on reload and handle sign-in or completion during an outage.
       try {
         const snapshot = await invoke('get_chat_turn', { session, turn: turn.id, after: cursor }, stream.signal);
+        if (stream.signal.aborted) return;
+        setVerified(true);
         snapshot.events.forEach(progress);
         if (snapshot.status === 'running') connect();
         else finish(snapshot);
       } catch (failure) {
         if (stream.signal.aborted || failure.code === 'authentication') return;
-        if (failure.code === 'not_found') finish({ status: 'failed', error: failure.code });
+        if (failure.code === 'not_found') {
+          stop();
+          clearRecovery(session, turn.id);
+          onMissing();
+        }
         else timer = setTimeout(resume, 3000);
       }
     }
@@ -142,6 +160,7 @@ function Turn({ turn, session, retry, sending, signal }) {
         let buffer = '';
         while (!stream.signal.aborted) {
           const { done, value } = await reader.read();
+          if (stream.signal.aborted) return;
           if (done) break;
           buffer += value;
           let boundary;
@@ -168,12 +187,17 @@ function Turn({ turn, session, retry, sending, signal }) {
     return () => { clearTimeout(timer); stop(); };
   }, [session, turn.id]);
 
-  const proposals = new Set(events.filter(e => e.type === 'tool_finished'
-    && ['propose_service', 'propose_credential_rotation'].includes(e.tool)
-    && typeof e.result?.id === 'string').map(e => e.result.id));
+  const related = new Map();
+  const groups = { propose_service: 'proposals', propose_credential_rotation: 'proposals', get_setup_proposal: 'proposals',
+    submit_organization: 'jobs', get_job_status: 'jobs', queue_harness_goal: 'goals', get_harness_goal: 'goals' };
+  for (const item of [...(turn.history?.related || []), ...events.filter(event => event.type === 'tool_finished')
+    .map(event => ({ tool: event.tool, id: event.result?.id }))]) {
+    if (/^[0-9a-f]{32}$/.test(item.id) || item.tool === 'inspect_movie' && Number.isSafeInteger(item.id)) related.set((groups[item.tool] || item.tool) + '/' + item.id, item);
+  }
   const first = events.find(event => event.type === 'turn_started');
   const last = events.at(-1);
   const timed = end && Number.isFinite(first?.at) && Number.isFinite(last?.at) && ['reply', 'turn_failed'].includes(last.type);
+  if (!verified) return null;
   return html`<article class="chat-turn">
     <header class="chat-author">${t('yourMessage')} · ${label('execution', turn.args.execution)}</header>
     <p class="chat-message">${turn.args.message}</p>
@@ -184,7 +208,10 @@ function Turn({ turn, session, retry, sending, signal }) {
       <${Progress} events=${events} end=${end} />
       ${reconnecting && html`<p role="status">${t('reconnecting')}</p>`}
       ${end?.status === 'done' && html`<p class="chat-message" role="status">${plain(end.reply)}</p>`}
-      ${Array.from(proposals, id => html`<${ProposalCredentials} key=${id} id=${id} signal=${signal} />`)}
+      ${related.size > 0 && html`<ul class="related-items" aria-label=${t('related')}>
+        ${Array.from(related, ([key, item]) => html`<li key=${key}>${toolLabel(item.tool)} · <code>${item.id}</code>
+          ${Object.hasOwn(groups, item.tool) && html`<a href=${route(groups[item.tool], item.id)}>${t('handle')}</a>`}</li>`)}
+      </ul>`}
       ${end?.error === 'configuration' && html`<${ChatSetupNotice} />`}
       ${end && end.status !== 'done' && end.error !== 'configuration' && html`
         <p class="notice" role="alert">${label('turnError', end.error,
@@ -195,8 +222,8 @@ function Turn({ turn, session, retry, sending, signal }) {
   </article>`;
 }
 
-function Conversation({ session, available }) {
-  const [turns, setTurns] = useState(() => restoredTurns(session));
+function Conversation({ session, available, changed, refreshOverview }) {
+  const [turns, setTurns] = useState([]);
   const [message, setMessage] = useState('');
   const [execution, setExecution] = useState('dry_run');
   const [files, setFiles] = useState([]);
@@ -209,7 +236,39 @@ function Conversation({ session, available }) {
   const picker = useRef(null);
   const transcript = useRef(null);
   const following = useRef(true);
-  useEffect(() => () => controller.abort(), []);
+  const [before, setBefore] = useState(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  async function loadHistory(cursor) {
+    setLoadingOlder(true);
+    const [cached] = cursor ? [] : restoredTurns(session);
+    try {
+      const result = await invoke('get_chat_session', { session, ...(cursor && { before: cursor }) }, signal);
+      if (signal.aborted) return;
+      setBefore(result.next_before);
+      if (cached && cached.id !== result.active?.id) clearRecovery(session, cached.id);
+      const records = !cursor && result.active ? [...result.turns, result.active] : result.turns;
+      const loaded = records.map(row => !row.status && row.id === cached?.id ? cached : ({
+        id: row.id, args: row.request, names: (row.request.files || []).map(file =>
+          file.root === 'uploads' ? file.path.replace(/^[a-f0-9]{32}-/, '') : file.path),
+        start: row.updated * 1000, restore: !row.status,
+        history: row.status ? { ...row, at: row.updated * 1000 } : null,
+      }));
+      // A locally accepted or restored turn owns its stream, including when history arrives later.
+      setTurns(local => [...loaded.filter(row => !local.some(turn => turn.id === row.id)), ...local]);
+    } catch (failure) {
+      if (signal.aborted) return;
+      setError(errorText(failure));
+      if (cached && failure.code === 'network_error') {
+        setTurns(local => local.some(turn => turn.id === cached.id) ? local : [cached, ...local]);
+      }
+    } finally {
+      if (!signal.aborted) setLoadingOlder(false);
+    }
+  }
+  useEffect(() => {
+    loadHistory();
+    return () => controller.abort();
+  }, []);
   useEffect(() => {
     const log = transcript.current;
     const observer = new ResizeObserver(() => {
@@ -246,11 +305,13 @@ function Conversation({ session, available }) {
       const input = JSON.stringify(args);
       if (pending.current?.input !== input) pending.current = { input, id: newId() };
       const result = await invoke('start_chat', { ...args, session, turn: pending.current.id }, signal);
+      if (signal.aborted) return false;
       pending.current = null;
       following.current = true;
       const accepted = { id: result.turn, session, args, names, start };
-      try { sessionStorage.setItem(activeKey, JSON.stringify(accepted)); } catch { /* Storage may be disabled. */ }
-      setTurns(list => [...list, accepted]);
+      try { sessionStorage.setItem(activeKey + '.' + session, JSON.stringify(accepted)); } catch { /* Storage may be disabled. */ }
+      setTurns(list => [...list.filter(turn => turn.id !== accepted.id), accepted]);
+      changed();
       return true;
     } catch (failure) {
       if (!signal.aborted) setError(errorText(failure));
@@ -276,8 +337,11 @@ function Conversation({ session, available }) {
         const log = event.currentTarget;
         following.current = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
       }}>
-      <div>${turns.map(turn => html`<${Turn} key=${turn.id} turn=${turn} session=${session} signal=${signal}
-        retry=${send} sending=${sending || !available} />`)}</div>
+      <div>${before && html`<button type="button" disabled=${loadingOlder}
+        onClick=${() => { following.current = false; loadHistory(before); }}>${t('olderTurns')}</button>`}
+        ${turns.map(turn => html`<${Turn} key=${turn.id} turn=${turn} session=${session} signal=${signal}
+        onMissing=${() => setTurns(list => list.filter(item => item.id !== turn.id))}
+        onFinish=${() => { changed(); refreshOverview(); }} retry=${send} sending=${sending || !available} />`)}</div>
     </div>
     <form class="panel composer" onSubmit=${submit}>
       ${available === false && html`<${ChatSetupNotice} />`}
@@ -309,10 +373,127 @@ function Conversation({ session, available }) {
   </div>`;
 }
 
-export function ChatPage({ available }) {
-  const [session, setSession] = useState(currentSession);
-  return html`<header class="page-heading"><div><h1>${t('assistant')}</h1>
+export function ChatPage({ available, selected, refreshOverview }) {
+  const [open, setOpen] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const session = selected;
+  const changed = () => setRevision(n => n + 1);
+  useEffect(() => {
+    if (session === 'invalid') return;
+    try {
+      sessionStorage.setItem(storageKey, session);
+      localStorage.setItem(storageKey, session);
+    } catch { /* Storage may be disabled. */ }
+    setOpen(false);
+  }, [session]);
+  function startNew() {
+    location.hash = '#/chat/' + newSession();
+    setOpen(false);
+  }
+  return html`<header class="page-heading"><div><h1 tabindex="-1">${t('chat')}</h1>
     <p class="composer-hint">${t('recentMemory')}</p></div>
-    <button onClick=${() => setSession(newSession())}>${t('newConversation')}</button></header>
-    <${Conversation} key=${session} session=${session} available=${available} />`;
+    <button class="primary" onClick=${startNew}>${t('newConversation')}</button></header>
+    <button class="sessions-toggle" aria-expanded=${open} aria-controls="sessions"
+      onClick=${() => setOpen(!open)}>${t('sessions')}</button>
+    <div class="split-layout chat-layout">
+      <aside id="sessions" class=${open ? 'sessions open' : 'sessions'} aria-label=${t('sessions')}>
+        <${SessionList} session=${session} revision=${revision} onDeleted=${startNew} collapse=${() => setOpen(false)} /></aside>
+      ${session === 'invalid' ? html`<${Notice} message=${t('invalidSession')} />` : html`<${Conversation} key=${session} session=${session} available=${available} changed=${changed} refreshOverview=${refreshOverview} />`}
+    </div>`;
+}
+
+const pageSize = 30;
+
+function SessionDialog({ item, rename, close, saved }) {
+  const modal = useModal();
+  const [title, setTitle] = useState(item.title);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const action = t(rename ? 'renameSession' : 'deleteSession');
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (rename) await invoke('rename_chat_session', { session: item.id, title });
+      else await invoke('delete_chat_session', { session: item.id });
+      saved();
+    } catch (failure) {
+      setBusy(false);
+      setError(errorText(failure));
+    }
+  }
+  return html`<dialog ref=${modal} aria-labelledby="session-action" onCancel=${close}>
+    <h2 id="session-action">${action}</h2><form onSubmit=${submit}>
+      ${rename ? html`<label class="field">${t('titleField')}<input value=${title} required maxlength="80"
+        onInput=${e => setTitle(e.currentTarget.value)} /></label>`
+        : html`<p>${item.title}</p><p>${t('confirmDelete')}</p>`}
+      <${Notice} message=${error} /><div class="form-actions">
+        <button type="button" onClick=${close}>${t('cancel')}</button>
+        <button type="submit" disabled=${busy || (rename && !title.trim())}>${rename ? t('save') : action}</button>
+      </div></form></dialog>`;
+}
+
+function SessionList({ session, revision, onDeleted, collapse }) {
+  const [query, setQuery] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  const [dialog, setDialog] = useState(null);
+  const [refresh, setRefresh] = useState(0);
+  const search = useRef(null);
+  const focusSearch = useRef(false);
+  const reload = () => setRefresh(value => value + 1);
+
+  useEffect(() => {
+    window.addEventListener('focus', reload);
+    return () => window.removeEventListener('focus', reload);
+  }, []);
+  useLayoutEffect(() => {
+    const request = new AbortController();
+    setError('');
+    invoke('list_chat_sessions', { query, offset, limit: pageSize + 1 }, request.signal).then(result => {
+      if (request.signal.aborted) return;
+      if (!result.length && offset) setOffset(Math.max(0, offset - pageSize));
+      else setRows(result);
+    }).catch(failure => { if (!request.signal.aborted) setError(errorText(failure)); });
+    return () => request.abort();
+  }, [query, offset, revision, refresh]);
+
+  useLayoutEffect(() => {
+    if (focusSearch.current && !dialog) {
+      focusSearch.current = false;
+      search.current.focus();
+    }
+  }, [dialog, rows]);
+
+  function saved() {
+    if (!dialog.rename) {
+      clearRecovery(dialog.item.id);
+      setRows(list => list.filter(item => item.id !== dialog.item.id));
+      if (dialog.item.id === session) onDeleted();
+      else focusSearch.current = true;
+    }
+    setDialog(null);
+    reload();
+  }
+
+  return html`<label class="field">${t('searchSessions')}<input ref=${search} type="search" value=${query} maxlength="200"
+    onInput=${e => { setQuery(e.currentTarget.value); setOffset(0); }} /></label>
+    <${Notice} message=${error} />
+    ${rows === null && !error && html`<p role="status">${t('loading')}</p>`}
+    ${rows && !rows.length && html`<p class="composer-hint">${t(query ? 'noMatches' : 'emptySessions')}</p>`}
+    <ul class="session-list">${rows?.slice(0, pageSize).map(item => html`<li key=${item.id}>
+      <a href=${'#/chat/' + item.id} onClick=${collapse} aria-current=${session === item.id ? 'page' : undefined}>${item.title}</a>
+      <div>${[true, false].map(rename => html`<button key=${String(rename)}
+        aria-label=${t(rename ? 'renameSession' : 'deleteSession') + ' · ' + item.title}
+        onClick=${() => setDialog({ item, rename })}>${t(rename ? 'renameSession' : 'deleteSession')}</button>`)}</div>
+    </li>`)}</ul>
+    ${(offset > 0 || rows?.length > pageSize) && html`<div class="form-actions">
+      <button disabled=${offset === 0} onClick=${() => setOffset(offset - pageSize)}>${t('newer')}</button>
+      <button disabled=${rows?.length <= pageSize} onClick=${() => setOffset(offset + pageSize)}>${t('older')}</button>
+    </div>`}
+    ${dialog && html`<${SessionDialog} item=${dialog.item} rename=${dialog.rename}
+      close=${() => setDialog(null)} saved=${saved} />`}`;
 }

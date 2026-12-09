@@ -5,6 +5,8 @@ import http.cookiejar
 import json
 import os
 import re
+import stat
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -25,6 +27,8 @@ class HTTP:
                 (parts.username, parts.password, parts.query, parts.fragment)):
             raise AgentError("configuration", "Invalid service URL")
         self.url, self.timeout = url.rstrip("/"), timeout
+        self.response_limit = 16 * 1024 * 1024
+        self.response_size = 0
         self.opener = build_opener(NoRedirect(), HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def request(self, path, query=None, data=None, headers=None, method=None):
@@ -41,16 +45,34 @@ class HTTP:
             raise AgentError("configuration", "Invalid HTTP request") from None
         try:
             with self.opener.open(request, timeout=self.timeout) as response:
-                payload = response.read(16 * 1024 * 1024 + 1)
+                payload = response.read(self.response_limit + 1)
         except HTTPError as exc:
             if exc.code == 402:  # an exhausted balance or quota needs an operator, not quick retries
                 raise AgentError("remote_quota", "Service returned HTTP 402: balance or quota exhausted") from exc
-            raise AgentError("remote_error", f"Service returned HTTP {exc.code}") from exc
+            error = AgentError("remote_error", f"Service returned HTTP {exc.code}")
+            error.http_status = exc.code
+            if path in {"/messages", "/chat/completions"} and exc.code in (400, 422):
+                # Only a local classification crosses the transport boundary.
+                try:
+                    detail = exc.read(8192).lower()
+                    if b"model_not_found" in detail or b"model" in detail and b"not found" in detail:
+                        error.model_error = "model_not_found"
+                    elif b"tool" in detail and any(word in detail for word in (
+                            b"support", b"unknown", b"allow", b"unrecognized", b"unexpected",
+                            b"not permitted", b"extra_forbidden")):
+                        error.model_error = "no_tool_support"
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass
+            exc.close()
+            raise error from None
         except (URLError, TimeoutError, OSError):
             raise AgentError("remote_unavailable", "Service did not respond") from None
         except (ValueError, TypeError, http.client.InvalidURL):
             raise AgentError("configuration", "Invalid HTTP request") from None
-        if len(payload) > 16 * 1024 * 1024:
+        except http.client.HTTPException:
+            raise AgentError("remote_error", "Invalid HTTP response") from None
+        self.response_size = len(payload)
+        if self.response_size > self.response_limit:
             raise AgentError("remote_error", "Service response exceeded size limit")
         return payload
 
@@ -75,17 +97,34 @@ def secret_path(filename):
     return secret_directory() / filename
 
 
+@contextmanager
+def open_secret(filename):
+    # References are single path components inside the configured private directory.
+    path = secret_path(filename)
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise OSError("Invalid private file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        if not os.path.samestat(before, os.fstat(handle.fileno())):
+            raise OSError("Private file changed")
+        yield handle
+
+
+def read_secret_file(filename):
+    with open_secret(filename) as handle:
+        value = handle.read(8193)
+        if not 0 < len(value) <= 8192:
+            raise ValueError("Invalid private file length")
+        return value.decode("utf-8").rstrip("\r\n"), os.fstat(handle.fileno())
+
+
 def secret(settings, name):
     if filename := settings.get(f"{name}_file"):
-        location = secret_path(filename)
         try:
-            with location.open("rb") as handle:
-                value = handle.read(8193)
-            if not 0 < len(value) <= 8192:
-                raise ValueError
-            return value.decode("utf-8").rstrip("\r\n")
-        except (OSError, ValueError) as exc:
-            raise AgentError("configuration", f"Private input required for {name}") from exc
+            return read_secret_file(filename)[0]
+        except (OSError, ValueError):
+            raise AgentError("configuration", f"Private input required for {name}") from None
     variable = settings.get(f"{name}_env")
     if not variable or not os.environ.get(variable):
         raise AgentError("configuration", f"Missing environment variable for {name}")

@@ -7,7 +7,7 @@
 **管理员**是能够控制 MediaAgent 容器或其数据的人，包括：
 
 - 能在宿主机上运行 `docker compose exec`、`docker compose run` 或其他 Docker 命令的人；
-- 能读写部署目录中 `config.toml`、`.env`、`state/`、`private/` 或 `tls/` 的人。
+- 能读写部署目录中 `config/config.toml`、`.env`、`state/`、`private/` 或 `tls/` 的人。
 
 本地 CLI 不另外鉴权：能进入容器就等同于管理员。请像保护 Docker 本身一样保护宿主机账户和部署目录。
 
@@ -76,7 +76,7 @@ MediaAgent 的每项能力都标明了作用（读取、提议、变更）和开
 | `private/` | 以 `*_file` 键引用的凭据文件 | 容器内为 `/run/mediaagent-secrets`，目录权限 `700`，只应由容器 UID 访问 |
 | `tls/` | MCP 和目标 MCP 的证书、私钥和 CA | `cert.pem` 和 `key.pem` 通过 Compose secrets 提供给 `mcp` 和 `goal-mcp`；`ca.pem` 只读挂载到各 harness 容器，用于校验目标 MCP |
 
-- 集成配置只保存变量名或文件引用。聊天会保存用户消息原文并发送给模型，切勿在消息中粘贴密码、令牌或 API 密钥；请使用 WebUI 的凭据卡片、`.env` 或 `private-input`。
+- 集成配置只保存变量名或文件引用。聊天会保存用户消息原文并发送给模型，切勿在消息中粘贴密码、令牌或 API 密钥；请使用设置或工作台提案详情页中的私密表单、`.env` 或 `private-input`。
 - 凭据文件用 `mediaagent private-input 引用名` 在交互终端中录入，输入不回显，写入时先写临时文件再原子替换。
 - 凭据录入不是一项能力：聊天、MCP、识别后端和 harness 都不能调用它，也拿不到凭据值。配置提案只接受公开字段，凭据引用由系统生成。
 - `collect-mounts` 导出挂载证据时会去掉配置、状态、凭据和证书相关的挂载。

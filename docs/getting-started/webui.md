@@ -1,10 +1,10 @@
 # 在 NAS 上启用 WebUI
 
-WebUI 与常驻服务共用 `config.toml`、`state/` 和 `private/`。已有 Compose 部署可以使用原来的配置、任务和凭据。从 v0.1.0 升级时，先完成[升级步骤](../../CHANGELOG.md#升级步骤)中的停服备份和挂载核对。
+WebUI 与常驻服务共用 `config/config.toml`、`state/` 和 `private/`。已有 Compose 部署可以使用原来的配置、任务和凭据。从 v0.1.0 升级时，先完成[升级步骤](../../CHANGELOG.md#升级步骤)中的停服备份和挂载核对。
 
 ## 启动并创建管理员
 
-1. 在部署目录打开 `config.toml`。如果从 v0.1.0 升级且尚无 `[web]` 段，加入部署示例中的设置。保持 Compose 的端口映射为 `127.0.0.1:8080:8080`。下面的 `allow_insecure_http = true` 允许服务在容器内监听 HTTP。从其他电脑访问请使用 SSH 隧道或 HTTPS。
+1. 在部署目录打开 `config/config.toml`。如果从 v0.1.0 升级且尚无 `[web]` 段，加入部署示例中的设置。保持 Compose 的端口映射为 `127.0.0.1:8080:8080`。下面的 `allow_insecure_http = true` 允许服务在容器内监听 HTTP。从其他电脑访问请使用 SSH 隧道或 HTTPS。
 
    ```toml
    [web]
@@ -39,12 +39,35 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 nas-user@nas-host
 allowed_hosts = ["127.0.0.1:8080", "media.example.com"]
 ```
 
-## 登录后可以做什么
+## 登录后的三个入口
 
-- **概览**显示当前自动化策略、存储是否在线、可用空间、集成连接状态和最近任务。
-- **AI 助手**使用已配置的聊天模型。发送消息后可实时查看工具调用、进度和回复；用“添加附件”提交要检查的文件。配置提案缺少凭据时，在“提案凭据”卡片的密码框录入。值直接存入 `private/`，聊天消息原文则会保存并发给模型。模型配置见[首次配置](first-configuration.md)。
-- **设置**页提供[首次配置](first-configuration.md)和[模型后端配置](../guides/ai-backends-and-harness.md)指南。网页设置向导将在后续版本开放，目前请编辑 `config.toml` 配置服务。
-- 下载、审批、任务、字幕、媒体库和目标页面将在后续版本开放。当前可通过 [CLI 命令](../reference/cli.md)完成这些操作。
+- **对话**可以新建、搜索、改名或删除会话，上传附件并查看本轮进度。任务和配置提案卡片上的「去处理」会打开工作台详情页。
+- **工作台**顶部显示存储、服务、配置文件状态，以及今日和本月的估算费用。「待处理」按任务和提案分组，「进行中和历史」可查任务、目标、配置变更和审计。「浏览」用于操作下载、媒体库、字幕和暂存附件。
+- **设置**负责模型、服务连接、存储与路径、整理规则、自动化与权限、上传、目标执行引擎、用量与费用、账户与安全及关于。首次引导依次配置模型、存储、服务、自动化与权限。[首次配置](first-configuration.md)
+
+启动容器、调整挂载、远程首次访问时读取设置码以及忘记密码后重置，均从 NAS 或部署终端完成。可选 harness 的密钥在部署目录的 `.env` 中填写，设置页提供状态和说明。
+
+## WebUI 与 CLI 对照
+
+命令在部署容器内运行。将大写占位符换为实际 ID、路径或参数。在浏览器地址中的 `ID` 处填对应的任务或提案 ID。
+
+| 任务 | WebUI 入口 | CLI 示例 |
+|---|---|---|
+| 创建首位管理员 | 首次打开网页，本机直连或填写设置码 | 仅网页账户需要此步骤 |
+| 配置模型与用途 | 设置 → 模型（`#/settings/models`） | `mediaagent models add main --preset deepseek --model MODEL`、`mediaagent config set intelligence.routing.chat main` |
+| 配置存储 | 首次引导或 `#/settings/storage` | `mediaagent config set library.path /srv/storage/library`、`mediaagent storage` |
+| 配置服务、更换凭据 | 设置 → 服务连接（`#/settings/services`） | `mediaagent services add qbittorrent nas1 --url http://qbittorrent:8080`、`mediaagent credentials set qbittorrent nas1 --field password` |
+| 审批配置提案 | 待处理 → 配置提案（`#/workbench/proposals/ID`） | `mediaagent call get_setup_proposal --args '{"proposal_id":"ID"}'`、`mediaagent call approve_setup --args '{"proposal_id":"ID"}'` |
+| 选已完成的下载、建任务 | 工作台 → 浏览 → 下载（`#/workbench/browse/downloads`） | `mediaagent call list_downloads --args '{"instance":"nas1","state":"completed"}'`、`mediaagent notify nas1 HASH` |
+| 审阅、改映射、批准 | 待处理 → 任务详情（`#/workbench/jobs/ID`） | 用 `mediaagent call get_job_status --args '{"job_id":"JOB","review":true}'` 取得 `review_version`。改映射时用 `mediaagent jobs resume JOB --mappings mappings.json --plan REVIEW_VERSION`。生成计划后用 `mediaagent show PLAN_ID` 审阅，再用 `mediaagent jobs resume JOB --approve --plan PLAN_ID` 批准 |
+| 撤回已执行的计划 | 工作台 → 进行中和历史 → 任务，在对应行点「撤回整理计划」并核对清单 | `mediaagent call preview_rollback --args '{"plan_id":"PLAN"}'`、`mediaagent rollback PLAN --digest DIGEST` |
+| 搜索库、检查和转换链接 | 工作台 → 浏览 → 媒体库（`#/workbench/browse/library`） | `mediaagent call library_search`、`mediaagent check`、`mediaagent migrate --to symlink --target TARGET` |
+| 字幕、附件 | 工作台 → 浏览 → 字幕（`#/workbench/browse/subtitles`）或附件（`#/workbench/browse/attachments`） | `mediaagent call subtitle_inventory`、`mediaagent upload FILE`，检查与执行见[字幕指南](../guides/subtitles.md) |
+| 提出目标、处理子提案 | 对话提出目标，工作台查看目标详情和待决策项 | `mediaagent goal 整理所选文件 --harness dsh --files refs.json --execution dry_run`、`mediaagent goals status ID`、`mediaagent goals approve ID PROPOSAL` |
+| 查看历史和审计 | 工作台 → 进行中和历史（`#/workbench/history`） | `mediaagent jobs list`、`mediaagent config history`、`mediaagent audit` |
+| 查看用量与费用 | 设置 → 用量与费用（`#/settings/usage`） | `mediaagent usage --by model` |
+| 检查手改出错的位置 | 工作台顶部提示，设置 → 关于可重新校验 | `mediaagent config check` |
+| 修改管理员密码 | 设置 → 账户与安全（`#/settings/account`） | 在交互终端运行 `mediaagent web reset-password` |
 
 ## 修改或重置密码
 

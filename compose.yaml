@@ -21,9 +21,8 @@ x-mediaagent: &mediaagent
   volumes:
     - &config-volume
       type: bind
-      source: ./config.toml
-      target: /config/config.toml
-      read_only: true
+      source: ./config
+      target: /config/settings
       bind: {create_host_path: false}
     - &state-volume
       type: bind

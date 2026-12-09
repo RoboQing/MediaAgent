@@ -2,6 +2,8 @@
 
 MediaAgent 以 Docker Compose 方式运行在 Linux NAS 或 Linux 服务器上。已经在运行的 qBittorrent、tinyMediaManager（TMM）和 Plex 由你自己管理，MediaAgent 只通过配置中的 URL 访问它们。
 
+Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent mediaagent config check`。宿主机安装的 CLI 会从不同目录解析相对路径，可能打开另一份状态库或媒体库，因此不支持用它直接操作部署中的 `config/config.toml`。
+
 ## 准备条件
 
 - Linux 主机，安装 Docker Engine 和 Docker Compose。发布镜像支持 `linux/amd64` 和 `linux/arm64`。ARM NAS 和运行 64 位 Linux 的树莓派可使用同一个部署包，Docker 会自动选择对应架构的镜像。
@@ -13,13 +15,14 @@ MediaAgent 以 Docker Compose 方式运行在 Linux NAS 或 Linux 服务器上�
 
 ## 方式一：使用发布的部署包（推荐）
 
-在 GitHub Release 下载 `MediaAgent-deploy-vX.Y.Z.tar.gz` 和对应的 `.sha256` 文件。部署包里有 `compose.yaml`、`.env.example`、`config.example.toml`、`README.md`、`LICENSE` 和 `NOTICE`，其中 Compose 的每个镜像都按摘要（digest）固定，不需要在本机构建。
+在 GitHub Release 下载 `MediaAgent-deploy-vX.Y.Z.tar.gz` 和对应的 `.sha256` 文件。部署包里有 `compose.yaml`、`.env.example`、`config.example.toml`、供 AI 工具阅读的 `AGENTS.md`、`README.md`、`LICENSE` 和 `NOTICE`，其中 Compose 的每个镜像都按摘要（digest）固定，不需要在本机构建。
 
 ```sh
 sha256sum -c MediaAgent-deploy-vX.Y.Z.tar.gz.sha256
 tar -xzf MediaAgent-deploy-vX.Y.Z.tar.gz
 cd MediaAgent
-cp config.example.toml config.toml
+mkdir -p config
+cp config.example.toml config/config.toml
 cp .env.example .env
 mkdir -p state private
 chmod 700 private
@@ -30,7 +33,8 @@ chmod 700 private
 ```sh
 git clone <仓库地址> MediaAgent
 cd MediaAgent
-cp config.example.toml config.toml
+mkdir -p config
+cp config.example.toml config/config.toml
 cp .env.example .env
 mkdir -p state private
 chmod 700 private
@@ -40,18 +44,26 @@ chmod 700 private
 
 ## 调整 Compose 与目录
 
-1. **运行用户。** `.env` 中的 `MEDIAAGENT_UID` 和 `MEDIAAGENT_GID`（默认 1000）决定容器以哪个用户运行。`state`、`private` 和媒体库目录都必须能被这个 UID/GID 写入；`private` 只应由它访问（`chmod 700`）。启动前在宿主机执行 `sudo chown 1000:1000 state private`，将示例数字换成实际的 UID 和 GID。
-2. **挂载。** 示例 Compose 绑定了两台 NAS 的下载目录、一个归档目录和媒体库，路径都是 `/srv/storage/...`。按实际存储修改 `compose.yaml` 中 `x-mediaagent` 下的 `volumes`，并同步修改 `config.toml` 的 `[sources]` 与 `[library]`。下载和归档源以只读方式挂载，只有媒体库可写。所有绑定都设置了 `create_host_path: false`：`config.toml`、`state`、`private` 和各个存储目录必须在启动前存在。
-3. **挂载标记。** 在 `config.toml` 的 `[mount_markers]` 中为每个根目录指定一个标记文件（示例为 `.mediaagent-online`），并在实际文件系统上的对应根目录里创建它。标记缺失时，MediaAgent 认为该存储离线，不会在上面读写。
+不使用终端管理容器时，按[群晖和 Unraid 部署步骤](../guides/nas-docker.md)配置卷和运行用户。
+
+1. **运行用户。** `.env` 中的 `MEDIAAGENT_UID` 和 `MEDIAAGENT_GID`（默认 1000）决定容器以哪个用户运行。`config`、`state`、`private` 和媒体库目录都必须能被这个 UID/GID 写入；`private` 只应由它访问（`chmod 700`）。启动前在宿主机执行 `sudo chown 1000:1000 config config/config.toml state private`，将示例数字换成实际的 UID 和 GID。
+2. **挂载。** 示例 Compose 绑定了两台 NAS 的下载目录、一个归档目录和媒体库，路径都是 `/srv/storage/...`。按实际存储修改 `compose.yaml` 中 `x-mediaagent` 下的 `volumes`，再到「设置 → 存储与路径」选择容器看到的下载源与媒体库（也可手改 `[sources]` 和 `[library]`）。下载和归档源以只读方式挂载，只有媒体库可写。所有绑定都设置了 `create_host_path: false`：`config/config.toml`、`state`、`private` 和各个存储目录必须在启动前存在。
+3. **挂载标记。** 在 `config/config.toml` 的 `[mount_markers]` 中为每个根目录指定一个标记文件（示例为 `.mediaagent-online`），并在实际文件系统上的对应根目录里创建它。标记缺失时，MediaAgent 认为该存储离线，不会在上面读写。
 4. **路径一致。** Plex 和 TMM 必须能看到对应的源目录与媒体库目录。它们看到的路径与 MediaAgent 不同时，见 [路径与挂载](../guides/paths-and-mounts.md)。
+
+### 配置目录为什么需要可写
+
+把主机的 `./config` 整个目录以可写方式绑定到 `/config/settings`。容器读取 `/config/settings/config.toml`。保存设置时会在同一目录内写临时文件，再原子替换原文件。单独绑定一个文件，即使允许写入，也无法完成这种替换。
+
+v0.2 的只读单文件挂载仍可启动，继续使用旧版已批准的数据库配置。工作台顶部提示配置只读，设置页显示只读原因，CLI 保存也会失败。先停服并统一更新共用状态目录的所有服务，再重新创建容器。具体步骤见[从 v0.2.x 升级](../../CHANGELOG.md#从-v02x-升级)。
 
 ## 启动与检查
 
-首次只想试一个种子时，在第一次启动前把 `[automation] sync_downloads` 设为 `false`。从 v0.2.0 起，新任务默认预演。用容器的运行用户检查两个目录的写权限，成功后再启动服务：
+首次只想试一个种子时，在第一次启动前把 `[automation] sync_downloads` 设为 `false`。从 v0.2.0 起，新任务默认预演。用容器的运行用户检查配置、状态和凭据目录的写权限，成功后再启动服务：
 
 ```sh
 docker compose config --quiet
-docker compose run --rm --no-deps --entrypoint sh mediaagent -ec 'test -w /config/state && test -w /run/mediaagent-secrets'
+docker compose run --rm --no-deps --entrypoint sh mediaagent -ec 'test -w /config/settings && test -w /config/state && test -w /run/mediaagent-secrets'
 docker compose up -d
 docker compose exec mediaagent mediaagent storage
 ```

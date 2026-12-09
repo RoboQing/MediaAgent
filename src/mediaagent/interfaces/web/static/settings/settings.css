@@ -1,0 +1,30 @@
+.settings-detail { min-width: 0; overflow-wrap: anywhere; }
+.settings-detail h3 { margin: 1.5rem 0 .65rem; }
+.settings-detail .setting, .settings-detail .settings-block, .change-history {
+  border-top: 1px solid var(--line); padding-block: 1rem;
+}
+.settings-detail .setting > label { display: block; }
+.setting-meta, .settings-detail small { color: var(--muted); font-size: .85rem; }
+.settings-detail .setting-meta { margin: .25rem 0 .5rem; }
+.settings-detail input, .settings-detail select, .settings-detail textarea {
+  min-width: 0; max-width: 100%; width: 100%; padding: .55rem .65rem; border: 1px solid #9bafac;
+  border-radius: .35rem; font: inherit; color: var(--ink); background: var(--surface);
+}
+.settings-detail :disabled { opacity: .7; }
+.settings-detail .form-actions { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: flex-start; margin-block: .6rem; }
+.settings-detail details > summary { cursor: pointer; padding-block: .5rem; font-weight: 600; }
+.settings-detail pre { white-space: pre-wrap; background: var(--wash); padding: .75rem; }
+.settings-detail .field { display: grid; gap: .3rem; margin-block: .75rem; }
+.settings-detail .notice { overflow-wrap: anywhere; }
+.settings-detail [role="status"] { color: var(--accent); }
+
+.settings-detail fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.settings-detail [role="switch"] { width: 1.3rem; height: 1.3rem; accent-color: var(--accent); }
+.settings-detail .setting > small { display: block; margin-block: .4rem; }
+
+.settings-detail fieldset.automation-row {
+  margin-block: .75rem;
+  padding: .75rem;
+  border: 1px solid var(--line);
+}
+.settings-detail input[type="checkbox"]:not([role="switch"]) { width: auto; }

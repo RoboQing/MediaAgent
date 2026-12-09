@@ -1,25 +1,25 @@
-"""Credential reference validation and the atomic writer of credential files, shared by the CLI and the WebUI.
+"""Private credential files and request-local rollback of uncommitted writes."""
 
-Not a capability and not a Service mixin: interfaces call it after their own authentication. It relies on no
-Service attribute, only on the MEDIAAGENT_SECRET_DIR environment variable. secret() reads a configured credential
-reference; it is re-exported here for interfaces that authenticate their own listeners.
-"""
-
-import errno
+import logging
 import os
 import re
-import stat
+import sqlite3
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from ..config.document import sync_directory
+from ..config.file_service import ALLOCATION, CLEANUP, PENDING, PRIVATE_PENDING, allocation_record, private_volume
 from ..errors import AgentError
-from ..integrations.http import secret, secret_directory, secret_path
+from ..integrations.http import open_secret, read_secret_file, secret, secret_directory
 
 __all__ = ["PRIVATE_REFERENCE", "private_reference", "secret", "write_private_value"]
 
 
 PRIVATE_REFERENCE = re.compile(
-    r"(?:qbittorrent|tmm|plex)_[a-zA-Z0-9_-]{1,32}_[0-9a-f]{12}_(?:username|password|key|token)")
+    r"(?:qbittorrent|tmm|plex|tmdb|resource_source)_[a-zA-Z0-9_-]{1,32}_[0-9a-f]{12}_(?:username|password|key|token)"
+    r"|model_[a-zA-Z0-9_-]{1,32}_[0-9a-f]{12}_key")
 
 
 def private_reference(reference):
@@ -30,10 +30,9 @@ def private_reference(reference):
 
 def private_value_provided(reference):
     try:
-        info = secret_path(reference).lstat()
-    except FileNotFoundError:
+        return bool(read_secret_file(reference)[0])
+    except (OSError, ValueError, AgentError):
         return False
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0
 
 
 def file_identity(info):
@@ -43,13 +42,28 @@ def file_identity(info):
 
 def private_file_identity(reference):
     try:
-        return file_identity(secret_path(reference).lstat())
+        with open_secret(reference) as handle:
+            return file_identity(os.fstat(handle.fileno()))
     except FileNotFoundError:
         return None
+    except OSError:
+        raise AgentError("invalid_state", "Invalid private file") from None
 
 
 _REPLACE_ANY = object()
-NO_HARD_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK, errno.ENOSYS}
+logger = logging.getLogger(__name__)
+
+
+def matches(path, identity):
+    try:
+        return identity is not None and file_identity(path.lstat())[:4] == identity[:4]
+    except FileNotFoundError:
+        return False
+
+
+def remove_written(path, identity):
+    if matches(path, identity):
+        path.unlink()
 
 
 def create_exclusive(target, value):
@@ -58,61 +72,155 @@ def create_exclusive(target, value):
         descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     except FileExistsError:
         raise AgentError("invalid_state", "Credential file already exists") from None
+    identity = None
     try:
-        with os.fdopen(descriptor, "wb") as handle:
+        with os.fdopen(descriptor, "wb", closefd=False) as handle:
             handle.write(value)
             handle.flush()
-            info = os.fstat(handle.fileno())
-            os.utime(handle.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns - 1))
-            os.fsync(handle.fileno())
-            return file_identity(os.fstat(handle.fileno()))
+            info = os.fstat(descriptor)
+            os.utime(descriptor, ns=(info.st_atime_ns, info.st_mtime_ns - 1))
+            identity = file_identity(os.fstat(descriptor))
+            os.fsync(descriptor)
+        return identity
     except BaseException:
-        target.unlink(missing_ok=True)
+        remove_written(target, identity or file_identity(os.fstat(descriptor)))
         raise
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError:
+            # A failing close may already have released the descriptor.
+            remove_written(target, identity)
+            raise
+
+
+def private_bytes(value):
+    if isinstance(value, str):
+        value = value.encode()
+    if not isinstance(value, bytes) or not 1 <= len(value) <= 8192:
+        raise AgentError("invalid_arguments", "Invalid private input length")
+    return value
+
+
+def private_entry(reference, previous=None, owner=None):
+    return {"id": uuid.uuid4().hex, "reference": private_reference(reference), "previous": previous, "owner": owner}
+
+
+def input_paths(entry):
+    directory = secret_directory()
+    stem = ".input-" + uuid.UUID(hex=entry["id"]).hex
+    return directory / private_reference(entry["reference"]), directory / (stem + ".new"), directory / (stem + ".old")
+
+
+def publish_private_input(entry, value):
+    target, candidate, backup = input_paths(entry)
+    data = private_bytes(value)
+    if entry["previous"] is None:
+        entry["written"] = create_exclusive(target, data)
+    else:
+        with open_secret(entry["reference"]) as handle:
+            if file_identity(os.fstat(handle.fileno())) != entry["previous"]:
+                raise AgentError("invalid_state", "Credential file changed")
+            entry["backup"] = create_exclusive(backup, handle.read(8193))
+        entry["candidate"] = create_exclusive(candidate, data)
+        if private_file_identity(entry["reference"]) != entry["previous"]:
+            raise AgentError("invalid_state", "Credential file changed")
+        os.replace(candidate, target)
+        entry["written"] = entry["candidate"]
+    sync_directory(target.parent)
+    identity = private_file_identity(entry["reference"])
+    if not identity or identity[:4] != entry["written"][:4]:
+        raise AgentError("invalid_state", "Credential file changed")
+    return identity
+
+
+def abort_private_write(store, journal):
+    markers = []
+    leftovers = []
+    for entry in journal["files"]:
+        target, candidate, backup = input_paths(entry)
+        unconfirmed = "written" in entry
+        if matches(target, entry.get("written")):
+            if entry["previous"] is None:
+                target.unlink()
+                unconfirmed = False
+            elif matches(backup, entry.get("backup")):
+                os.replace(backup, target)
+                unconfirmed = False
+                markers.append(("setup:staged:" + entry["reference"],
+                                {"proposal": entry["owner"], "file": file_identity(target.lstat())}))
+        remove_written(candidate, entry.get("candidate"))
+        remove_written(backup, entry.get("backup"))
+        if unconfirmed or candidate.exists() or backup.exists() or (entry["previous"] is None and target.exists()):
+            leftovers.append(entry["reference"])
+    sync_directory(secret_directory())
+    if leftovers:
+        allocation = allocation_record(journal, "abandoned")
+        allocation["references"] = leftovers
+        markers.append((ALLOCATION + journal["id"], allocation))
+    store.remember_many(markers, forget=[PRIVATE_PENDING])
+
+
+@contextmanager
+def private_write(store, path, entries, values):
+    volume = private_volume()
+    if volume is None:
+        raise AgentError("configuration", "Credential directory is unavailable")
+    journal = {"id": uuid.uuid4().hex, "path": str(path), "volume": volume,
+               "files": [dict(entry) for entry in entries]}
+    store.remember(PRIVATE_PENDING, journal)
+    try:
+        written = [publish_private_input(entry, value) for entry, value in zip(journal["files"], values, strict=True)]
+        yield journal, written
+    except BaseException:
+        # A still-pending TOML replacement could already reference these files.
+        if (private_volume() == volume and store.recall(PRIVATE_PENDING) and not store.recall(PENDING)):
+            abort_private_write(store, journal)
+        raise
+
+
+def retry_private_cleanup(store, path):
+    try:
+        for scope, entry, _ in store.recall_all(CLEANUP):
+            if entry["volume"] != private_volume() or entry["path"] != str(path):
+                continue
+            backup = input_paths(entry)[2]
+            try:
+                remove_written(backup, entry["backup"])
+                sync_directory(backup.parent)
+                store.remember_many([], forget=[scope])
+            except OSError:
+                logger.warning("Private backup cleanup deferred for %s", entry["reference"])
+    except (OSError, sqlite3.Error):
+        logger.warning("Private backup cleanup deferred")
 
 
 def write_private_value(reference, value, *, expected_file=_REPLACE_ANY):
     """Atomically store one credential under its generated reference in the secret directory.
 
-    This is the only writer of credential files. It is not a capability: interfaces call it directly
-    after their own authentication, and the value never reaches logs, audit rows or responses.
+    Used by terminal private-input. Proposal and settings writes also journal their publication.
     """
     private_reference(reference)
-    if isinstance(value, str):
-        value = value.encode()
-    if not isinstance(value, bytes) or not 1 <= len(value) <= 8192:
-        raise AgentError("invalid_arguments", "Invalid private input length")
+    value = private_bytes(value)
     directory = secret_directory()
-    temp = None
-    try:
-        with NamedTemporaryFile(dir=directory, delete=False) as handle:
-            temp = Path(handle.name)
+    target = directory / reference
+    if expected_file is None:
+        return create_exclusive(target, value)
+    # Validate the existing file even for an explicit operator replacement.
+    current = private_file_identity(reference)
+    if expected_file is not _REPLACE_ANY and current != expected_file:
+        raise AgentError("invalid_state", "Credential file changed")
+    with NamedTemporaryFile(dir=directory, delete=False) as handle:
+        temp = Path(handle.name)
+        identity = file_identity(os.fstat(handle.fileno()))
+        try:
             handle.write(value)
             handle.flush()
-            if expected_file is not _REPLACE_ANY:
-                # Backdate by one filesystem timestamp unit. Even a same-size edit
-                # in this clock tick then changes mtime, without a digest of the value.
-                info = os.fstat(handle.fileno())
-                os.utime(handle.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns - 1))
+            identity = file_identity(os.fstat(handle.fileno()))
             os.fsync(handle.fileno())
-            target = directory / reference
-            if expected_file is None:
-                try:
-                    os.link(temp, target)
-                except FileExistsError:
-                    raise AgentError("invalid_state", "Credential file already exists") from None
-                except OSError as exc:
-                    # Some NAS shares (SMB, FUSE) refuse hard links. Fall back to an exclusive create.
-                    if exc.errno not in NO_HARD_LINKS:
-                        raise
-                    return create_exclusive(target, value)
-                temp.unlink()
-            else:
-                if expected_file is not _REPLACE_ANY and private_file_identity(reference) != expected_file:
-                    raise AgentError("invalid_state", "Credential file changed")
-                os.replace(temp, target)
-            temp = None
+            if expected_file is not _REPLACE_ANY and private_file_identity(reference) != expected_file:
+                raise AgentError("invalid_state", "Credential file changed")
+            os.replace(temp, target)
             return file_identity(os.fstat(handle.fileno()))
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
+        finally:
+            remove_written(temp, identity)

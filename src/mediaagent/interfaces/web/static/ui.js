@@ -1,4 +1,4 @@
-import { html } from './vendor/htm-preact.module.js';
+import { html, useEffect, useRef } from './vendor/htm-preact.module.js';
 import { t } from './strings.js';
 
 const paths = {
@@ -13,6 +13,7 @@ const paths = {
   settings: 'M3 7h7m4 0h7 M3 17h12m4 0h2 M10 4v6m5 4v6',
   refresh: 'M20 9a8 8 0 1 0 0 7 M20 3v6h-6',
   menu: 'M3 6h18 M3 12h18 M3 18h18',
+  lock: 'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3',
   account: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 21v-2a8 6 0 0 1 16 0v2',
   storage: 'M5 5h14l3 11v4H2v-4z M3 15h18 M16 18h2',
 };
@@ -31,9 +32,38 @@ export function Notice({ message }) {
   return message && html`<p class="notice" role="alert">${message}</p>`;
 }
 
-const docs = 'https://github.com/RoboQing/MediaAgent/blob/main/docs/';
+// showModal makes the background inert and supplies Escape and focus restoration.
+// Keep Tab on the form even in browsers that cycle from a modal to the address bar.
+export function useModal() {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    function cycle(event) {
+      if (event.key !== 'Tab') return;
+      const controls = dialog.querySelectorAll('button:enabled, input:enabled, a[href]');
+      const first = controls[0], last = controls[controls.length - 1];
+      if (!first) return;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    dialog.showModal();
+    dialog.addEventListener('keydown', cycle);
+    return () => {
+      dialog.removeEventListener('keydown', cycle);
+      dialog.close();
+    };
+  }, []);
+  return ref;
+}
 
-export function ConfigGuideLink({ model, children }) {
-  const page = model ? 'guides/ai-backends-and-harness.md' : 'getting-started/first-configuration.md';
-  return html`<a href=${docs + page} target="_blank" rel="noopener noreferrer">${children || t('configGuide')}</a>`;
+export function ConfigGuideLink({ kind = 'storage', children }) {
+  const pages = { model: 'models', storage: 'storage', mounts: 'storage', destinations: 'organization',
+    permissions: 'automation', automation: 'automation' };
+  const page = Object.hasOwn(pages, kind) ? pages[kind] : 'services';
+  return html`<a href=${'#/settings/' + page}>${children || t('configGuide')}</a>`;
 }

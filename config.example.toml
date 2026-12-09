@@ -1,163 +1,192 @@
-[sources]
-nas1 = "/srv/storage/nas1/downloads"
-nas2 = "/srv/storage/nas2/downloads"
-archive = "/srv/storage/archive"
+# 首次部署复制到 config/config.toml。按需取消段名和对应键前的注释。
+# Compose 在宿主机回环地址发布端口。远程访问使用 SSH 隧道或 HTTPS。
+# destinations 是顶层数组，写在第一个表之前；按顺序使用首个匹配项。
+# destinations = [{ name = "Movies", type = "movie", path = "Movies" }] # 将电影整理到库内的 Movies 目录。
 
-[library]
-path = "/srv/storage/library"
-link_mode = "symlink"
-# Metadata language of the whole library (TMDB lookups, names, expected TMM scraper language).
-# language = "zh-CN"
-# Seed NFOs with the verified TMDB id; defaults to on when [tmm] is configured.
-# seed_nfo = true
+[web]
+bind = "0.0.0.0" # 在容器网络上接收 Compose 转发的连接。
+allow_insecure_http = true # 允许容器内的 HTTP 监听。
+# port = 8080 # 容器内网页端口，与 Compose 端口映射配套。
+# allowed_hosts = ["127.0.0.1:8080", "localhost:8080"] # 填写浏览器实际访问的主机和端口。
+# locked = ["permissions.migrate_links"] # 禁止网页和远程提案修改列出的键。
+# tls_certificate = "/run/secrets/web_cert" # 网页直接提供 HTTPS 时使用的证书。
+# tls_key = "/run/secrets/web_key" # 与网页证书配对的私钥。
 
-# When filename-rule identifications need confirmation by the intelligence backend.
+# [state]
+# path = "state" # 保存数据库、历史、锁和暂存附件的目录。
+
+# [sources]
+# nas1 = "/srv/storage/nas1/downloads" # 下载源在本容器内的路径，名称自定。
+
+# [library]
+# path = "/srv/storage/library" # 媒体库在本容器内的路径。
+# language = "zh-CN" # 查询元数据和命名时使用的语言。
+# link_mode = "symlink" # 建库方式，可选 symlink 或 hardlink。
+# seed_nfo = true # 在需要时补写含已核实 TMDB ID 的 NFO。
+
+# [mount_markers]
+# nas1 = ".mediaagent-online" # 在下载源根目录检查这个标记文件。
+# library = ".mediaagent-online" # 在库根目录检查这个标记文件。
+
 # [recognition]
-# verify = "auto"   # auto | always | never
+# verify = "auto" # 规则识别的复核方式，可选 auto、always 或 never。
 
-[state]
-path = "./state"
+# [anidb]
+# enabled = false # 对身份不明的单个动画视频启用加密查询。
+# local_port = 19001 # AniDB 客户端绑定的本地 UDP 端口。
+# username_env = "ANIDB_USERNAME" # 提供账户名的环境变量。
+# username_file = "anidb_user" # 保存账户名的凭据文件引用。
+# password_env = "ANIDB_PASSWORD" # 提供账户密码的环境变量。
+# password_file = "anidb_password" # 保存账户密码的凭据文件引用。
+# api_key_env = "ANIDB_API_KEY" # 提供个人 UDP API 密钥的环境变量。
+# api_key_file = "anidb_api_key" # 保存个人 UDP API 密钥的凭据文件引用。
 
-# Create these files on the actual filesystems before first use.
-[mount_markers]
-nas1 = ".mediaagent-online"
-nas2 = ".mediaagent-online"
-archive = ".mediaagent-online"
-library = ".mediaagent-online"
+# [automation]
+# mode = "plan" # 运行模式，可选 consult、plan、managed 或 autonomous。
+# execution = "dry_run" # 新任务预演，设为 apply 后获准的任务可实际写入。
+# approval = "manual" # 新任务默认等待人工批准。
+# sync_downloads = false # 控制常驻服务是否同步下载器。
+# scan_sources = ["nas1"] # 定期扫描的源标识列表。
+# scan_min_age = 60 # 扫描前等待文件稳定的秒数。
+# triggers = [{ event = "download_completed", instance = "nas1", category = "anime", approval = "manual", execution = "dry_run" }] # 下载完成时按实例和分类选择处理方式。
+# schedules = [{ source = "nas1", every_seconds = 3600 }] # 按秒指定某个源的扫描间隔。
 
-[automation]
-mode = "plan"
-scan_sources = []
-# approval = "manual"
-# Tasks only preview by default. Set "apply" to create links once a task is approved.
-# execution = "dry_run"   # dry_run | apply
+# [permissions]
+# create_links = false # 允许在媒体库内创建链接。
+# migrate_links = false # 允许转换已有链接。
+# copy_subtitles = false # 允许复制字幕到媒体库。
+# scrape_metadata = false # 允许调用 TMM 刮削。
+# refresh_plex = false # 允许请求 Plex 刷新。
+# submit_downloads = false # 允许向下载器提交已授权资源。
+# auto_execute_tasks = false # 允许目标用 auto + apply 覆盖该触发器的默认策略。关闭此权限时，已配置的自动执行策略仍生效。
 
-# [[automation.triggers]]
-# event = "download_completed"
-# instance = "nas1"
-# category = "anime"
-# tags = ["preview"]
-# approval = "auto"
-# execution = "dry_run"
+# [uploads]
+# max_file_bytes = 67108864 # 单个附件的最大字节数。
+# max_total_bytes = 1073741824 # 暂存区的总字节上限。
+# retention_days = 30 # 暂存附件的保留天数。
 
-[permissions]
-create_links = false
-migrate_links = false
-scrape_metadata = false
-refresh_plex = false
-copy_subtitles = false
-submit_downloads = false
-
-[qbittorrent.nas1]
-url = "http://qbittorrent.example.invalid:8080"
-# category = "media"
-username_env = "QBIT_NAS1_USER"
-password_env = "QBIT_NAS1_PASSWORD"
-# Replace /downloads with the save-path prefix reported by the NAS qBittorrent API.
-mappings = [{ remote = "/downloads", source = "nas1" }]
+# [qbittorrent.nas1]
+# url = "http://qbittorrent:8080" # 此下载器的 Web UI 地址。
+# url_env = "QBIT_URL" # 从环境变量读取下载器地址。
+# category = "media" # 只处理这个分类的种子。
+# mappings = [{ remote = "/downloads", source = "nas1" }] # 将下载器报告的保存路径前缀映射到源标识。
+# username_env = "QBIT_NAS1_USER" # 提供下载器用户名的环境变量。
+# username_file = "qbit_user" # 保存用户名的凭据文件引用。
+# password_env = "QBIT_NAS1_PASSWORD" # 提供下载器密码的环境变量。
+# password_file = "qbit_password" # 保存密码的凭据文件引用。
 
 # [tmdb]
-# token_env = "TMDB_READ_TOKEN"
-# language = "zh-CN"
-# include_adult = false          # true lets searches find titles TMDB marks as adult
+# url = "https://api.themoviedb.org/3" # TMDB 接口地址。
+# url_env = "TMDB_URL" # 从环境变量读取 TMDB 地址。
+# token_env = "TMDB_READ_TOKEN" # 提供 TMDB 读取令牌的环境变量。
+# token_file = "tmdb_token" # 保存读取令牌的凭据文件引用。
+# language = "zh-CN" # 未指定库语言时使用的元数据语言。
+# include_adult = false # 检索时是否包含 TMDB 标为成人的条目。
 
 # [tmm]
-# executable = "/opt/tmm/tinyMediaManager"
-# timeout = 600
+# url = "http://host.docker.internal:7878" # TMM 的 HTTP API 地址。
+# url_env = "TMM_URL" # 从环境变量读取 TMM 地址。
+# key_env = "TMM_API_KEY" # 提供 TMM 密钥的环境变量。
+# key_file = "tmm_key" # 保存 TMM 密钥的凭据文件引用。
+# visible_root = "/media/library" # TMM 看到的库根，可用单引号填写 UNC 路径。
+# request_timeout = 30 # 单次 HTTP 请求的超时秒数。
+# executable = "/opt/tmm/tinyMediaManager" # 改用本机命令行模式时填写可执行文件路径。
+# timeout = 600 # TMM 命令行进程的超时秒数。
 
 # [plex]
-# url = "http://plex:32400"
-# token_env = "PLEX_TOKEN"
-# visible_root = "/srv/storage/library"
-# sections = { movie = 1, tv = 2 }
-
-# [intelligence]
-# default = "local"
-
-# [intelligence.backends.local]
-# type = "model_api"
-# provider = "ollama"
-# url = "http://localhost:11434/v1"
-# model = "your-model"
+# url = "http://plex:32400" # Plex 服务地址。
+# url_env = "PLEX_URL" # 从环境变量读取 Plex 地址。
+# token_env = "PLEX_TOKEN" # 提供 Plex 令牌的环境变量。
+# token_file = "plex_token" # 保存 Plex 令牌的凭据文件引用。
+# visible_root = "/media/library" # Plex 看到的媒体库根。
+# [plex.sections]
+# movie = 1 # 电影库分区 ID。
+# tv = 2 # 剧集库分区 ID。
 
 # [resource_source]
-# url = "https://resources.example.invalid"
-# token_env = "RESOURCE_SOURCE_TOKEN"
+# url = "https://resources.example.invalid" # 已授权的资源服务地址。
+# url_env = "RESOURCE_SOURCE_URL" # 从环境变量读取资源服务地址。
+# token_env = "RESOURCE_SOURCE_TOKEN" # 提供资源服务令牌的环境变量。
+# token_file = "resource_token" # 保存资源服务令牌的凭据文件引用。
 
-# For a running tinyMediaManager v5.3.5+ use HTTP settings instead of the CLI
-[tmm]
-url = "http://host.docker.internal:7878"
-key_env = "TMM_API_KEY"
-# Set this when TMM sees the same library at a different absolute path.
-# visible_root = '/path/to/library/as-seen-by-tmm'
-# For Windows TMM, a TOML literal string can hold its UNC library root.
-
-# Explicit, authorized download submission
 # [download_policy]
-# instance = "nas1"
-# save_path = "/downloads"
-# max_bytes = 50000000000
-# reserve_bytes = 10000000000
-# qualities = ["1080p", "2160p"]
-# timeout_hours = 168
+# instance = "nas1" # 接收授权下载的实例。
+# save_path = "/downloads" # 下载器看到的保存路径。
+# qualities = ["1080p"] # 允许的质量标签。
+# max_bytes = 50000000000 # 每个资源的最大字节数。
+# reserve_bytes = 10000000000 # 提交后需保留的可用字节数。
+# timeout_hours = 168 # 等待下载完成的最长小时数。
 
-# The container listens on all interfaces. Compose publishes this HTTP port only on host loopback.
-# For remote access, use an SSH tunnel or a TLS reverse proxy. Include the browser host in allowed_hosts.
-[web]
-bind = "0.0.0.0"
-port = 8080
-allow_insecure_http = true
-# allowed_hosts = ["localhost:8080", "127.0.0.1:8080", "[::1]:8080"]
-# tls_certificate = "/path/to/certificate.pem"
-# tls_key = "/path/to/key.pem"
+# [intelligence]
+# default = "local" # 未单独设置路由时使用的模型后端名。
+# reviewer = "review" # 独立复核后端，须另行配置。
+# [intelligence.routing]
+# chat = "local" # 用于对话的后端。
+# recognition = "local" # 用于单文件识别的后端。
+# complex_collection = "local" # 用于合集识别的后端。
+# [intelligence.fallback]
+# local = ["backup"] # 主识别后端不可用时按顺序尝试已配置的备用后端。
+# [intelligence.backends.local]
+# type = "model_api" # 使用模型 API 后端。
+# provider = "ollama" # 协议类型，可选 openai、anthropic 或 ollama。
+# preset = "ollama" # 预设标识，可选 openai、anthropic、deepseek、openrouter、siliconflow、dashscope、moonshot、zhipu、ollama 或 custom。
+# url = "http://host.docker.internal:11434/v1" # 模型接口的实际地址。
+# url_env = "MODEL_URL" # 从环境变量读取接口地址。
+# model = "your-model" # 填写服务实际提供的模型 ID。
+# model_env = "MODEL_ID" # 从环境变量读取模型 ID。
+# key_env = "MODEL_API_KEY" # 提供模型密钥的环境变量。
+# key_file = "model_key" # 保存模型密钥的凭据文件引用。
+# context_chars = 16000 # 每次判断允许的上下文字符数。
+# max_tokens = 1500 # 单次回复的 token 上限。
+# max_turns = 6 # 每次判断的轮数上限。
+# max_tool_calls = 12 # 每次判断的工具调用次数上限。
+# request_timeout = 30 # 单次模型请求的超时秒数。
+# deadline = 120 # 一次判断的总时限，单位为秒。
 
-# Optional limits for attachments staged under the state directory.
-# [uploads]
-# max_file_bytes = 67108864
-# max_total_bytes = 1073741824
-# retention_days = 30
+# [pricing]
+# fetch = true # 允许从 OpenRouter 获取公开价格。
+# [pricing.overrides."deepseek/deepseek-chat"]
+# input = 0.30 # 普通输入单价，单位为美元／百万 token，以下为示例价格。
+# output = 1.20 # 输出的每百万 token 单价。
+# cache_read = 0.03 # 读取缓存的每百万 token 单价。
+# cache_write = 0.30 # 写入缓存的每百万 token 单价。
 
-# Optional authenticated Streamable HTTP MCP
+# [path_evidence]
+# mounts = [{ service = "plex", storage = "media", physical = "/srv/storage", visible = "/media" }] # 记录同一存储在外部服务中的路径证据。
+
+# [pathspace.storages.media]
+# physical = "/srv/storage" # 存储的实际绝对路径。
+# local = "/srv/storage" # MediaAgent 看到的存储路径。
+# [pathspace.storages.media.views.plex]
+# visible = "/media" # Plex 看到的路径。
+# path = "library" # 这个视图对应的存储内相对路径。
+# [pathspace.roots.library]
+# storage = "media" # 此根目录所属的存储。
+# path = "library" # 根目录在该存储内的相对路径。
+# marker = ".mediaagent-online" # 用于核实存储在线的标记文件名。
+
 # [mcp]
-# bind = "0.0.0.0"
-# port = 8765
-# token_env = "MEDIAAGENT_MCP_TOKEN"
-# allowed_hosts = ["localhost:8765", "127.0.0.1:8765"]
-# tls_certificate = "/run/secrets/mcp_cert"
-# tls_key = "/run/secrets/mcp_key"
-
-# Ordered named destinations within the library root. First match wins.
-# [[destinations]]
-# name = "Anime"
-# type = "tv"
-# source = "nas1"
-# path = "anime/Series"
-
-# [[destinations]]
-# name = "Movies"
-# type = "movie"
-# path = "Movies"
+# bind = "0.0.0.0" # MCP HTTP 服务的监听地址。
+# port = 8765 # MCP 端口。
+# allowed_hosts = ["localhost:8765"] # MCP 接受的 Host 列表。
+# allowed_origins = [] # MCP 接受的额外 Origin 列表。
+# tls_certificate = "/run/secrets/mcp_cert" # MCP 服务证书。
+# tls_key = "/run/secrets/mcp_key" # MCP 证书的私钥。
+# token_env = "MEDIAAGENT_MCP_TOKEN" # 提供访问令牌的环境变量。
+# token_file = "mcp_token" # 保存访问令牌的凭据文件引用。
 
 # [goals]
-# default = "dsh"
-# mcp_url = "https://goal-mcp:8765/mcp"
-#
+# default = "dsh" # 默认处理目标的执行引擎名称。
+# mcp_url = "https://goal-mcp:8765/mcp" # 引擎连接的目标 MCP 地址。
 # [goals.backends.dsh]
-# url = "http://harness-dsh:8786"
-# key_env = "MEDIAAGENT_DSH_RUNNER_KEY"
-# timeout = 420
-#
-# [goals.backends.codex]
-# url = "http://harness-codex:8786"
-# key_env = "MEDIAAGENT_CODEX_RUNNER_KEY"
-#
-# [goals.backends.claude]
-# url = "http://harness-claude:8786"
-# key_env = "MEDIAAGENT_CLAUDE_RUNNER_KEY"
-#
+# url = "http://harness-dsh:8786" # 引擎容器地址，改用 Codex 或 Claude 时同步修改段名和地址。
+# timeout = 420 # 目标运行时限，单位为秒。
+# key_env = "MEDIAAGENT_DSH_RUNNER_KEY" # 提供引擎认证密钥的环境变量。
+# key_file = "dsh_runner" # 保存引擎认证密钥的凭据文件引用。
 # [goal_mcp]
-# bind = "0.0.0.0"
-# port = 8765
-# allowed_hosts = ["goal-mcp:8765"]
-# tls_certificate = "/run/secrets/mcp_cert"
-# tls_key = "/run/secrets/mcp_key"
+# bind = "0.0.0.0" # 目标 MCP 的监听地址。
+# port = 8765 # 目标 MCP 端口。
+# allowed_hosts = ["goal-mcp:8765"] # 接受的目标 MCP 主机名和端口。
+# allowed_origins = [] # 允许的目标 MCP Origin 列表。
+# tls_certificate = "/run/secrets/mcp_cert" # 含目标 MCP 主机名的服务证书。
+# tls_key = "/run/secrets/mcp_key" # 目标 MCP 证书的私钥。

@@ -3,7 +3,7 @@
 Each capability is a service method marked with @capability. Its argument schema comes from the
 method signature, refined by the decorator. The audiences decide where it is offered:
 
-  operator  local CLI (always included)
+  operator  local CLI (included by default)
   web       the WebUI (included unless the capability sets web=False)
   mcp       MCP clients, including harness sessions
   chat      the operator assistant
@@ -15,7 +15,7 @@ mutate (changes files, external services or applied configuration).
 
 The web audience is derived: every operator capability is offered on the WebUI except internal scheduling
 and Goal session capabilities, which opt out with web=False. New capabilities are therefore on the web
-unless they say otherwise.
+unless they say otherwise. Web-only session management opts out of the operator audience.
 """
 
 import inspect
@@ -39,7 +39,8 @@ REFS = {"items": REF}
 SUBTITLE_MAPPINGS = {"items": {
     "type": "object", "properties": {"input": INTEGER, "member": STRING, "video": STRING, "language": STRING},
     "required": ["input", "member", "video", "language"], "additionalProperties": False}}
-SETUP_KINDS = {"enum": ["qbittorrent", "tmm", "plex", "storage", "mounts", "automation", "destinations", "permissions"]}
+SETUP_KINDS = {"description": "Deployment sections require a manual edit and restart.",
+               "enum": ["qbittorrent", "tmm", "plex", "storage", "mounts", "automation", "destinations", "permissions"]}
 SETUP_SETTINGS = {
     "type": "object",
     "description": "Public fields for the chosen integration. For TMM use url and visible_root. "
@@ -77,24 +78,30 @@ class Capability:
     description: str = ""
     hidden: tuple = field(default=())  # supplied by the interface, never by the caller
 
+    confirmation: str | None = None
+
     def schema(self):
-        return {"name": self.name, "description": self.description or self.name.replace("_", " "),
+        return {**({"confirmation": self.confirmation} if self.confirmation else {}),
+                "name": self.name, "description": self.description or self.name.replace("_", " "),
                 "parameters": {"type": "object", "properties": self.properties,
                                "required": list(self.required), "additionalProperties": False}}
 
 
-def capability(effect, audiences=(), description="", hidden=(), web=True, **properties):
+def capability(effect, audiences=(), description="", hidden=(), web=True, operator=True, confirmation=None,
+               **properties):
     """Mark a service method as a capability. Keyword arguments refine parameter schemas.
 
-    The operator audience is always included and the web audience unless web is False.
+    The operator and web audiences are included by default.
     """
     if effect not in EFFECTS or not set(audiences) <= AUDIENCES - {"operator", "web"} or type(web) is not bool:
         raise ValueError("Unknown capability effect or audience")
-    derived = {"operator", *(("web",) if web else ())}
+    if type(operator) is not bool or (not operator and not web):
+        raise ValueError("Expected an operator or web capability")
+    derived = ({"operator"} if operator else set()) | ({"web"} if web else set())
 
     def mark(function):
         function.__capability__ = {"effect": effect, "audiences": frozenset({*derived, *audiences}),
-                                   "description": description, "properties": properties, "hidden": tuple(hidden)}
+                                   "description": description, "confirmation": confirmation, "properties": properties, "hidden": tuple(hidden)}
         return function
 
     return mark
@@ -133,7 +140,7 @@ def describe(name, function):
     if unknown:
         raise ValueError(f"Schema for unknown parameters of {name}: {sorted(unknown)}")
     return Capability(name, meta["effect"], meta["audiences"], properties, tuple(required),
-                      meta["description"], meta["hidden"])
+                      meta["description"], meta["hidden"], meta["confirmation"])
 
 
 class Registry:
@@ -187,7 +194,10 @@ def check(name, value, schema):
                      or expected in {"integer", "number"} and isinstance(value, bool)):
         raise AgentError("invalid_arguments", f"{name} must be {expected}")
     if "enum" in schema and value not in schema["enum"]:
-        raise AgentError("invalid_arguments", f"{name} must be one of {schema['enum']}")
+        reason = f"{name} must be one of {schema['enum']}"
+        if schema.get("description"):
+            reason += ". " + schema["description"]
+        raise AgentError("invalid_arguments", reason)
     if expected in {"integer", "number"}:
         if value < schema.get("minimum", value) or value > schema.get("maximum", value):
             raise AgentError("invalid_arguments", f"{name} is out of range")

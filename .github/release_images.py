@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import tomllib
 
 PLATFORMS = ("linux/amd64", "linux/arm64")
@@ -30,6 +31,22 @@ def pinned_compose(source, refs):
     return compose
 
 
+def promote(image, targets, *, attempts=12, delay=5):
+    for target, digest in targets.items():
+        current = lookup_digest(target)
+        if current is None:
+            docker("buildx", "imagetools", "create", "--tag", target, f"{image}@{digest}")
+            # GHCR can report a freshly pushed tag as unknown for a few seconds.
+            for _ in range(attempts):
+                current = lookup_digest(target)
+                if current is not None:
+                    break
+                time.sleep(delay)
+            else:
+                raise SystemExit(f"Release tag {target} is still missing after promotion")
+        if current != digest:
+            raise SystemExit(f"Release tag {target} differs from the tested index {digest}")
+
 def bundle(compose_yaml, tag):
     filename = Path(f"MediaAgent-deploy-{tag}.tar.gz")
     with tempfile.TemporaryDirectory() as tmp:
@@ -37,6 +54,7 @@ def bundle(compose_yaml, tag):
         folder.mkdir()
         for name in (".env.example", "config.example.toml", "LICENSE", "NOTICE", "README.md"):
             shutil.copyfile(name, folder / name)
+        shutil.copyfile("docs/agents/AGENTS.md", folder / "AGENTS.md")
         (folder / "compose.yaml").write_text(compose_yaml)
         shutil.copyfile(folder / ".env.example", folder / ".env")
         subprocess.run(["docker", "compose", "--profile", "*", "config", "--quiet"], cwd=folder, check=True)
@@ -155,13 +173,7 @@ def main():
         targets[target] = digest
 
     # All eight entry points have passed. Promote the exact tested indexes.
-    for target, digest in targets.items():
-        current = lookup_digest(target)
-        if current is None:
-            docker("buildx", "imagetools", "create", "--tag", target, f"{image}@{digest}")
-            current = lookup_digest(target)
-        if current != digest:
-            raise SystemExit(f"Release tag {target} differs from the tested index {digest}")
+    promote(image, targets)
     bundle(yaml.safe_dump(pinned_compose(compose, refs), allow_unicode=True, sort_keys=False), tag)
 
 

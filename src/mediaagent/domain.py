@@ -199,8 +199,11 @@ class LinkPlan:
     storage: str | None
     items: tuple[LinkItem, ...]
     operations: dict[int, str]
+    ignored_sources: tuple[MediaRef, ...] = ()
 
     @classmethod
     def from_record(cls, value):
         return cls(value["id"], value["kind"], value["status"], value["policy"], value.get("storage"),
-                   tuple(map(LinkItem.from_record, value["items"])), value["operations"])
+                   tuple(map(LinkItem.from_record, value["items"])), value["operations"],
+                   tuple(MediaRef.from_record(ref) for ref in value.get("notes", {}).get("skipped_sources", [])
+                         if ref.get("reason") == "operator"))

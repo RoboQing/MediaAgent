@@ -23,7 +23,7 @@ from starlette.staticfiles import StaticFiles
 
 from ...app.uploads import stage_upload
 from ...app.web_auth import REMEMBER_SECONDS, WebAuth
-from ...errors import AgentError
+from ...errors import AgentError, RedirectConfirmation
 from ..http_security import listener
 
 
@@ -42,12 +42,12 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
-STATUS = {"authentication": 401, "invalid_password": 403, "permission_denied": 403, "not_found": 404, "busy": 409, "invalid_state": 409,
+STATUS = {"confirmation_required": 403, "authentication": 401, "invalid_password": 403, "permission_denied": 403, "not_found": 404, "busy": 409, "invalid_state": 409,
           "upload_too_large": 413, "rate_limited": 429, "remote_unavailable": 502, "backend_unavailable": 503, "remote_error": 502}
 
 
-def error(status, code, message):
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+def error(status, code, message, **details):
+    return JSONResponse({"error": {"code": code, "message": message, **details}}, status_code=status)
 
 
 def log_request_failure(request):
@@ -89,6 +89,8 @@ class BrowserSecurity(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         try:
             response = await self.checked_response(request, call_next)
+        except RedirectConfirmation as exc:
+            response = error(403, exc.code, str(exc), redirect=exc.acknowledgement)
         except AgentError as exc:
             response = error(STATUS.get(exc.code, 400), exc.code, str(exc))
         except Exception:
@@ -138,7 +140,8 @@ class BrowserSecurity(BaseHTTPMiddleware):
                 return error(413, "body_too_large", "Request body exceeds 1 MiB")
             body.extend(chunk)
         request.state.body = body
-        return await call_next(request)
+        with auth.request_session(token):
+            return await call_next(request)
 
 
 def arguments(request):
@@ -198,6 +201,8 @@ def state(request):
               "setup_code_required": not admin_exists and not loopback(peer(request))}
     if username is not None:
         result["username"] = username
+    until = request.app.state.auth.confirmed_until(request.cookies.get(SESSION))
+    result.update(confirmed=until is not None, confirmed_until=until)
     response = JSONResponse(result)
     if username:
         csrf = session_csrf(request.cookies[SESSION])
@@ -222,6 +227,12 @@ def login(request):
     return signed_in(request, token, values["remember"])
 
 
+def confirm(request):
+    values = auth_fields(request, ("password",))
+    until = request.app.state.auth.confirm(peer(request), request.cookies[SESSION], values["password"])
+    return JSONResponse({"confirmed": True, "confirmed_until": until})
+
+
 def logout(request):
     request.app.state.auth.logout(request.cookies[SESSION])
     return signed_out(request)
@@ -229,7 +240,7 @@ def logout(request):
 
 def password(request):
     values = auth_fields(request, ("current_password", "new_password"))
-    request.app.state.auth.change_password(values["current_password"], values["new_password"])
+    request.app.state.auth.change_password(peer(request), values["current_password"], values["new_password"])
     return signed_out(request)
 
 
@@ -246,6 +257,40 @@ def private_input(request):
     values = auth_fields(request, ("value",))
     result = request.app.state.service.provide_credential(request.path_params["reference"], values["value"])
     return JSONResponse(result)
+
+
+def credentials(request):
+    result = request.app.state.service.change_credentials(request.path_params["kind"], request.path_params["name"],
+                                                          arguments(request))
+    return JSONResponse(result)
+
+
+def services_add(request):
+    body = arguments(request)
+    if set(body) != {"kind", "name", "settings", "values"} or not isinstance(body["kind"], str):
+        raise AgentError("invalid_arguments", "请检查服务设置字段。")
+    return JSONResponse(request.app.state.service.add_service(**body))
+
+
+def models_preview(request):
+    values = arguments(request)
+    if values.keys() - {"preset", "provider", "url", "key"}:
+        raise AgentError("invalid_arguments", "未知模型字段。")
+    return JSONResponse(request.app.state.service.preview_backend_models(**values))
+
+
+def models_test(request):
+    body = arguments(request)
+    if "model" not in body or body.keys() - {"model", "preset", "url", "key"}:
+        raise AgentError("invalid_arguments", "请检查模型设置字段。")
+    return JSONResponse(request.app.state.service.preview_backend_test(**body))
+
+
+def models_add(request):
+    values = arguments(request)
+    if "model" not in values or values.keys() - {"model", "preset", "provider", "url", "key", "limits"}:
+        raise AgentError("invalid_arguments", "请检查模型设置字段。")
+    return JSONResponse(request.app.state.service.add_backend(request.path_params["name"], **values))
 
 
 async def capabilities(request):
@@ -271,10 +316,10 @@ async def chat_events(request):
         while True:
             for event in snapshot["events"]:
                 after = event["seq"]
-                yield f"id: {after}\nevent: progress\ndata: {json.dumps(event)}\n\n"
+                yield f"id: {after}\nevent: progress\ndata: {json.dumps(event, allow_nan=False)}\n\n"
             if snapshot["status"] in ("done", "failed", "interrupted"):
                 end = {key: snapshot[key] for key in ("status", "reply", "error") if key in snapshot}
-                yield f"event: end\ndata: {json.dumps(end)}\n\n"
+                yield f"event: end\ndata: {json.dumps(end, allow_nan=False)}\n\n"
                 return
             now = time.monotonic()
             if now - started >= STREAM_SECONDS:
@@ -296,12 +341,12 @@ async def invoke(request):
     payload = arguments(request)
     try:
         result = await to_thread.run_sync(request.app.state.service.invoke, name, payload, "web", "web")
+        return JSONResponse(result)
     except (TypeError, ValueError, KeyError):
         return error(400, "invalid_data", "Invalid capability data")
     except OSError:
         log_request_failure(request)
         return error(500, "io_error", "Capability I/O failed")
-    return JSONResponse(result)
 
 
 async def http_error(request, exc):
@@ -314,7 +359,7 @@ def web_listener(settings):
 
 def create_app(service):
     bound = web_listener(service.config.web)
-    auth = WebAuth(service.store)
+    auth = WebAuth(service)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -327,9 +372,15 @@ def create_app(service):
     routes = [Route("/", home), Mount("/static", app=StaticFiles(directory=STATIC)),
               Route("/healthz", health), Route("/api/auth/state", state),
               Route("/api/auth/setup", setup, methods=["POST"]), Route("/api/auth/login", login, methods=["POST"]),
+              Route("/api/auth/confirm", confirm, methods=["POST"]),
               Route("/api/auth/logout", logout, methods=["POST"]), Route("/api/auth/password", password, methods=["POST"]),
               Route("/api/uploads", upload, methods=["POST"]),
               Route("/api/chat/{session}/{turn}/events", chat_events),
+              Route("/api/services/add", services_add, methods=["POST"]),
+              Route("/api/models/test", models_test, methods=["POST"]),
+              Route("/api/models/list", models_preview, methods=["POST"]),
+              Route("/api/models/add/{name}", models_add, methods=["POST"]),
+              Route("/api/credentials/{kind}/{name}", credentials, methods=["POST"]),
               Route("/api/private/{reference}", private_input, methods=["POST"]),
               Route("/api/capabilities", capabilities), Route("/api/capabilities/{name}", invoke, methods=["POST"])]
     app = Starlette(routes=routes, lifespan=lifespan, exception_handlers={HTTPException: http_error},

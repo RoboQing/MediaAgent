@@ -1,9 +1,11 @@
 import os
 import stat
+from itertools import islice
+from tempfile import TemporaryFile
 from collections import defaultdict
 from pathlib import Path
 
-from ..errors import AgentError
+from ..errors import AgentError, SettingError
 from ..domain import MEDIA, LinkItem
 from ..paths.validation import relative
 from .operations import matches
@@ -37,19 +39,42 @@ class Files:
 
     def root(self, key):
         root = self.config.library if key == "library" else self.config.roots[key]
+        location = "library.path" if key == "library" else f"sources.{key}"
         if root is None:
-            raise AgentError("configuration", "Configure a media library path")
+            raise SettingError("configuration", location, "Configure a media library path")
         try:
             for parent in [*reversed(root.parents), root]:
                 info = parent.lstat()
                 if reparse(info) or not stat.S_ISDIR(info.st_mode):
-                    raise AgentError("unsafe_path", f"Unsafe storage directory: {parent}")
-            marker = self.config.mount_markers.get(key)
-            if marker:
+                    raise SettingError("unsafe_path", location, "Expected a directory without symlinks")
+        except OSError:
+            raise SettingError("storage_unavailable", location, "Storage directory is unavailable") from None
+        marker = self.config.mount_markers.get(key)
+        if marker:
+            try:
                 self.file(root, marker, create=False).open("rb").close()
-        except OSError as exc:
-            raise AgentError("storage_unavailable", f"Storage unavailable: {key}") from exc
+            except (AgentError, OSError) as exc:
+                code = exc.code if isinstance(exc, AgentError) else "storage_unavailable"
+                raise SettingError(code, f"mount_markers.{key}", "Storage unavailable. Expected a readable regular file") from None
         return root
+
+    def verify_roots(self):
+        for key in self.config.roots:
+            root = self.root(key)
+            try:
+                with os.scandir(root) as entries:
+                    next(entries, None)
+                if not os.access(root, os.X_OK):
+                    raise PermissionError
+            except OSError:
+                raise SettingError("storage_unavailable", f"sources.{key}", "Source is not readable") from None
+        if self.config.library:
+            library = self.root("library")
+            try:
+                with TemporaryFile(dir=library, prefix=".mediaagent-write-probe-") as stream:
+                    stream.write(b"0")
+            except OSError:
+                raise SettingError("storage_unavailable", "library.path", "Library is not writable") from None
 
     def portable(self, root):
         """Only configured source roots hold names chosen outside MediaAgent."""
@@ -157,18 +182,26 @@ class Files:
     def match(path, source, mode):
         return matches(source, path, mode)
 
-    def check(self, limit=100, offset=0):
+    def check(self, limit=100, offset=0, managed=None):
         library = self.root("library")
         for key in self.config.roots:
             self.root(key)
-        result = []
-        index = 0
-        for path, info in media_files(library):
-            if reparse(info):
-                if index >= offset:
-                    result.append({"target": path.relative_to(library).as_posix(),
-                                   "status": "ok" if path.is_file() else "broken"})
-                index += 1
-                if len(result) == limit:
-                    break
-        return result
+        def statuses():
+            remaining = dict(managed or {})
+            for path, info in media_files(library):
+                target = path.relative_to(library).as_posix()
+                item = remaining.pop(target, None)
+                if not item and not reparse(info):
+                    continue
+                status = "ok" if path.is_file() else "broken"
+                if item and status == "ok":
+                    try:
+                        source = self.source(LinkItem.from_record(item))
+                        if not matches(source, path, item["mode"]):
+                            status = "changed"
+                    except (AgentError, OSError):
+                        status = "changed"
+                yield {"target": target, "status": status}
+            for target in remaining:
+                yield {"target": target, "status": "broken"}
+        return list(islice(statuses(), offset, offset + limit))

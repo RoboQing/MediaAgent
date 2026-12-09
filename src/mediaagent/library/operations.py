@@ -68,6 +68,9 @@ class Link:
         self.validate()
         if self.verify():
             return
+        self.create()
+
+    def create(self):
         if self.mode == "symlink":
             self.target.symlink_to(link_text(self.source, self.target, self.text))
         else:
@@ -143,11 +146,9 @@ class ConvertLink:
             if temporary.verify():
                 temporary.rollback()
 
-    def rollback(self):
-        if self.desired.verify():
-            ConvertLink(self.desired, self.original, f"{self.token}-back").apply()
-        elif self.original.verify() and self.recovery.verify():
-            self.recovery.rollback()
+    @property
+    def reverse(self):
+        return ConvertLink(self.desired, self.original, f"{self.token}-back")
 
 
 @dataclass(frozen=True)

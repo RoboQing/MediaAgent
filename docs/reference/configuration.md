@@ -1,10 +1,46 @@
 # 配置参考
 
-MediaAgent 从 `config.toml` 读取配置。文件位置依次取 `--config` 参数、环境变量 `MEDIAAGENT_CONFIG`，默认为当前目录下的 `config.toml`；镜像中为 `/config/config.toml`。`[sources]` 的源路径、`[library] path` 和 `[state] path` 中的相对路径以配置文件所在目录为基准。MCP 的 TLS 证书、私钥路径和 `[tmm] executable` 按原值传给服务或进程，建议填写各自在容器内可用的绝对路径。
+MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`、环境变量 `MEDIAAGENT_CONFIG`，再到当前目录的 `config.toml`。Compose 将主机的 `./config` 目录挂载到 `/config/settings`，镜像读取 `/config/settings/config.toml`。为兼容已有部署，镜像默认位置的相对存储路径仍从 `/config` 解析；自定义配置路径则从文件所在目录解析。
 
-通过配置提案批准的设置保存在状态数据库中，并覆盖本文件中的对应部分：`qbittorrent.*`、`tmm`、`plex` 整段替换，`automation`、`permissions` 逐项合并，`storage` 替换 `[sources]` 和 `[library] path`，`destinations` 替换整个列表，`mounts` 替换 `[path_evidence]`。
+用 `mediaagent config show [键] --json` 查看生效值、权限、锁定标记和文件状态，凭据只显示来源状态和更新时间。普通设置用 `config set` 或 `config unset` 保存。设置服务在同一把锁内验证、保留原有注释和排版并原子替换文件。配置提案通过原有的验证与批准流程写入此文件。
+
+每次调用会检查配置文件的修改时间、大小和 inode。检测到变化后，服务会重新读取文件并计算内容摘要。手改有误时，运行中的服务沿用上次有效配置；用 `config check` 查看错误位置，修好文件后恢复保存。`state`、`web`、`mcp`、`goal_mcp`、`goals` 和 `pathspace` 属于部署配置，只能手改，重启后生效。模型后端和路由支持在线修改。本地可执行文件 `tmm.executable` 也只能手改。管理员可直接保存媒体库根、下载源、挂载标记和服务地址。网页要求近期密码确认，服务在锁内验证目录、标记或服务连接，通过后才写入。公开的环境变量名只能由本地操作员修改。聊天、MCP 和目标引擎仍通过提案申请修改。
+
+新服务可在网页的「服务连接」或 CLI 中添加，例如 `mediaagent services add qbittorrent nas1 --url https://nas.example --settings '{"category":"tv"}'`。凭据由隐藏提示录入。单实例服务使用名称 `default`，Plex 的公开分区字段为 `sections.tv` 和 `sections.movie`。服务验证失败时保留原配置。添加和移除均可在修改历史中撤回。通过网页移除使用间接地址的服务后，撤回时会核对原环境变量解析出的地址。
+
+`config history` 按时间倒序列出保存、提案、迁移和手改。用 `config revert ID` 撤回可直接编辑的设置，只有当前文件中的相关键仍与记录的结果一致时才能撤回。旧版批准和回滚只有时间与接口，细节未知。提案形式的凭据变更可用 `rollback_setup` 撤回；恢复的服务配置会先验证连接，验证失败时保持当前配置。
+
+旧 Compose 仍从 `/config/config.toml` 启动并保留数据库覆盖值，配置只读。切换到可写目录后，程序在状态目录备份原文件；迁移前后逐项比对，结果一致才启用新文件。
+
+如果其他容器已迁移，共用状态卷的旧挂载容器会报告配置错误并拒绝执行修改操作。更新该容器的挂载后重启。状态目录保留最近一次失败尝试的备份和成功迁移的备份。迁移记录保存成功备份的路径和 SHA-256，供旧提案回滚使用。
+
+应用在替换前再次检查文件指纹并保留当前所有者、组和权限。配置文件为符号链接时只读。
+外部编辑器不持有应用的锁；它在最后一次检查与原子替换之间保存，仍可能丢失那次手改。
+已确认的写入若在替换 TOML 后、提交 SQLite 前中断，恢复时可按已发布的文件完成提交，即使该会话的确认已在此期间撤销。
+状态目录的 `config-backups/` 保留最近 20 份替换前读取的文件，权限为 0600。需要恢复时，可按文件名的时间顺序找到旧版本，与当前文件比较后手动恢复。最后一次读取之后才保存的内容可能只在编辑器历史中。
 
 示例见仓库中的 `config.example.toml`。
+
+## 保存权限和凭据更换
+
+| 权限层 | 如何生效 |
+|---|---|
+| `read_only` | 手动编辑配置文件。部署配置重启后生效 |
+| `direct` | 网页或 CLI 验证后直接保存 |
+| `confirm` | 网页需重新输入管理员密码，CLI 可用 `config set` 修改并显示敏感设置提示 |
+| `propose_only` | 先提交提案，再由管理员批准 |
+
+`permissions.migrate_links`、`permissions.submit_downloads`、`permissions.auto_execute_tasks` 和可编辑的凭据引用属于 `confirm` 层。网页录入凭据、修改这些键、批准相关提案或撤回变更时，都需要当前会话在最近五分钟内验证过管理员密码。退出登录、会话到期、修改或重置密码会使验证失效。聊天和 MCP 只能提出敏感变更。网页通过验证并更换凭据或撤回本集成的凭据更换、提案历史来恢复引用。通用设置接口禁止编辑凭据引用。远程接口锁定某个实例的任一凭据来源时，会锁定该实例的全部凭据字段及来源；本地 CLI 提案仅检查直接修改的锁定键。
+
+已有 qBittorrent、HTTP 模式的 TMM、Plex、TMDB 和资源源 可验证并更换凭据。例如 `mediaagent credentials set qbittorrent nas1 --field password` 只更换密码，保留用户名来源。单实例服务的实例名为 `default`。服务先把新值写入专用的 0600 文件，验证成功后一次更新引用并移除已替换的 `*_env`。验证失败时清理本次创建的文件。旧文件保留，相关设置仍与历史记录一致时可用 `config revert ID` 恢复。私密提案录入和高级 CLI 的 `private-input` 仍可用。私密目录中的凭据引用只允许单个普通文件名，符号链接无效。
+
+中断恢复只在原私密卷上核对日志，保留候选文件和临时副本。`settings_show` 和 `setup_status` 的 `abandoned_references` 列出已放弃的引用名，`unresolved_references` 列出等待原卷的引用名。私密录入在 SQLite 提交后即成功；若旧值副本暂时无法删除，`pending_backup_cleanup` 会列出相关引用，下次成功写入私密值时重试。
+
+提案创建时记录服务配置及实际端点的指纹。审批、回滚和私密录入都会检查漂移，包括 `url_env` 指向的地址变化。状态为 `NEEDS_RECREATION` 时请重新创建提案。旧版没有指纹的提案沿用原有的漂移检查。撤回凭据引用需要原始归属记录；旧记录缺少此信息时，可由操作员在 CLI 显式设置引用。
+
+## 已知限制
+
+手改配置后，即使只是把原先省略的默认值写进文件，排队中的整理计划也可能需要重新生成。如果任务报告 `policy_changed`，请按当前配置重新生成计划。
 
 ## 凭据和地址的写法
 
@@ -13,7 +49,7 @@ MediaAgent 从 `config.toml` 读取配置。文件位置依次取 `--config` 参
 - `名称_env = "变量名"`：从环境变量读取（通常来自 `.env`）；
 - `名称_file = "引用名"`：从凭据目录中的同名文件读取。凭据目录为环境变量 `MEDIAAGENT_SECRET_DIR`，默认 `/run/secrets`，Compose 中设为 `/run/mediaagent-secrets`（宿主机的 `private/`）。引用名只能包含字母、数字、`_` 和 `-`。
 
-同时设置时 `_file` 优先。服务地址除了 `url`，也可以用 `url_env` 从环境变量读取。
+同时设置时 `_file` 优先。服务地址可由 `url_env` 提供，此时设置页显示变量来源，不能写入被覆盖的 `url`。复用已有凭据并更改实际端点时，CLI 需要 `--confirm-redirect ENDPOINT`，网页需要明确同意将凭据发往新端点并验证管理员身份。
 
 ## `[sources]`
 
@@ -51,6 +87,7 @@ MediaAgent 从 `config.toml` 读取配置。文件位置依次取 `--config` 参
 | `bind`、`port` | `"127.0.0.1"`、`8080` | 网页服务监听的地址和端口 |
 | `allow_insecure_http` | `false` | 显式允许在非回环地址监听 HTTP。Compose 示例在容器内开启，宿主机只发布回环端口 |
 | `allowed_hosts` | 回环主机名和地址，含监听端口 | 可接受的精确主机名列表，用于校验 Host 和写请求的 Origin。反向代理部署须加入浏览器使用的域名 |
+| `locked` | `[]` | TOML 键路径列表，如 `["permissions.migrate_links"]`。网页和提案不可改动这些键；操作员 CLI 修改可直接保存的锁定键时会提示 |
 | `tls_certificate`、`tls_key` | 无 | 服务直接提供 HTTPS 时成对设置，使用容器内可读的证书和私钥路径 |
 
 启用 Compose profile、首次登录和远程访问见 [WebUI 入门](../getting-started/webui.md)。
@@ -68,6 +105,8 @@ MediaAgent 从 `config.toml` 读取配置。文件位置依次取 `--config` 参
 旧版暂存附件计入总额度。worker 从启动后的第一轮起清理到期附件，`consult` 模式也会清理。仍被可继续的任务、待执行字幕计划、未结束的 Goal 或近期活跃的聊天会话引用的附件会保留。旧聊天记录可能只记录了工具名，未保存它检查的附件；这类会话活跃期间会暂缓清理。
 
 ## `[mount_markers]`
+
+存储表单可一起修复多个来源、媒体库和挂载标记。应用在同一事务内核验整个候选配置并保存。`pathspace.roots.<根>.marker` 已指定时，对应标记由部署配置提供。
 
 | 键 | 说明 |
 |---|---|
@@ -100,7 +139,7 @@ MediaAgent 从 `config.toml` 读取配置。文件位置依次取 `--config` 参
 | 键 | 说明 |
 |---|---|
 | `source` | 源标识，每个源只能有一条 |
-| `every_seconds` | 扫描间隔，至少 60 秒 |
+| `every_seconds` | 扫描间隔，最短 60 秒，最长 366 天（31,622,400 秒） |
 
 详见 [自动化与审批](../guides/automation-and-approval.md)。
 
@@ -191,14 +230,47 @@ HTTP 方式（推荐，TMM v5.3.5 或更高）：
 | `type` | — | `model_api` |
 | `provider` | `"openai"` | `openai`、`ollama` 或 `anthropic` |
 | `url` / `url_env` | 按 `provider` | 接口地址 |
-| `key_env` / `key_file` | — | API 密钥。`ollama` 未设置 `key_env` 时不发送 |
+| `key_env` / `key_file` | — | API 密钥引用。Ollama 可省略密钥 |
 | `model` / `model_env` | — | 模型 ID |
+| `preset` | — | 可选的预设显示标识。接口和地址由 `provider` 和 `url` 决定 |
 | `request_timeout` | `30` | 单次请求超时（秒） |
 | `context_chars` | `16000` | 上下文字符上限 |
 | `max_tokens` | `1500` | 每次回复的 token 上限 |
 | `max_turns` | `6`（聊天 `10`） | 每次判断的轮次上限 |
 | `max_tool_calls` | `12`（聊天 `24`） | 每次判断的工具调用上限 |
 | `deadline` | `120` | 每次判断的总时长上限（秒） |
+
+用 `mediaagent models presets` 查看预设。运行 `mediaagent models list --preset deepseek` 临时输入密钥并列出模型。智谱返回 `status: not_supported` 和空列表，可以直接手填模型名称。OpenRouter 列表支持匿名读取。下面的命令在终端隐藏读取密钥，先验证工具调用，再把整段配置保存为一条历史记录。
+
+```sh
+mediaagent models add main --preset deepseek --model deepseek-chat
+mediaagent config set intelligence.routing.chat main
+mediaagent models list main
+mediaagent models test main
+mediaagent credentials set model main
+```
+
+新增后端时，服务为密钥创建独立文件，配置和历史只保存引用。测试失败会清理本次候选文件。网页新增使用 `POST /api/models/add/{name}`，正文包含 `preset` 或 `provider`、`model`、`key`，可选 `url` 和 `limits`。临时模型列表使用 `POST /api/models/list`，同样接受预设或接口、地址和密钥。两个端点都要求登录、CSRF 令牌及近期密码确认。换密钥使用 `POST /api/credentials/model/{name}`，正文为含 `key` 的对象。
+
+已绑定密钥的后端修改接口、地址或模型时会重新测试。网页重定向密钥前需核对并允许发送至显示的端点并确认密码，CLI 必须显式传入 `--confirm-redirect ENDPOINT`。连接结果的 `code` 为 `ok`、`auth_failed`、`model_not_found`、`no_tool_call`（模型直接回答）、`no_tool_support`、`unreachable` 或 `invalid_response`，`message` 为中文说明。配置中的路由和备用名称必须存在。路由更新在下一次调用时生效。
+
+## 模型用量与单价
+
+`mediaagent usage --by model` 按提供商和模型汇总，`--by purpose` 区分聊天、识别和复核。日期按 UTC 计算，起止日都计入。最近 180 天保留逐请求明细。读取或记录用量时，每个 UTC 日最多归档一次，较早的请求按日汇总。每轮请求单独计数，包括失败和未报告 token 的请求。汇总的 `input_tokens` 包含缓存读写，另列 `cache_read_tokens`、`cache_creation_tokens`。某列全部缺失时返回 `null`。`estimated_cost` 是有价格和用量部分的美元小计，`unknown_price` 和 `unknown_tokens` 表示有遗漏。工作台可从 `usage_summary` 的 `today` 和 `month` 读取对应汇总。
+
+```toml
+[pricing]
+fetch = true
+
+[pricing.overrides."deepseek/deepseek-chat"]
+input = 0.30
+output = 1.20
+cache_read = 0.03
+```
+
+覆盖键使用用量报告中的“提供商/模型”，单价单位均为美元／百万 token。可分别填写 `input`、`output`、`cache_read`、`cache_write`。覆盖值优先，有用量但缺少单价的分项列在 `unknown_price_components` 中，其余分项照常计费。Ollama 默认免费。
+
+价格来自 OpenRouter 公开模型列表。仅管理员读取用量或单价、或调用 `refresh_model_prices` 时才检查缓存。每 24 小时最多请求一次，刷新失败保留上次有效价格。设置 `fetch = false` 可关闭联网并只使用自定义单价和 Ollama 默认单价。通过实际接口地址识别提供商，自定义代理可在 `custom/模型名` 下填写单价。无法匹配时显示未知价格。
 
 ## `[resource_source]`
 
@@ -281,3 +353,5 @@ HTTP 方式（推荐，TMM v5.3.5 或更高）：
 | `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` | 传给对应 harness 容器的模型凭据和地址 |
 
 其他变量名（如 `TMM_API_KEY`、`QBIT_NAS1_USER`）由配置中的 `*_env` 键决定。
+
+在「用量与费用」中点击「立即刷新价格」可以立即重新请求价格。关闭价格拉取时，手动刷新也不会访问 OpenRouter。

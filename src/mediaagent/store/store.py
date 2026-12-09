@@ -3,7 +3,8 @@ import json
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import date
 from contextvars import ContextVar
 
 from ..domain import JobStep, TaskPayload
@@ -19,10 +20,143 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+# Keep the same per-request arithmetic before and after daily compaction.
+USAGE_AGGREGATES = """COUNT(*) AS calls, SUM(failed) AS failed_calls,
+    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+    SUM(cache_read_tokens) AS cache_read_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
+    SUM(MAX(0, COALESCE(input_tokens, 0) - COALESCE(cache_read_tokens, 0)
+               - COALESCE(cache_creation_tokens, 0))) AS uncached_input,
+    MAX(input_tokens IS NULL OR output_tokens IS NULL) AS unknown_tokens"""
+
+
+def compact_usage(db):
+    now = time.time()
+    day = int(now // 86400)
+    scope = "usage:last_compaction_day"
+    if db.execute("SELECT 1 FROM memory WHERE scope=? AND CAST(value AS INTEGER)>=?", (scope, day)).fetchone():
+        return
+    # The claim, merge and deletion commit together. Another process can win
+    # between the fast read above and this conditional write.
+    claimed = db.execute("""INSERT INTO memory(scope, value, updated) VALUES (?, ?, ?)
+                            ON CONFLICT(scope) DO UPDATE SET value=excluded.value, updated=excluded.updated
+                            WHERE CAST(memory.value AS INTEGER) < CAST(excluded.value AS INTEGER)""", (scope, str(day), now))
+    if not claimed.rowcount:
+        return
+    cutoff = now - 180 * 86400
+    db.execute(f"""INSERT INTO model_usage_daily
+        SELECT date(at, 'unixepoch') AS day, backend, provider, interface, model, purpose, {USAGE_AGGREGATES}
+        FROM model_usage WHERE at < ? GROUP BY day, backend, provider, interface, model, purpose
+        ON CONFLICT DO UPDATE SET
+            calls=calls+excluded.calls, failed_calls=failed_calls+excluded.failed_calls,
+            input_tokens=COALESCE(input_tokens+excluded.input_tokens, input_tokens, excluded.input_tokens),
+            output_tokens=COALESCE(output_tokens+excluded.output_tokens, output_tokens, excluded.output_tokens),
+            cache_read_tokens=COALESCE(cache_read_tokens+excluded.cache_read_tokens, cache_read_tokens, excluded.cache_read_tokens),
+            cache_creation_tokens=COALESCE(cache_creation_tokens+excluded.cache_creation_tokens, cache_creation_tokens, excluded.cache_creation_tokens),
+            uncached_input=uncached_input+excluded.uncached_input,
+            unknown_tokens=MAX(unknown_tokens, excluded.unknown_tokens)""", (cutoff,))
+    db.execute("DELETE FROM model_usage WHERE at < ?", (cutoff,))
+
+
+CHAT_TITLE_LIMIT = 80
+
+
+def chat_excerpt(message):
+    plain = " ".join("".join(c if c.isprintable() else " " for c in message).split())
+    return plain[:CHAT_TITLE_LIMIT].rstrip()
+
+
+def compact_chat_excerpts(db):
+    # The permanent triggers use only SQLite builtins so pre-upgrade writers still work.
+    # This partial index is normally empty. An old writer may have left a longer first message.
+    long_message = f"length(first_message) > {CHAT_TITLE_LIMIT}"
+    if db.execute(f"SELECT 1 FROM chat_sessions WHERE {long_message} LIMIT 1").fetchone():
+        db.create_function("excerpt", 1, chat_excerpt)
+        db.execute(f"UPDATE chat_sessions SET first_message=excerpt(first_message) WHERE {long_message}")
+
+
+def install_chat_index(db):
+    """Backfill existing turns once. Triggers also cover older INSERT OR REPLACE writers."""
+    exists = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_sessions'"
+    if db.execute(exists).fetchone():
+        return
+    db.execute("BEGIN IMMEDIATE")
+    if db.execute(exists).fetchone():  # A concurrent opener installed it while we waited.
+        return
+    db.execute("""CREATE TABLE chat_sessions (
+        id TEXT PRIMARY KEY, title TEXT, first_scope TEXT NOT NULL, first_message TEXT NOT NULL,
+        last_activity REAL NOT NULL, turn_count INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX chat_sessions_recent ON chat_sessions(last_activity DESC, id)")
+    db.execute("""CREATE TABLE chat_turns (
+        scope TEXT PRIMARY KEY, session TEXT NOT NULL, started REAL NOT NULL, updated REAL NOT NULL,
+        running INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX chat_turn_order ON chat_turns(session, started, scope)")
+    db.execute("CREATE INDEX chat_turn_running ON chat_turns(session, started DESC) WHERE running")
+    db.execute("CREATE INDEX chat_turn_activity ON chat_turns(session, updated DESC)")
+
+    def first_scope(session):
+        return f"(SELECT scope FROM chat_turns WHERE session={session} ORDER BY started, scope LIMIT 1)"
+
+    def message(scope):
+        return f"coalesce((SELECT json_extract(value, '$.request.message') FROM memory WHERE scope={scope}), '')"
+
+    first = first_scope("NEW.session")
+    db.execute(f"""CREATE TRIGGER chat_turn_created AFTER INSERT ON chat_turns BEGIN
+        INSERT INTO chat_sessions VALUES (
+            NEW.session, (SELECT json_extract(value, '$') FROM memory WHERE scope='chat_title:' || NEW.session),
+            NEW.scope, {message('NEW.scope')}, NEW.updated, 1)
+        ON CONFLICT(id) DO UPDATE SET
+            first_scope={first},
+            first_message=CASE WHEN {first}=NEW.scope THEN excluded.first_message ELSE first_message END,
+            last_activity=max(last_activity, NEW.updated), turn_count=turn_count+1;
+        END""")
+    db.execute("""CREATE TRIGGER chat_turn_changed AFTER UPDATE ON chat_turns BEGIN
+        UPDATE chat_sessions SET last_activity=max(last_activity, NEW.updated) WHERE id=NEW.session;
+        END""")
+    old_first = first_scope("OLD.session")
+    db.execute(f"""CREATE TRIGGER chat_turn_removed AFTER DELETE ON chat_turns BEGIN
+        DELETE FROM chat_sessions WHERE id=OLD.session AND turn_count=1;
+        UPDATE chat_sessions SET turn_count=turn_count-1, first_scope={old_first},
+            first_message=CASE WHEN first_scope=OLD.scope THEN {message(old_first)} ELSE first_message END,
+            last_activity=(SELECT max(updated) FROM chat_turns WHERE session=OLD.session) WHERE id=OLD.session;
+        END""")
+
+    columns = """scope, substr(scope, 6, 32), coalesce(json_extract(value, '$.events[0].at'), updated),
+                 updated, coalesce(json_extract(value, '$.status')='running', 0)"""
+    # Keep the original start time when heartbeats replace a turn or its event buffer rolls over.
+    for operation in ("INSERT", "UPDATE"):
+        db.execute(f"""CREATE TRIGGER chat_memory_{operation.lower()} AFTER {operation} ON memory
+            WHEN NEW.scope GLOB 'chat:*' BEGIN
+            INSERT INTO chat_turns SELECT {columns} FROM memory WHERE scope=NEW.scope
+            ON CONFLICT(scope) DO UPDATE SET updated=excluded.updated, running=excluded.running;
+            END""")
+        db.execute(f"""CREATE TRIGGER chat_title_{operation.lower()} AFTER {operation} ON memory
+            WHEN NEW.scope GLOB 'chat_title:*' BEGIN
+            UPDATE chat_sessions SET title=json_extract(NEW.value, '$') WHERE id=substr(NEW.scope,12);
+            END""")
+    db.execute("""CREATE TRIGGER chat_memory_delete AFTER DELETE ON memory WHEN OLD.scope GLOB 'chat:*' BEGIN
+        DELETE FROM chat_turns WHERE scope=OLD.scope;
+        END""")
+    db.execute("""CREATE TRIGGER chat_title_delete AFTER DELETE ON memory WHEN OLD.scope GLOB 'chat_title:*' BEGIN
+        UPDATE chat_sessions SET title=NULL WHERE id=substr(OLD.scope,12);
+        END""")
+    db.execute(f"INSERT INTO chat_turns SELECT {columns} FROM memory WHERE scope GLOB 'chat:*'")
+
+
+class MemoryReader:
+    """Read memory records from one SQLite snapshot."""
+    def __init__(self, db):
+        self.db = db
+
+    def recall(self, scope):
+        result = self.db.execute("SELECT value FROM memory WHERE scope=?", (scope,)).fetchone()
+        return json.loads(result[0]) if result else None
+
+
 class Store:
     def __init__(self, directory):
         directory.mkdir(parents=True, exist_ok=True)
         self.filename = directory / "mediaagent.sqlite3"
+        self.existing = self.filename.exists()
         with self.connect() as db:
             db.execute("PRAGMA journal_mode = WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -72,15 +206,6 @@ class Store:
                     PRAGMA user_version = 2;
                     COMMIT;
                 """)
-            # Additive columns without a version bump, so older releases can still open the database.
-            for table, column, datatype in (("audit", "interface", "TEXT"), ("jobs", "updated", "REAL")):
-                if column not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
-                    try:
-                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {datatype}")
-                    except sqlite3.OperationalError as exc:
-                        if "duplicate column" not in str(exc):  # another process added it first
-                            raise
-
             tables = db.execute("""SELECT COUNT(*) FROM sqlite_master WHERE type='table'
                                    AND name IN ('web_admin', 'web_sessions')""").fetchone()[0]
             if tables < 2:
@@ -97,9 +222,72 @@ class Store:
                     COMMIT;
                 """)
 
+            db.execute("""CREATE TABLE IF NOT EXISTS model_usage (
+                at REAL NOT NULL, backend TEXT NOT NULL, provider TEXT NOT NULL, interface TEXT NOT NULL,
+                model TEXT NOT NULL, purpose TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER,
+                cache_read_tokens INTEGER, cache_creation_tokens INTEGER, failed INTEGER NOT NULL
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS model_usage_time ON model_usage(at)")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS model_usage_daily (
+                day TEXT NOT NULL, backend TEXT NOT NULL, provider TEXT NOT NULL, interface TEXT NOT NULL,
+                model TEXT NOT NULL, purpose TEXT NOT NULL, calls INTEGER NOT NULL, failed_calls INTEGER NOT NULL,
+                input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER,
+                uncached_input INTEGER NOT NULL, unknown_tokens INTEGER NOT NULL,
+                PRIMARY KEY(day, backend, provider, interface, model, purpose)
+            ) WITHOUT ROWID""")
+
+            # Additive columns without a version bump, so older releases can still open the database.
+            for table, column, datatype in (("audit", "interface", "TEXT"), ("jobs", "updated", "REAL"),
+                                            ("audit", "confirmation_used", "INTEGER NOT NULL DEFAULT 0"),
+                                            ("web_sessions", "confirmed_until", "REAL")):
+                if column not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+                    try:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {datatype}")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc):  # another process added it first
+                            raise
+            db.execute("""CREATE INDEX IF NOT EXISTS setup_draft_before ON memory(
+                json_extract(value, '$.before'), json_extract(value, '$.key'))
+                WHERE scope GLOB 'setup:draft:*'""")
+            db.execute("""CREATE INDEX IF NOT EXISTS pending_draft_predecessor ON memory(
+                json_extract(value,'$.before'), json_extract(value,'$.key'), updated)
+                WHERE scope GLOB 'setup:draft:*' AND json_extract(value,'$.discarded') IS NULL""")
+            db.execute("""CREATE INDEX IF NOT EXISTS pending_goal_decisions ON goal_proposals(goal)
+                          WHERE job IS NULL AND state='NEEDS_APPROVAL'""")
+            db.execute("CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status)")
+            install_chat_index(db)
+            if not MemoryReader(db).recall("migration:plan-jobs-v3") and db.execute(
+                    "INSERT OR IGNORE INTO memory VALUES ('migration:plan-jobs-v3','true',?)",
+                    (time.time(),)).rowcount:
+                # A completion-time owner can be the job that retried another job's partial apply.
+                db.execute("""DELETE FROM memory WHERE scope GLOB 'plan:job:*' AND (scope,value) NOT IN (
+                    SELECT 'plan:job:' || plan, json_quote(min(id)) FROM jobs WHERE plan IS NOT NULL
+                    GROUP BY plan HAVING count(*)=1 AND min(status)!='DRY_RUN')""")
+                db.execute("""INSERT OR IGNORE INTO memory(scope,value,updated)
+                    WITH sole_job AS (
+                        SELECT plan, min(id) AS id FROM jobs WHERE plan IS NOT NULL
+                        GROUP BY plan HAVING count(*)=1
+                    ), single_run AS (
+                        SELECT subject AS plan, max(id) AS finished FROM audit
+                        WHERE action IN ('applying','applied') GROUP BY subject
+                        HAVING count(*)=2 AND min(CASE WHEN action='applying' THEN id END)
+                                              < max(CASE WHEN action='applied' THEN id END)
+                    )
+                    SELECT 'plan:job:' || run.plan, json_quote(j.id), max(event.at)
+                    FROM single_run run JOIN sole_job ON sole_job.plan=run.plan JOIN jobs j ON j.id=sole_job.id
+                    JOIN audit event ON event.subject=j.id AND event.action='READY:scrape' AND event.id>run.finished
+                    WHERE j.step IN ('scrape','refresh','verify','done') AND j.status!='DRY_RUN'
+                    GROUP BY run.plan""")
+                db.executemany("INSERT OR IGNORE INTO memory VALUES (?,'true',?)",
+                               [(marker, time.time()) for marker in ("migration:plan-jobs", "migration:plan-jobs-v2")])
+            db.execute(f"""CREATE INDEX IF NOT EXISTS chat_long_excerpts ON chat_sessions(id)
+                           WHERE length(first_message) > {CHAT_TITLE_LIMIT}""")
+            compact_chat_excerpts(db)
+
     @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.filename, timeout=30)
+    def connect(self, *, timeout=30):
+        db = sqlite3.connect(self.filename, timeout=timeout)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA synchronous = FULL")
@@ -108,6 +296,38 @@ class Store:
                 yield db
         finally:
             db.close()
+
+    def usage_groups(self, start, end, month, today):
+        # Dates are inclusive UTC days. Bind epoch bounds so SQLite can use the time index.
+        epoch = date(1970, 1, 1)
+
+        def midnight(day):
+            return (day - epoch).days * 86400
+
+        with self.connect() as db:
+            compact_usage(db)
+            db.commit()
+            yield from db.execute(f"""SELECT date(at, 'unixepoch') AS day, provider, model, purpose, {USAGE_AGGREGATES}
+                    FROM model_usage WHERE (at >= ? AND at < ?) OR (at >= ? AND at < ?)
+                    GROUP BY day, provider, model, purpose
+                    UNION ALL
+                    SELECT day, provider, model, purpose, calls, failed_calls, input_tokens, output_tokens,
+                           cache_read_tokens, cache_creation_tokens, uncached_input, unknown_tokens
+                    FROM model_usage_daily WHERE day BETWEEN ? AND ? OR day BETWEEN ? AND ?""",
+                                  (midnight(start), midnight(end) + 86400, midnight(month), midnight(today) + 86400,
+                                   start.isoformat(), end.isoformat(), month.isoformat(), today.isoformat()))
+
+    def record_model_usage(self, at, backend, provider, interface, model, purpose, input_tokens, output_tokens,
+                           cache_read_tokens, cache_creation_tokens, failed):
+        # Telemetry must not wait behind a long-running settings or job transaction.
+        with self.connect(timeout=0.02) as db:
+            db.execute("PRAGMA synchronous = NORMAL")
+            db.execute("""INSERT INTO model_usage
+                          (at, backend, provider, interface, model, purpose, input_tokens, output_tokens,
+                           cache_read_tokens, cache_creation_tokens, failed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (at, backend, provider, interface, model, purpose, input_tokens, output_tokens,
+                        cache_read_tokens, cache_creation_tokens, failed))
+            compact_usage(db)
 
     @contextmanager
     def lock(self, name="execution", *, timeout=1):
@@ -122,16 +342,19 @@ class Store:
         finally:
             lock.close()
 
-    def save_plan(self, kind, body):
+    def save_plan(self, kind, body, *, renew_applied=False):
         # Identical plans share an id, except that a rolled-back plan is finished: planning the same
         # work again starts a new generation instead of returning the plan that can no longer apply.
+        finished = {"rolled_back", "applied"} if renew_applied else {"rolled_back"}
         with self.connect() as db:
-            for generation in range(1000):
+            generation = 0
+            while True:
                 seed = [1, kind, body] + ([generation] if generation else [])
                 plan_id = hashlib.sha256(encode(seed).encode()).hexdigest()[:32]
                 row = db.execute("SELECT status FROM plans WHERE id=?", (plan_id,)).fetchone()
-                if row is None or row["status"] != "rolled_back":
+                if row is None or row["status"] not in finished:
                     break
+                generation += 1
             db.execute("INSERT OR IGNORE INTO plans VALUES (?, 1, ?, ?, 'ready', ?)",
                        (plan_id, kind, encode(body), time.time()))
         return self.plan(plan_id)
@@ -143,11 +366,16 @@ class Store:
                 raise AgentError("not_found", "Unknown plan")
             metadata = {key: row[key] for key in ("id", "version", "kind", "status", "created")}
             return {**metadata, **json.loads(row["body"]),
+                    "executing_job": MemoryReader(db).recall("plan:job:" + plan_id),
                     "operations": {r[0]: r[1] for r in db.execute(
                         "SELECT ordinal, state FROM operations WHERE plan=?", (plan_id,))}}
 
-    def mark(self, plan_id, state, ordinal=None):
+    def mark(self, plan_id, state, ordinal=None, *, executing_job=None):
         with self.connect() as db:
+            if ordinal is None and state == "applying":
+                db.execute("""INSERT OR IGNORE INTO memory(scope,value,updated)
+                              SELECT ?, ?, ? FROM plans WHERE id=? AND status='ready'""",
+                           ("plan:job:" + plan_id, encode(executing_job), time.time(), plan_id))
             if ordinal is None:
                 db.execute("UPDATE plans SET status=? WHERE id=?", (state, plan_id))
             else:
@@ -155,9 +383,9 @@ class Store:
             self._audit(db, plan_id, state if ordinal is None else f"{ordinal}:{state}")
 
     @staticmethod
-    def _audit(db, subject, action):
-        db.execute("INSERT INTO audit(subject, action, at, interface) VALUES (?, ?, ?, ?)",
-                   (subject, action, time.time(), AUDIT_INTERFACE.get()))
+    def _audit(db, subject, action, *, confirmation_used=False):
+        db.execute("INSERT INTO audit(subject, action, at, interface, confirmation_used) VALUES (?, ?, ?, ?, ?)",
+                   (subject, action, time.time(), AUDIT_INTERFACE.get(), confirmation_used))
 
     def audit(self, subject, action):
         """Record an event. Callers pass identifiers and outcomes only, never argument values."""
@@ -180,6 +408,37 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT id FROM jobs WHERE event_key=?", (event_key,)).fetchone()
         return self.job(row[0]) if row else None
+
+    def managed_links(self, storage):
+        """Latest recorded operation for each link on the current storage layout."""
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT json_extract(p.body, '$.items[' || o.ordinal || ']')
+                FROM operations o JOIN plans p ON p.id=o.plan
+                WHERE p.kind IN ('migration','organization') AND p.status='applied'
+                  AND o.state IN ('applied','preexisting') AND json_extract(p.body,'$.storage')=?
+                ORDER BY o.rowid""", (storage,))
+            items = (json.loads(row[0]) for row in rows)
+            return {item["target"]: item for item in items}
+
+    def upload_usage_records(self):
+        with self.connect() as db:
+            for scope, value in db.execute("SELECT scope, value FROM memory WHERE scope GLOB 'chat:*'"):
+                yield {"kind": "chat", "id": scope.removeprefix("chat:")}, json.loads(value)
+            for plan, body, goal, proposal in db.execute("""
+                    SELECT p.id, p.body, g.goal, g.id FROM plans p
+                    LEFT JOIN goal_proposals g ON g.kind='subtitles' AND json_extract(g.payload,'$.plan')=p.id
+                    WHERE p.kind='subtitles'"""):
+                use = {"kind": "subtitle", "id": plan}
+                if goal:
+                    use.update(goal_id=goal, proposal_id=proposal)
+                yield use, json.loads(body).get("files", [])
+
+    def subtitle_proposals(self, plan_id):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT goal AS goal_id, id AS proposal_id FROM goal_proposals
+                WHERE kind='subtitles' AND json_extract(payload,'$.plan')=?""", (plan_id,))]
 
     def upload_reference_records(self, cutoff):
         """Yield persisted evidence from live work and every turn of recently active chats."""
@@ -236,11 +495,14 @@ class Store:
         return {**dict(row), "body": json.loads(row["body"]),
                 "updated": row["created"] if row["updated"] is None else row["updated"]}
 
-    def jobs(self, pending=False, limit=100, offset=0):
+    def jobs(self, pending=False, limit=100, offset=0, status=None):
         where = "WHERE status IN ('NEEDS_APPROVAL','NEEDS_INPUT')" if pending else ""
+        filters = ()
+        if status is not None:
+            where, filters = "WHERE status=?", (status,)
         with self.connect() as db:
-            rows = db.execute(f"SELECT id FROM jobs {where} ORDER BY created DESC LIMIT ? OFFSET ?",
-                              (limit, offset)).fetchall()
+            rows = db.execute(f"SELECT id FROM jobs {where} ORDER BY created DESC, rowid DESC LIMIT ? OFFSET ?",
+                              (*filters, limit, offset)).fetchall()
         return [self.job(row[0]) for row in rows]
 
     def job_counts(self, statuses):
@@ -252,15 +514,17 @@ class Store:
 
     def due(self):
         with self.connect() as db:
-            return [row[0] for row in db.execute("""
-                SELECT id FROM jobs WHERE status IN ('READY','RUNNING','WAITING_EVENT')
+            return [tuple(row) for row in db.execute("""
+                SELECT id, coalesce(updated, created) FROM jobs WHERE status IN ('READY','RUNNING','WAITING_EVENT')
                 AND next_run<=? ORDER BY created LIMIT 100""", (time.time(),))]
 
-    def job_update(self, job_id, status, step, plan, error=None, delay=0, attempts=0):
+    def job_update(self, job_id, status, step, plan, error=None, delay=0, attempts=0, *, body=None):
         with self.connect() as db:
             now = time.time()
             db.execute("""UPDATE jobs SET status=?, step=?, plan=?, error=?, next_run=?, attempts=?, updated=?
                        WHERE id=?""", (status, step, plan, error, now + delay, attempts, now, job_id))
+            if body is not None:
+                db.execute("UPDATE jobs SET body=? WHERE id=?", (encode(body.record()), job_id))
             self._audit(db, job_id, f"{status}:{step}")
 
     def remember(self, scope, value):
@@ -271,6 +535,7 @@ class Store:
             db.executemany("DELETE FROM memory WHERE scope=?", ((scope,) for scope in forget))
             db.executemany("INSERT OR REPLACE INTO memory VALUES (?, ?, ?)",
                            ((scope, encode(value), time.time()) for scope, value in entries))
+            compact_chat_excerpts(db)
 
     def mapping_history(self, source, query, limit):
         with self.connect() as db:
@@ -296,7 +561,19 @@ class Store:
                               "ORDER BY updated DESC, scope", (len(prefix), prefix)).fetchall()
         return [(row["scope"], json.loads(row["value"]), row["updated"]) for row in rows]
 
+    @staticmethod
+    def recall_existing(directory, scope):
+        """Inspect existing shared state without initializing or migrating a store."""
+        path = directory / "mediaagent.sqlite3"
+        if not path.exists():
+            return None
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT value FROM memory WHERE scope=?", (scope,)).fetchone()
+        except sqlite3.Error:
+            raise AgentError("configuration", "Cannot inspect shared migration state") from None
+        return json.loads(row[0]) if row else None
+
     def recall(self, scope):
         with self.connect() as db:
-            result = db.execute("SELECT value FROM memory WHERE scope=?", (scope,)).fetchone()
-        return json.loads(result[0]) if result else None
+            return MemoryReader(db).recall(scope)

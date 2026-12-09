@@ -21,7 +21,9 @@
 
 ## 权限与审批
 
-转换是替换操作。它需要 `[permissions] migrate_links = true`（只能在 `config.toml` 中开启，不能通过配置提案开启），并且在任何模式下都不会自动执行，只能由你在本地运行 `mediaagent apply`，或批准 harness 提出的具体转换提案。
+在「设置 → 自动化与权限」确认管理员密码后开启链接转换，或运行 `mediaagent config set permissions.migrate_links true`。转换需要人工批准。
+
+在「工作台 → 浏览 → 媒体库」搜索条目、检查链接、选定目标和转换方向，生成计划。逐项核对来源、目标路径和链接方式，在审阅页验证后确认执行。已执行的转换可预览并撤回。CLI 分别使用 `mediaagent call library_search`、`mediaagent check`、`mediaagent migrate`、`mediaagent validate PLAN_ID` 和 `mediaagent apply PLAN_ID`。
 
 ## 转换前先准备回滚
 
@@ -44,7 +46,7 @@
    mediaagent apply PLAN_ID
    ```
 
-4. **验证。** 运行 `mediaagent check`，列出库中的符号链接及其是否可读（`ok` 或 `broken`，支持 `--limit` 和 `--offset` 分页）。用 Plex 账户实际测试可读性、字幕、播放、转码和观看状态。批量转换前，先对这一小批完整运行 `mediaagent rollback PLAN_ID`。保持源文件在原处，核对库路径、旁挂文件，以及恢复的硬链接与源文件的设备号和 inode。
+4. **验证。** 运行 `mediaagent check`，列出库中的符号链接及其是否可读（`ok` 或 `broken`，支持 `--limit` 和 `--offset` 分页）。用 Plex 账户实际测试可读性、字幕、播放、转码和观看状态。批量转换前，先对这一小批运行 `mediaagent rollback PLAN_ID` 查看撤回预览，核对后用 `mediaagent rollback PLAN_ID --digest DIGEST` 执行。保持源文件在原处，核对库路径、旁挂文件，以及恢复的硬链接与源文件的设备号和 inode。
 5. **逐批推进。** 确认试点能完整回滚后，再生成新计划并逐批转换。存储标记缺失时，相关操作会暂停。没有源、源不唯一、已经是软链接以及其他异常的条目保持原样。全部验证完成后，运行 `docker compose up -d` 恢复常驻任务。
 
 源与媒体目录的相对位置必须对 Plex、TMM、容器和宿主机一致。挂载重新连接后，应重新检查各服务看到的目录，必要时重启容器。

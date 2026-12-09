@@ -30,7 +30,7 @@ def relative(value, portable=True):
             or any(part in {"", ".", ".."} or "\\" in part or any(ord(c) < 32 for c in part)
                    or strict and (part.endswith((".", " ")) or any(c in part for c in ':*?"<>|') or reserved(part))
                    for part in parts)):
-        raise AgentError("invalid_path", f"Invalid relative path: {value!r}")
+        raise AgentError("invalid_path", "Invalid relative path")
     return Path(*parts)
 
 

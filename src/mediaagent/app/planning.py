@@ -7,7 +7,7 @@ ConfigurationService.
 from pathlib import Path
 from ..capabilities import REFS, capability
 from ..config import AgentError
-from ..domain import VIDEO, ExcludedWork, MediaIdentity, MediaRef
+from ..domain import MEDIA, VIDEO, ExcludedWork, MediaIdentity, MediaRef
 from ..library.duplicates import existing_work_dirs
 from ..library.files import fingerprint
 from ..paths.validation import source_relative
@@ -51,6 +51,39 @@ class PlanningService:
     def _guess(match):
         return {key: value for key, value in match.record().items() if key not in ("aliases", "edition")}
 
+    def _refresh_plan_sources(self, refs):
+        """Pin sources to their observed files and return indices whose prior evidence changed."""
+        changed = set()
+        for index, ref in enumerate(refs):
+            if Path(ref["path"]).suffix.lower() not in MEDIA:
+                continue
+            path = self.files.file(self.files.root(ref["root"]), ref["path"])
+            observed = fingerprint(path.stat())
+            if "fingerprint" in ref and ref["fingerprint"] != observed:
+                changed.add(index)
+            refs[index] = {**ref, "fingerprint": observed}
+        return changed
+
+    @staticmethod
+    def _changed_review(refs, changed):
+        paths = ", ".join(refs[i]["path"] for i in sorted(changed))
+        return {"status": "needs_input", "unresolved": sorted(changed), "question": f"Source changed: {paths}"}
+
+    def _job_plan(self, job, refs, mappings=None):
+        """Plan and preflight under the worker lock, including replacements during recognition."""
+        plan = None
+        try:
+            plan = self._plan(refs, mappings, job.goal, job.id, remember=mappings is not None)
+            return self._skip_existing(plan) if "id" in plan else plan
+        except AgentError as exc:
+            if plan and exc.code in {"target_conflict", "duplicate_media"}:
+                return {**plan, "status": "needs_input", "question": str(exc)}
+            if exc.code == "source_changed":
+                changed = self._refresh_plan_sources(refs)
+                if changed:
+                    return self._changed_review(refs, changed)
+            raise
+
     def _plan(self, refs, mappings, goal, task_id, remember=False):
         tmdb = self.tmdb(required=False)
         resolved = {}
@@ -61,6 +94,12 @@ class PlanningService:
         deferred = []  # uncertain files left in place and listed for review
         excluded = {}  # files skipped by rule because their title is adult while adult titles are disabled
         manual = mappings is not None
+        partial = (self.store.recall(f"review:{task_id}") or {}) if remember else {}
+
+        # Pin every manual decision to the file observed during review, including inherited mappings.
+        changed = self._refresh_plan_sources(refs)
+        if changed and not manual:
+            return self._changed_review(refs, changed)
 
         def merge(proposals, allowed):
             seen = set()
@@ -71,8 +110,13 @@ class PlanningService:
                 if type(index) is not int or index not in allowed or index in seen:
                     raise AgentError("invalid_mapping", "Mapping contains an unexpected or duplicate index")
                 seen.add(index)
+                if "source" in candidate and candidate["source"] != {k: refs[index][k] for k in ("root", "path")}:
+                    raise AgentError("source_changed", "The source list changed during review")
+                if index in changed:
+                    continue
                 if candidate.get("ignore") is True:
                     resolved[index] = "ignore"
+                    skips[index] = {"reason": "operator"}
                 else:
                     if tmdb is None:
                         raise AgentError("configuration", "TMDB is needed to verify work and episode identity")
@@ -88,8 +132,15 @@ class PlanningService:
                 continue
             ref = refs[index]
             file = self.files.file(self.files.root(ref["root"]), ref["path"])
-            scope = encode([ref["root"], ref["path"], fingerprint(file.stat())])
-            match = self.store.recall(scope)  # operator-confirmed mapping for this exact file
+            scope = encode([ref["root"], ref["path"], ref["fingerprint"]])
+            if index in changed or partial.get(scope) == "needs_review":
+                unresolved.append(index)
+                continue
+            match = partial.get(scope) or self.store.recall(scope)  # reviewed identity for this exact file
+            if match == "ignore":
+                resolved[index] = "ignore"
+                skips[index] = {"reason": "operator"}
+                continue
             if match:
                 resolved[index] = MediaIdentity.from_record(match)
                 continue
@@ -227,7 +278,26 @@ class PlanningService:
                     decision["question"] = question
                 self.store.remember(f"decision:{task_id}", decision)
                 unresolved = remaining
+        changed.update(self._refresh_plan_sources(refs))
+        if changed:
+            review = self._changed_review(refs, changed)
+            if task_id is None:
+                raise AgentError("source_changed", review["question"])
+            question = review["question"]
+            decision_status = "needs_input"
+            unresolved = sorted(set(unresolved) | changed)
         if unresolved:
+            if manual and remember:
+                partial = {}
+                for index in video_indices:
+                    ref = refs[index]
+                    scope = encode([ref["root"], ref["path"], ref["fingerprint"]])
+                    if index in unresolved:
+                        partial[scope] = "needs_review"
+                    else:
+                        match = resolved[index]
+                        partial[scope] = match.record() if isinstance(match, MediaIdentity) else match
+                self.store.remember(f"review:{task_id}", partial)
             return {"status": "waiting" if decision_status == "waiting" else "needs_input",
                     "unresolved": unresolved, "question": question}
         works = [value.record() for value in resolved.values() if isinstance(value, MediaIdentity)]
@@ -266,12 +336,15 @@ class PlanningService:
         conflicts = self.executor.validate(plan, preview=True)["conflicts"]
         if not conflicts:
             return plan
-        items = [item for item in plan["items"]
-                 if item["target"] not in conflicts and item.get("video_target") not in conflicts]
+        items, skipped = [], []
+        for item in plan["items"]:
+            if item["target"] in conflicts or item.get("video_target") in conflicts:
+                skipped.append(item)
+            else:
+                items.append(item)
         if not any(Path(item["target"]).suffix.lower() in VIDEO for item in items):
             target, paths = next(iter(conflicts.items()))
             raise AgentError("duplicate_media", f"{target} conflicts with {', '.join(paths)}")
         body = {"items": items, "policy": plan["policy"], "storage": plan["storage"], "skipped": conflicts}
-        if plan.get("notes"):
-            body["notes"] = plan["notes"]
+        body["notes"] = {**plan.get("notes", {}), "skipped_items": skipped}
         return self.store.save_plan("organization", body)

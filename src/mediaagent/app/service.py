@@ -1,11 +1,15 @@
 """The Service facade, the capability REGISTRY and invoke, the single entry point for every interface.
 
 Service combines the application services by multiple inheritance and owns the shared attributes they rely
-on: config, integrations, store, goals, setup_active, files, executor and router.
+on: config, integrations, store, goals, settings_file, files, executor and router.
 """
+
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 
 from ..capabilities import Registry
 from ..config import Config
+from ..config.file_service import CALL_AUDIENCE, INVALID, SettingsFile, file_error
 from ..errors import AgentError
 from ..library.execution import Executor
 from ..library.files import Files
@@ -13,9 +17,10 @@ from ..intelligence import Router
 from ..integrations import BuiltinIntegrations, Integrations
 from ..store.store import AUDIT_INTERFACE, Store
 from ..store.goal_store import GoalStore
-from .chat import ChatWorkers
+from .chat import ChatSessions, ChatWorkers
 from .goals import GoalService
 from .configuration import ConfigurationService
+from .settings import SettingsCapabilities
 from .inspection import InspectionService
 from .downloads import DownloadService
 from .planning import PlanningService
@@ -34,29 +39,79 @@ INTERFACES = {"operator": "cli", "mcp": "mcp", "web": "web", "chat": "chat", "pl
 SCHEDULING = frozenset({"tick", "run_worker_once", "dispatch_harness_goal"})
 
 
-class Service(ConfigurationService, InspectionService, DownloadService, PlanningService,
+class CallConfig:
+    """Resolve configuration for components shared across concurrent capability calls."""
+    def __init__(self, settings_file):
+        self.settings_file = settings_file
+        self.bound = ContextVar("call_config", default=None)
+
+    def current(self):
+        return self.bound.get() or self.settings_file.config
+
+    def __getattr__(self, name):
+        return getattr(self.current(), name)
+
+
+class Service(ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService, DownloadService, PlanningService,
               LibraryService, SubtitleService, UploadService, TaskService, WorkerService, GoalService, OverviewService):
     """Shared application entry point for the CLI, MCP, and internal workflows."""
 
-    def __init__(self, config, integrations: Integrations | None = None):
-        self.config = config
+    def __init__(self, config, integrations: Integrations | None = None, *, inspection_only=False):
         self.integrations = integrations if integrations is not None else BuiltinIntegrations()
-        self.store = Store(config.state)
+        self.store = None if inspection_only else Store(config.state)
+        self.settings_file = SettingsFile(self, config)
+        self.call_config = CallConfig(self.settings_file)
+        if inspection_only:
+            return
         self.goals = GoalStore(self.store)
         self.chat_workers = ChatWorkers()
-        self.setup_active = {}
-        self.config.active_setup = self.setup_active
-        self.retire_loaded_credentials()
         self.reload_setup()
-        self.files = Files(config)
-        self.executor = Executor(config, self.store, self.files)
-        self.router = Router(config, lambda name, arguments: self.invoke(name, arguments, "planner"),
-                             REGISTRY.schemas("planner"))
+        if self.settings_file.error and self.settings_file.fingerprint is None:
+            detail = self.settings_file.error
+            error = AgentError("configuration", detail["message"])
+            error.location = detail["location"]
+            raise error
+        self.files = Files(self.call_config)
+        self.executor = Executor(self.call_config, self.store, self.files)
+        self.router = Router(self.call_config, lambda name, arguments: self.invoke(name, arguments, "planner"),
+                             REGISTRY.schemas("planner"), record=self.store.record_model_usage)
+
+    @property
+    def config(self):
+        return self.call_config.current()
 
     @classmethod
-    def from_file(cls, path, integrations: Integrations | None = None):
+    def from_file(cls, path, integrations: Integrations | None = None, *, inspect=None):
         """Load the configuration file at path and build the service, so interfaces need not import config."""
-        return cls(Config(path), integrations)
+        if inspect == "settings_check":
+            return cls(Config(path, load=False), integrations, inspection_only=True)
+        try:
+            return cls(Config(path), integrations)
+        except INVALID as exc:
+            if inspect != "settings_show":
+                if isinstance(exc, AgentError):
+                    raise
+                detail = file_error(path, exc)
+                raise AgentError("configuration", f'{detail["location"]} {detail["message"]}') from None
+            service = cls(Config(path, load=False), integrations, inspection_only=True)
+            service.settings_file.error = file_error(service.config.filename, exc)
+            return service
+
+    @contextmanager
+    def work_unit(self, lock=None):
+        """Bind an independent unit after admission, releasing setup before running it."""
+        with ExitStack() as work:
+            if lock:
+                with self.store.lock("setup"):
+                    work.enter_context(self.store.lock(lock))
+                    if self.settings_file.needs_refresh():
+                        self.settings_file.refresh_locked()
+            else:
+                self.reload_setup()
+            self.settings_file.require_current_mount()
+            binding = self.call_config.bound.set(self.settings_file.config)
+            work.callback(self.call_config.bound.reset, binding)
+            yield
 
     @property
     def registry(self):
@@ -79,17 +134,27 @@ class Service(ConfigurationService, InspectionService, DownloadService, Planning
             raise AgentError("invalid_arguments", "Unknown calling interface")
         if deferred and audience != "operator":
             raise AgentError("invalid_arguments", "Only operator calls may defer argument checks")
+        if self.store is None and name not in {"settings_check", "settings_show"}:
+            raise AgentError("configuration", "A valid configuration is required")
         item = REGISTRY.validate(name, arguments, audience, deferred)
         context = AUDIT_INTERFACE.set(interface)
+        audience_context = CALL_AUDIENCE.set(audience)
+        binding = None
         try:
-            self.reload_setup()
+            if name != "run_worker_once" and (self.call_config.bound.get() is None or audience == "chat"):
+                if self.store is not None and name != "settings_check":
+                    self.reload_setup(read_only=item.effect == "read")
+                binding = self.call_config.bound.set(self.settings_file.config)
+            if item.effect != "read":
+                self.settings_file.require_current_mount()
             try:
                 result = getattr(self, name)(**arguments)
             except Exception as exc:
                 if item.effect == "mutate":
                     self.store.audit(name, f"failed:{getattr(exc, 'code', None) or type(exc).__name__}")
                 raise
-            if item.effect == "mutate" and name not in SCHEDULING:
+            if item.effect == "mutate" and name not in SCHEDULING | {
+                    "approve_setup", "rollback_setup", "discard_setup", "settings_update", "settings_revert", "delete_chat_session"}:
                 self.store.audit(name, "invoked")
             elif item.effect == "propose":
                 subject, action = name, "invoked"
@@ -101,6 +166,9 @@ class Service(ConfigurationService, InspectionService, DownloadService, Planning
                 self.store.audit(subject, action)
             return result
         finally:
+            if binding is not None:
+                self.call_config.bound.reset(binding)
+            CALL_AUDIENCE.reset(audience_context)
             AUDIT_INTERFACE.reset(context)
 
 

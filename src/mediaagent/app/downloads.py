@@ -6,6 +6,7 @@ from ConfigurationService and _task_policy() from TaskService.
 
 from dataclasses import replace
 import hashlib
+import os
 import re
 import shutil
 import time
@@ -13,8 +14,11 @@ import stat
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from .worker import collect_busy
 from ..capabilities import OFFSET, PAGE_100, capability
 from ..config import AgentError
+from ..config.settings import DOWNLOAD_DEFAULTS
+from ..integrations.downloaders.qbittorrent import completion_snapshot, ready, selected_media
 from ..integrations.resources import resource_object
 from ..paths.validation import source_relative
 from ..library.files import fingerprint, media_files, reparse
@@ -98,7 +102,7 @@ class DownloadService:
 
     def _download_step(self, job):
         self.config.require("submit_downloads")
-        policy = self.settings("download_policy")
+        policy = {**DOWNLOAD_DEFAULTS, **self.settings("download_policy")}
         snapshot = job.task.request
         if snapshot is None or snapshot.policy_version != self.config.policy_version:
             raise AgentError("policy_changed", "Download authorization configuration changed")
@@ -114,7 +118,7 @@ class DownloadService:
             resolved_hash, size, magnet = self._candidate(snapshot.resource_id, policy)
             if resolved_hash != torrent_hash or size != snapshot.size:
                 raise AgentError("download_changed", "Authorized candidate changed before submission")
-            if shutil.disk_usage(directory).free < size + policy.get("reserve_bytes", 0):
+            if shutil.disk_usage(directory).free < size + policy["reserve_bytes"]:
                 raise AgentError("storage_unavailable", "Insufficient free space for authorized download")
             qbit.add_magnet(magnet, policy["save_path"])
         if current is not None:
@@ -128,16 +132,102 @@ class DownloadService:
                 self.store.job_files(job.id, replace(job.task, download=event,
                                                      files=tuple(map(MediaRef.from_record, event["files"]))))
                 return Transition(JobStatus.READY, JobStep.PLAN, None)
-        if time.time() - job.created >= policy.get("timeout_hours", 168) * 3600:
+        if time.time() - job.created >= policy["timeout_hours"] * 3600:
             raise AgentError("download_timeout", "Timed out waiting for the authorized download")
         return Transition(JobStatus.WAITING_EVENT, JobStep.DOWNLOAD_WAIT, None, delay=30)
+
+    def _check_download_file(self, root, relative, size):
+        if type(size) is not int or size < 0:
+            raise AgentError("invalid_download_data", "Invalid download file size")
+        if not isinstance(root, str) or root not in self.config.roots:
+            raise AgentError("unmapped_download", "Unknown download source")
+        try:
+            path = self.files.file(self.files.root(root), relative)
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+            with os.fdopen(os.open(path, flags), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise AgentError("unsafe_path", "Expected a regular download file")
+                if info.st_size != size:
+                    raise AgentError("size_changed", "Local file size differs from the download")
+        except OSError as exc:
+            raise AgentError("file_unavailable", "Download file is missing or unreadable") from exc
+
+    def _check_download_files(self, event):
+        for entry in event["files"]:
+            self._check_download_file(entry["root"], entry["path"], entry.get("size"))
+
+    def _inspect_download_file(self, adapter, torrent, entry):
+        name = entry.get("name") if isinstance(entry, dict) else None
+        size = entry.get("size") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or len(name) > 4096 or type(size) is not int or size < 0:
+            return {"name": None, "reason": "invalid_download_data"}
+        row = {"name": name, "size": size, "reason": "reachable"}
+        try:
+            source_relative(name.replace("\\", "/"))
+            root, relative = adapter.map(torrent.get("save_path"), name)
+            row.update(root=root, path=relative)
+            self._check_download_file(root, relative, size)
+        except AgentError as exc:
+            row["reason"] = exc.code
+        return row
+
+    @capability("read", limit=PAGE_100, offset=OFFSET)
+    def inspect_download_files(self, instance: str, torrent_hash: str, limit: int = 50, offset: int = 0):
+        self.bounds(limit, offset, 100)
+        if not isinstance(torrent_hash, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", torrent_hash):
+            raise AgentError("invalid_arguments", "Expected a torrent hash")
+        selected = torrent_hash.lower()
+        adapter = self.qbit(instance)
+        torrent = adapter.torrent(selected)
+        if (not torrent or not isinstance(torrent, dict) or torrent.get("hash") != selected
+                or adapter.category and torrent.get("category") != adapter.category):
+            raise AgentError("not_found", "Torrent unavailable in this instance and category")
+        files = adapter.files(selected)
+        if not isinstance(files, list):
+            raise AgentError("invalid_download_data", "Expected torrent files")
+        rows = []
+        blocked = None
+        selected_files = []
+        has_video = False
+        for index, entry in enumerate(files):
+            visible = offset <= index < offset + limit
+            try:
+                selected_file = selected_media(entry)
+            except AgentError as exc:
+                selected_file = False
+                blocked = blocked or exc.code
+            if not (visible or selected_file):
+                continue
+            row = self._inspect_download_file(adapter, torrent, entry)
+            if visible:
+                rows.append(row)
+            if selected_file:
+                selected_files.append({"index": entry.get("index", index), "size": entry["size"],
+                                       "root": row.get("root"), "path": row.get("path")})
+                has_video |= Path(entry["name"]).suffix.lower() in VIDEO
+                if row["reason"] != "reachable":
+                    blocked = blocked or row["reason"]
+        if len({file["index"] for file in selected_files}) != len(selected_files):
+            blocked = blocked or "invalid_download_data"
+        if not has_video or not ready(torrent):
+            blocked = blocked or "download_changed"
+        existing = None
+        if not isinstance(torrent.get("tags", ""), str) or not isinstance(torrent.get("name"), str):
+            blocked = blocked or "invalid_download_data"
+        if not blocked:
+            event = completion_snapshot(instance, torrent, selected_files)
+            existing = self._existing_download(event, self._completion_key(event))
+        return {"items": rows, "total": len(files), "job_id": existing["id"] if existing else None,
+                "blocked_reason": blocked}
 
     @capability('read', audiences=('mcp', 'chat'))
     def inspect_download(self, instance: str, torrent_hash: str):
         if not isinstance(torrent_hash, str) or not torrent_hash.isascii() or not all(
                 c in "0123456789abcdefABCDEF" for c in torrent_hash) or len(torrent_hash) not in {40, 64}:
             raise AgentError("invalid_arguments", "Expected a torrent hash")
-        return next(iter(self.qbit(instance).completed(torrent_hash)), None)
+        return next((event for event in self.qbit(instance).completed(torrent_hash.lower())
+                     if event.get("hash") == torrent_hash.lower() and event.get("instance") == instance), None)
 
     @capability('read', audiences=('mcp', 'chat'), state={"enum": sorted(TORRENT_STATES)}, limit=PAGE_100,
                 offset=OFFSET, description="List torrents in a downloader, newest first, with the job ID that "
@@ -159,7 +249,7 @@ class DownloadService:
             item["job_id"], item["job_status"] = (job["id"], job["status"]) if job else (None, None)
         return items
 
-    def _discover_added(self, adapter):
+    def _discover_added(self, adapter, errors):
         scope = f"download-added:{adapter.name}"
         before = self.store.recall(scope)
         now = int(time.time())
@@ -167,26 +257,42 @@ class DownloadService:
             self.store.remember(scope, now)
             return []
         results = []
-        for raw in adapter.torrents():
-            added = raw.get("added_on")
-            if not isinstance(added, int) or added < before:
+        torrents = adapter.torrents()
+        if not isinstance(torrents, list):
+            errors.append({"instance": adapter.name, "code": "invalid_download_data"})
+            return results
+        for index, raw in enumerate(torrents):
+            torrent_hash = raw.get("hash") if isinstance(raw, dict) else None
+            if not isinstance(torrent_hash, str) or not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", torrent_hash):
+                errors.append({"instance": adapter.name, "index": index, "code": "invalid_download_data"})
                 continue
-            attributes = {"instance": adapter.name, "category": raw.get("category", ""),
-                          "tags": sorted(tag.strip() for tag in raw.get("tags", "").split(",") if tag.strip())}
+            added, tags, category = raw.get("added_on"), raw.get("tags", ""), raw.get("category", "")
+            if type(added) is not int or added < 0 or not isinstance(tags, str) or not isinstance(category, str):
+                errors.append({"instance": adapter.name, "hash": torrent_hash, "code": "invalid_download_data"})
+                continue
+            if added < before:
+                continue
+            attributes = {"instance": adapter.name, "category": category,
+                          "tags": sorted(tag.strip() for tag in tags.split(",") if tag.strip())}
             if not self.config.automation.rule("download_added", attributes):
                 continue
-            requested = self.store.job_for_event(f"requested:{adapter.name}:{raw['hash']}")
+            requested = self.store.job_for_event(f"requested:{adapter.name}:{torrent_hash}")
             if requested and requested["status"] not in {"FAILED", "CANCELLED"}:
                 continue
-            key = f"added:{adapter.name}:{raw['hash']}:{added}"
-            pending = {"instance": adapter.name, "hash": raw["hash"], "added_on": added}
+            key = f"added:{adapter.name}:{torrent_hash}:{added}"
+            pending = {"instance": adapter.name, "hash": torrent_hash, "added_on": added}
             payload = TaskPayload(policy=self._task_policy("download_added", attributes=attributes), added=pending)
             job = self.store.enqueue("organize_and_scrape", payload, key, step=JobStep.ADDED_WAIT)
             results.append(job["id"])
         self.store.remember(scope, now)
         return results
 
-    def _record_download(self, torrent):
+    @staticmethod
+    def _completion_key(torrent):
+        digest = hashlib.sha256(encode([torrent["hash"], torrent["added_on"], torrent["files"]]).encode()).hexdigest()
+        return f"qbit:{torrent['instance']}:{digest}"
+
+    def _existing_download(self, torrent, key):
         instance = torrent["instance"]
         requested = self.store.job_for_event(f"requested:{instance}:{torrent['hash']}")
         added = self.store.job_for_event(f"added:{instance}:{torrent['hash']}:{torrent['added_on']}")
@@ -195,10 +301,17 @@ class DownloadService:
         if requested and (requested["status"] not in {"FAILED", "CANCELLED", "COMPLETED"}
                           or requested["body"].get("download") == torrent):
             return requested
-        key = hashlib.sha256(encode([torrent["hash"], torrent["added_on"], torrent["files"]]).encode()).hexdigest()
+        return self.store.job_for_event(key)
+
+    def _record_download(self, torrent):
+        key = self._completion_key(torrent)
+        existing = self._existing_download(torrent, key)
+        if existing:
+            return existing
+        self._check_download_files(torrent)
         payload = TaskPayload(tuple(map(MediaRef.from_record, torrent["files"])),
                               self._task_policy("download_completed", attributes=torrent), download=torrent)
-        return self.store.enqueue("organize_and_scrape", payload, f"qbit:{instance}:{key}")
+        return self.store.enqueue("organize_and_scrape", payload, key)
 
     @capability('propose', audiences=('mcp',))
     def notify_download(self, instance: str, torrent_hash: str):
@@ -211,30 +324,47 @@ class DownloadService:
 
     @capability('propose', audiences=('mcp',))
     def sync(self):
+        return self._sync(scheduled=False)
+
+    def _sync(self, *, scheduled):
         jobs, errors = [], []
-        if self.config.mode == "consult":
+        if self.config.mode == "consult" and not scheduled:
             raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
-        for instance, settings in self.config.data.get("qbittorrent", {}).items():
-            if not settings.get("mappings") and not self.config.path_space.has_view(f"qbit.{instance}"):
-                continue
-            try:
-                adapter = self.qbit(instance)
-                if any(rule.event == "download_added" for rule in self.config.automation.triggers):
-                    jobs.extend(self._discover_added(adapter))
-                for torrent in adapter.completed():
-                    jobs.append(self._record_download(torrent)["id"])
-            except (AgentError, OSError, ValueError, KeyError, TypeError) as exc:
-                errors.append({"instance": instance, "code": getattr(exc, "code", "invalid_download_data")})
+        for instance in self.config.data.get("qbittorrent", {}):
+            with collect_busy(errors, instance=instance), self.work_unit():
+                if self.config.mode == "consult" or scheduled and not self.config.automation.sync_downloads:
+                    break
+                settings = self.config.data.get("qbittorrent", {}).get(instance)
+                if settings is None:
+                    continue
+                if not settings.get("mappings") and not self.config.path_space.has_view(f"qbit.{instance}"):
+                    continue
+                try:
+                    adapter = self.qbit(instance)
+                    if any(rule.event == "download_added" for rule in self.config.automation.triggers):
+                        jobs.extend(self._discover_added(adapter, errors))
+                    for torrent in adapter.completed():
+                        if "error" in torrent:
+                            errors.append({"instance": instance, "hash": torrent["hash"], "code": torrent["error"]})
+                            continue
+                        try:
+                            jobs.append(self._record_download(torrent)["id"])
+                        except AgentError as exc:
+                            errors.append({"instance": instance, "hash": torrent["hash"], "code": exc.code})
+                except (AgentError, OSError, ValueError, KeyError, TypeError) as exc:
+                    errors.append({"instance": instance, "code": getattr(exc, "code", "invalid_download_data")})
         return {"jobs": jobs, "errors": errors}
 
     @capability('propose', audiences=('mcp',))
     def scan(self, source: str | None = None, enqueue: bool = False):
         return self._scan(source, enqueue, "file_changed")
 
-    def run_scheduled_scans(self):
+    def run_scheduled_scans(self, errors=None):
         results = []
         for schedule in self.config.automation.schedules:
-            with self.store.lock("scheduled-scan"):
+            with collect_busy(errors, event="scheduled", source=schedule.source), self.work_unit(lock="scheduled-scan"):
+                if self.config.mode == "consult" or schedule not in self.config.automation.schedules:
+                    continue
                 key = f"scheduled-scan:{schedule.source}"
                 now = time.time()
                 previous = self.store.recall(key)
@@ -281,3 +411,4 @@ class DownloadService:
             current = self.inspect_download(snapshot["instance"], snapshot["hash"])
             if not current or current["files"] != snapshot["files"] or current["added_on"] != snapshot["added_on"]:
                 raise AgentError("download_changed", "Download is incomplete or its location changed")
+            self._check_download_files(snapshot)

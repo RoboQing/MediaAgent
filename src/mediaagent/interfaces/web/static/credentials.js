@@ -1,11 +1,9 @@
-import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
-import { errorText, invoke, request } from './api.js';
-import { credentialTitle, label, t } from './strings.js';
+import { html, useState } from './vendor/htm-preact.module.js';
+import { errorText, request } from './api.js';
+import { label, t } from './strings.js';
 import { Notice } from './ui.js';
 
-const readProposal = (id, signal) => invoke('get_setup_proposal', { proposal_id: id }, signal);
-
-function Credential({ field, reference, provided, signal, refresh }) {
+export function Credential({ field, reference, provided, signal, refresh }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -26,7 +24,7 @@ function Credential({ field, reference, provided, signal, refresh }) {
     } catch (failure) {
       if (!signal.aborted) {
         setError(errorText(failure));
-        await refresh();
+        try { await refresh(); } catch (err) { if (!signal.aborted) setError(errorText(err)); }
       }
     } finally {
       setBusy(false);
@@ -44,49 +42,4 @@ function Credential({ field, reference, provided, signal, refresh }) {
     <${Notice} message=${error} />
     <button disabled=${busy}>${busy ? t('saving') : t('saveCredential')}</button>
   </form>`;
-}
-
-export function ProposalCredentials({ id, signal }) {
-  const [proposal, setProposal] = useState(null);
-  const [error, setError] = useState('');
-
-  const latest = useRef(0);
-  async function load(savedReference) {
-    const sequence = ++latest.current;
-    setError('');
-    try {
-      const data = await readProposal(id, signal);
-      if (signal.aborted || sequence !== latest.current) return;
-      setProposal({
-        title: credentialTitle(data.after.kind, data.after.name),
-        fields: data.status === 'NEEDS_APPROVAL'
-          ? data.credentials.filter(item => item.in_use === false &&
-            (item.provided === false || (item.provided === true && item.reference === savedReference))) : [],
-      });
-      return data;
-    } catch (failure) {
-      if (!signal.aborted && sequence === latest.current) {
-        setProposal(null);
-        setError(errorText(failure));
-      }
-    }
-  }
-  useEffect(() => {
-    const refresh = () => load();
-    refresh();
-    window.addEventListener('focus', refresh);
-    return () => {
-      window.removeEventListener('focus', refresh);
-      latest.current++;
-    };
-  }, [id, signal]);
-
-  if (!proposal?.fields.length && !error) return null;
-  return html`<section class="credentials"><h3>${proposal?.title ?? t('credential')}</h3>
-    ${proposal && html`<p class="credential-hint">${t('credentialHint')}</p>`}
-    <${Notice} message=${error} />
-    ${error && html`<button onClick=${load}>${t('retry')}</button>`}
-    ${proposal?.fields.map(item => html`<${Credential} key=${item.reference} provided=${item.provided} field=${item.field}
-      reference=${item.reference} signal=${signal} refresh=${load} />`)}
-  </section>`;
 }

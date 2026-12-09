@@ -1,8 +1,8 @@
-"""Generate the CLI and capability reference pages from the parser and the capability registry.
+"""Generate CLI, capability and model connection test reference documentation.
 
 Run from the repository root:
 
-  PYTHONPATH=src python scripts/gen_reference.py          write docs/reference/cli.md and capabilities.md
+  PYTHONPATH=src python scripts/gen_reference.py          update the reference documentation
   PYTHONPATH=src python scripts/gen_reference.py --check  exit 1 when the files in the repository are stale
 """
 
@@ -22,13 +22,14 @@ from mediaagent.app.service import REGISTRY  # noqa: E402
 
 CLI_PAGE = "docs/reference/cli.md"
 CAPABILITY_PAGE = "docs/reference/capabilities.md"
+ERROR_PAGE = "docs/reference/error-codes.md"
 NOTICE = "<!-- 本页由 scripts/gen_reference.py 生成，请修改生成脚本。 -->"
 CONFIG_ENV = "MEDIAAGENT_CONFIG"
 EFFECTS = {"read": "只读", "propose": "提议", "mutate": "变更"}
 AUDIENCE_ORDER = ("operator", "web", "mcp", "chat", "planner", "goal")
 AUDIENCE_NOTES = {
-    "operator": "本地 CLI（`mediaagent call`），所有能力都包含",
-    "web": "WebUI，等于 operator 去掉内部调度和目标会话专用能力",
+    "operator": "本地 CLI（`mediaagent call`），可调用标记为 operator 的能力",
+    "web": "WebUI",
     "mcp": "普通 MCP 客户端（`mediaagent mcp`，stdio 或 http）",
     "chat": "聊天助手（`mediaagent chat`）",
     "planner": "识别后端，以及目标 MCP（`mediaagent mcp --transport goal-http`）",
@@ -38,10 +39,37 @@ LONG_SCHEMA = 80
 
 # Page text is localized here so the CLI and MCP descriptions keep their public contracts.
 COMMAND_DESCRIPTIONS = {
+    "preview-subtitles": "核对字幕计划的目标状态并返回确认摘要。",
+    "download-files": "列出下载文件并核对已配置的路径映射和大小。",
+    "list-uploads": "分页列出暂存附件、关联记录和身份摘要。",
+    "discard-upload": "传入暂存附件路径和已核对的身份摘要，移除该附件。",
+    "services": "管理服务连接。",
+    "services add": "交互输入凭据，验证连接后一次保存。--settings 接受公开字段的 JSON 对象。",
+    "audit": "按时间倒序查看审计记录，使用 --limit 指定条数。记录只含操作和标识符。",
+    "models": "管理模型预设、后端和连接测试。",
+    "models presets": "列出预设 ID、接口、默认地址和模型列表路径。",
+    "models list": "指定后端名称时使用已存密钥。使用 --preset 时按需从终端隐藏读取临时密钥，--url 可覆盖预设地址。智谱返回 not_supported，请在 models add 的 --model 参数中手填模型名称。",
+    "models add": "从终端隐藏读取密钥，验证工具调用后一次保存后端及其凭据引用。Ollama 可留空密钥。",
+    "models test": "用已保存的后端或预设与临时密钥测试工具调用。失败时输出诊断并以状态码 1 退出。",
+    "usage": "按 UTC 日期（含两端）查看用量与美元估算费用。默认本月至今。--by model 按提供商和模型分组，--json 返回含未知价格和用量标志的明细、今日与本月汇总。",
+    "sessions": "管理聊天会话，默认输出简明文本，使用 --json 输出完整结果。",
+    "sessions list": "按最近活动列出会话。可按标题筛选，使用 --limit 和 --offset 分页。",
+    "sessions show": "查看最近一页消息和正在运行的轮次。使用返回的 --before 游标查看更早的一页。",
+    "sessions rename": "更改会话标题，最多 80 个可打印字符。",
+    "sessions delete": "删除指定会话和历史。会话有运行中的轮次时无法删除。",
+    "config": "查看或编辑配置，默认以简明文本显示，使用 --json 输出能力结果。",
+    "config show": "按 TOML 键查看生效值、权限、锁定、重启标记和文件状态。省略键可查看全部。",
+    "config set": "设置一个键。值使用 TOML 字面量，未加引号的普通单词按字符串处理。CLI 可设置 confirm 层的键，会提示该键敏感。网页修改敏感权限需在当前会话中重新验证管理员密码；凭据引用通过验证并更换凭据来修改。",
+    "credentials": "私密录入现有服务的新凭据并验证连接。",
+    "credentials set": "用于 qBittorrent 实例、HTTP 模式的 TMM、Plex、TMDB 或资源源。模型凭据使用 model 和后端名称。其他单实例名称为 default。终端隐藏输入，管道按字段顺序每行读取一个值。重复 --field 可只更换指定字段。验证通过后切换引用，历史可撤回。",
+    "config unset": "从文件中删除指定的键，恢复其默认行为。",
+    "config check": "校验文件，显示错误位置。配置无效时返回非零退出码。",
+    "config history": "按时间倒序查看配置变更，--limit 指定条数，--offset 跳过已读条目。",
+    "config revert": "撤回指定历史记录。相关键已变化时返回 configuration_changed。",
     "apply": "执行已审阅的整理或链接转换计划。",
     "attach-subtitle": "已弃用，请改用 mediaagent upload。仍可上传支持的字幕文件或压缩包。",
     "upload": "从文件或标准输入流式上传附件，返回 uploads 引用，供聊天或 harness 检查。",
-    "call": "按能力名称和 JSON 参数调用应用服务。",
+    "call": "按能力名称和 JSON 参数调用应用服务。用 `mediaagent call discard_setup --args '{\"proposal_id\":\"提案ID\"}'` 放弃待审或需重新创建的提案。",
     "chat": "向配置的聊天模型发送消息，可附文件或继续已有会话。请勿在消息中粘贴凭据。",
     "check": "分页检查媒体库中的符号链接是否可读。",
     "collect-mounts": "在 Docker 宿主机上收集指定容器的挂载记录。",
@@ -52,11 +80,11 @@ COMMAND_DESCRIPTIONS = {
     "goals serve": "循环派发排队中的目标。",
     "goals status": "查看目标状态、子任务和待处理事项。",
     "jobs": "查看和处理整理任务。",
-    "jobs approve": "逐个批准 `NEEDS_APPROVAL` 任务。`NEEDS_INPUT` 项返回 `invalid_state`。",
+    "jobs approve": "逐个批准 `NEEDS_APPROVAL` 任务。`NEEDS_INPUT` 项返回 `invalid_state`。按任务顺序为每项传入一个 --plan 计划 ID 可绑定所审计划。计划已更新时，该项返回 plan_changed 和当前计划 ID。",
     "jobs cancel": "取消指定任务。",
-    "jobs list": "分页列出任务。",
+    "jobs list": "分页列出任务，--status 可筛选状态。",
     "jobs pending": "列出 `NEEDS_APPROVAL` 和 `NEEDS_INPUT` 任务。前者核对后用 `jobs approve` 批准，后者按步骤用 `jobs resume --mappings` 补充映射或修正刮削问题后用 `jobs resume` 重试。",
-    "jobs resume": "继续任务，可在规划阶段提交人工映射，或批准已生成的计划。",
+    "jobs resume": "继续任务，可在任务等待输入或执行前审批时提交映射。修改后须单独批准新计划。--approve 可配合 --plan 传入所审计划 ID。",
     "jobs status": "查看指定任务的状态、步骤、计划 ID 和识别记录。",
     "mcp": "启动普通 MCP 服务或按目标会话鉴权的 MCP 服务。",
     "web": "启动 WebUI 服务；加 `reset-password` 时在交互终端中重置管理员密码，并使所有登录会话失效。",
@@ -79,16 +107,41 @@ COMMAND_DESCRIPTIONS = {
     "verify": "核对 Plex 是否已收录计划中的路径和对应作品。",
 }
 CAPABILITY_DESCRIPTIONS = {
+    "preview_subtitle_plan": "检查字幕计划的每个目标，返回写入状态、确认摘要及关联的目标提案。",
+    "inspect_download_files": "分页列出下载器文件，逐项核对映射、源目录可读性和文件大小。",
+    "list_uploads": "分页列出暂存附件、大小、暂存时长、关联的对话轮次和字幕计划，以及上传限制。",
+    "discard_upload": "在暂存目录中核对文件身份并移除指定附件。",
+    "preview_rollback": "返回待撤回文件的路径、操作类型和身份标记，以及绑定该计划和有序清单的摘要 digest。",
+    "list_pending_items": "按待处理类别分页返回行摘要和总数。",
+    "list_audit": "分页查看审计日志，凭据引用和调用参数值不显示。",
+    "model_prices": "读取 OpenRouter 单价缓存、刷新状态和配置的覆盖值。价格单位为美元／百万 token。",
+    "refresh_model_prices": "检查并刷新价格缓存。每 24 小时最多尝试一次，关闭联网计价时跳过。",
+    "usage_summary": "按 UTC 日期（含两端）、模型或用途统计调用、token 和费用。另返回今日及本月汇总。",
+    "model_presets": "列出模型预设的标识、显示名称、接口、默认地址和模型列表路径。",
+    "harness_status": "检查已配置执行引擎的 HTTP 可达性，不派发任务。",
+    "test_service": "使用已保存的地址和凭据验证服务连接。",
+    "test_backend": "发送一次最小工具调用，返回固定的 code 和中文 message。",
+    "list_backend_models": "用已保存的凭据获取模型 ID 和显示名称。智谱返回 not_supported，可手填模型名称。OpenRouter 还返回每百万 token 的美元单价以及工具支持状态。",
+    "list_chat_sessions": "按最近活动时间列出会话，可按标题搜索。",
+    "get_chat_session": "按页读取最近的会话轮次和关联条目，并返回运行中的轮次。使用 next_before 作为 before 加载更早记录。",
+    "rename_chat_session": "修改会话标题。",
+    "delete_chat_session": "删除会话的轮次、历史和标题；运行中无法删除。",
+    "settings_show": "查看配置项和文件状态，凭据只显示状态与更新时间。",
+    "settings_update": "验证后原子保存指定键，unset 可删除该键。key 为 storage 时，value 是来源、媒体库路径和标记的键值对象。",
+    "settings_check": "校验当前文件并显示错误位置。",
+    "settings_history": "按时间倒序查看设置变更及旧版审计记录。",
+    "settings_revert": "当前值仍符合历史记录时，恢复该记录修改前的值。",
     "apply_plan": "执行指定的整理或链接转换计划。",
     "apply_subtitle_plan": "执行字幕计划，把已核对的字幕复制到目标视频旁。",
     "approve_goal_proposal": "批准指定目标下的一项字幕、链接转换或下载提案。",
     "approve_jobs": "逐个批准等待审批的任务，分别返回任务或错误。",
+    "discard_setup": "放弃待审或需重新创建的配置提案。已放弃（DISCARDED）的提案不能再批准。",
     "approve_setup": "验证并启用指定的配置提案。",
     "cancel_task": "取消指定任务。",
     "chat": "发送聊天消息，返回回复和本轮工具调用记录。",
     "get_chat_turn": "读取聊天轮次的状态、工具步骤摘要和最终回复。摘要只包含工具名、状态和可公开的对象标识。传入已读事件序号 after 可只取后续事件；较早的事件已截断时会返回 events_truncated。",
     "start_chat": "在后台开始聊天轮次，立即返回会话和轮次标识，供查询进度。重试时传入相同的 session、turn 和输入可查询原轮次。同一会话已有轮次运行或后台工作线程已满时返回 busy。",
-    "check_links": "分页列出媒体库符号链接及其可读状态。",
+    "check_links": "分页检查符号链接，并对照已执行的计划报告失效或发生变化的链接。",
     "compare_episode_titles": "按集 ID 对照 TMDB 两种语言记录中的标题、日期和编号。",
     "create_harness_goal": "创建交给独立 harness 的目标，并记录其执行策略。",
     "create_plan": "根据源文件引用和可选的人工映射生成整理计划。",
@@ -100,7 +153,7 @@ CAPABILITY_DESCRIPTIONS = {
     "get_episodes": "分页读取指定季的 TMDB 剧集记录。",
     "get_harness_goal": "查看目标、子任务进度和待处理事项。",
     "get_job_status": "查看任务状态、步骤、识别依据和警告。",
-    "get_plan": "读取指定计划的内容和状态。",
+    "get_plan": "读取指定计划的内容和状态，可核对字幕目标是否存在或冲突。",
     "get_setup_proposal": "查看指定配置提案及拟议变更。",
     "goal_context": "读取当前目标、允许整理的文件及执行策略。",
     "goal_propose_conversion": "为当前目标提出指定条目的链接转换计划。",
@@ -121,20 +174,20 @@ CAPABILITY_DESCRIPTIONS = {
     "list_jobs": "分页列出任务及其状态。",
     "list_pending_approvals": "分页列出等待批准或需要补充信息的任务。",
     "list_seasons": "列出指定剧集的季号、名称、集数和播出日期。",
-    "list_setup_proposals": "从新到旧列出配置提案及其待批准、已生效或已被取代的状态。",
+    "list_setup_proposals": "从新到旧列出配置提案及其待批准、已生效或已被取代的状态。服务配置已漂移的提案显示为 NEEDS_RECREATION。",
     "list_sources": "列出已配置的源标识。",
     "mapping_history": "按源和关键词查找以往确认的文件映射。",
     "migrate_links": "为媒体库已有链接生成硬链接或符号链接转换计划。",
     "notify_download": "处理指定种子的完成通知，返回对应的整理任务。",
-    "probe_source_media": "读取最多四个指定源视频的时长、章节和轨道信息。",
+    "probe_source_media": "读取最多四个指定源视频的时长、章节和轨道信息。对于难以辨认的动画，可以对单个视频设置 `include_anidb=true`，用文件哈希查询 AniDB 发行版和分集标题，再核对 TMDB 编号。",
     "probe_subtitle_tracks": "检查媒体库视频的内嵌字幕轨。",
     "propose_credential_rotation": "为已有集成生成使用新凭据引用的提案，供管理员录入、验证和批准。",
     "propose_service": "提出一项配置变更，供管理员核对和批准。",
     "propose_subtitles": "根据字幕来源、目标视频和语言生成复制计划。",
     "queue_harness_goal": "将当前聊天目标按本轮执行策略交给 harness。",
     "refresh_library": "刷新计划中涉及的 Plex 媒体库分区。",
-    "resume_task": "继续任务，可补充人工映射或批准计划。",
-    "rollback": "回滚指定整理或链接转换计划所作的改动。",
+    "resume_task": "继续任务、补充人工映射或批准计划。网页提交映射时，expected_plan_id 须使用打开审阅页时 get_job_status 返回的 review_version。",
+    "rollback": "撤回已执行的整理或转换。网页确认时须将此次预览返回的 digest 传入 expected_digest；收到 rollback_changed 后须重新预览。",
     "rollback_setup": "撤回指定配置提案的变更。",
     "run_worker_once": "运行一轮同步、扫描及到期任务处理，汇总结果和错误。",
     "scan": "扫描源目录，列出媒体文件或按目录创建任务。",
@@ -153,9 +206,11 @@ CAPABILITY_DESCRIPTIONS = {
     "validate_plan": "核验指定计划的源、目标和已有媒体冲突。",
     "verify_library": "核对 Plex 中的收录路径与 TMDB 身份。",
     "verify_path_sample": "核对消费端路径收据与本地样本，并记录匹配证据。",
+    "web_shell_status": "读取待处理数量、聊天可用性、引导进度所需的配置状态和配置文件状态。",
     "web_overview": "汇总自动化策略、聊天模型可用性、集成、任务和存储状态。",
 }
 SCHEMA_DESCRIPTIONS = {
+    "Deployment sections require a manual edit and restart.": "部署段须手改配置文件并重启。",
     "Public fields for the chosen integration. For TMM use url and visible_root. The system generates credential references.":
         "所选集成的公开配置字段。TMM 使用 url 和 visible_root，凭据引用由系统生成。",
     "HTTP base URL for qBittorrent, TMM or Plex": "qBittorrent、TMM 或 Plex 的 HTTP 基础地址",
@@ -227,7 +282,7 @@ def argument_rows(parser, capability_names):
         else:
             default = code(action.default)
         if action.dest == "json":
-            kind += "；单次查询或操作默认输出 JSON"
+            kind += "；配置、会话、审计和用量命令使用该开关输出 JSON"
         rows.append((code(name), kind, required, values, default))
     return rows
 
@@ -264,11 +319,13 @@ def render_cli():
     lines = [
         NOTICE, "",
         "# CLI 命令参考", "",
-        "本页根据 `mediaagent` 的参数解析器生成。单次查询或操作通常输出 JSON。"
-        "`private-input` 成功时标准输出为空。参数解析错误显示用法并以状态码 2 退出。"
+        "本页根据 `mediaagent` 的参数解析器生成。单次查询或操作向标准输出写一个 JSON 值。加全局参数 `--json` 时，结果和错误各占一行，适合脚本读取；不加时结果带缩进。应用错误在标准错误的最后一行返回 JSON。"
+        "`private-input` 成功时标准输出为空。参数解析错误以状态码 2 退出；加 `--json` 时返回 `invalid_arguments` 错误，否则显示用法。"
         "各命令的用法说明见[入门](../README.md#入门)和[指南](../README.md#指南)。", "",
         "## 全局参数", "",
-        "全局参数写在子命令之前，例如 `mediaagent --config /config/config.toml jobs list`。"
+        "Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent mediaagent config check`。宿主机安装的 CLI 会从不同目录解析相对路径，可能打开另一份状态库或媒体库，因此不支持用它直接操作部署中的 `config/config.toml`。",
+        "",
+        "全局参数写在子命令之前，例如 `mediaagent --config /config/settings/config.toml jobs list`。"
         "`--json` 可以写在任意位置。", "",
     ]
     lines += render_arguments(parser, capability_names)
@@ -313,6 +370,8 @@ def render_capability(item):
              f"- 受众：{audiences}",
              f"- 说明：{CAPABILITY_DESCRIPTIONS[item.name]}"]
     lines.append("")
+    if item.confirmation:
+        lines[-1:] = ["- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。", ""]
     if not item.properties:
         return lines + ["无参数。", ""]
     lines += ["| 参数 | 类型 | 必填 | 约束 |", "| --- | --- | --- | --- |"]
@@ -327,7 +386,7 @@ def render_capability(item):
 
 
 def render_capabilities():
-    items = [REGISTRY.capabilities[name] for name in REGISTRY.names()]
+    items = [REGISTRY.capabilities[name] for name in sorted(REGISTRY.capabilities)]
     assert set(AUDIENCE_ORDER) == AUDIENCES
     lines = [
         NOTICE, "",
@@ -359,16 +418,37 @@ def render_capabilities():
     return "\n".join(lines).rstrip() + "\n"
 
 
+def render_model_test_results(page):
+    # The rest of the error-code reference is maintained by hand.
+    start = "<!-- 本表由 scripts/gen_reference.py 生成，请修改生成脚本。 -->"
+    end = "<!-- 模型连接测试结果表结束 -->"
+    before, section = page.split(start, 1)
+    _, after = section.split(end, 1)
+    results = {
+        "auth_failed": "认证失败。检查本地凭据引用能否读取，再核对密钥和端点的访问权限",
+        "model_not_found": "服务报告找不到模型，或接口路径返回 HTTP 404。核对 API 基址和接口路径，再从模型列表确认完整模型 ID",
+        "no_tool_call": "模型回复了文字，未调用测试工具。重试一次，仍然如此时换支持工具调用的模型",
+        "no_tool_support": "接口拒绝工具参数。核对接口类型，选择支持工具调用的模型或端点",
+        "unreachable": "请求未完成或服务返回 HTTP 5xx。检查容器网络、地址、超时和远端服务状态",
+        "invalid_response": "响应格式或工具调用不符合预期，也可能是未单独分类的 HTTP 错误。核对协议、状态码、代理和服务日志",
+    }
+    lines = [start, "", "| 错误码 | 含义与处理 |", "|---|---|"]
+    lines.extend(f"| {code(result)} | {meaning} |" for result, meaning in results.items())
+    return before + "\n".join(lines) + "\n\n" + end + after
+
+
 def render():
     return {CLI_PAGE: render_cli(), CAPABILITY_PAGE: render_capabilities()}
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Generate the CLI and capability reference pages")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="Fail when a generated page differs from the repository")
     args = parser.parse_args(argv)
     stale = []
-    for relative, content in render().items():
+    pages = render()
+    pages[ERROR_PAGE] = render_model_test_results((ROOT / ERROR_PAGE).read_text(encoding="utf-8"))
+    for relative, content in pages.items():
         target = ROOT / relative
         current = target.read_text(encoding="utf-8") if target.exists() else None
         if current == content:

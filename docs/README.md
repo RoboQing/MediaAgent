@@ -9,10 +9,11 @@
 - [部署](getting-started/deploy.md)：准备条件、部署包与源码构建、目录与挂载、Compose 服务
 - [首次配置](getting-started/first-configuration.md)：模型、下载器、TMDB、TMM 与 Plex、凭据录入，以及通过聊天生成配置
 - [第一次整理](getting-started/first-run.md)：只看计划、预演任务、小范围实际执行与撤回
-- [WebUI 入门](getting-started/webui.md)：启用网页、登录、远程访问和密码重置
+- [WebUI 入门](getting-started/webui.md)：首次登录、三块导航和[WebUI 与 CLI 对照](getting-started/webui.md#webui-与-cli-对照)
 
 ## 指南
 
+- [群晖和 Unraid 部署](guides/nas-docker.md)
 - [路径与挂载](guides/paths-and-mounts.md)：Docker、宿主机与 SMB/UNC 路径，`collect-mounts`，`path-sample`，硬链接
 - [自动化与审批](guides/automation-and-approval.md)：运行模式、审批与执行方式、权限、触发规则、整理目的地、TMM 刮削
 - [链接转换与存量迁移](guides/link-conversion-and-migration.md)：硬链接与符号链接互转，分批迁移已有媒体库
@@ -23,6 +24,7 @@
 
 ## 概念
 
+- [配置文件、锁定与撤回](concepts/configuration.md)
 - [任务状态与步骤](concepts/jobs.md)
 - [识别与核验](concepts/recognition.md)
 - [安全模型](concepts/security-model.md)

@@ -7,6 +7,7 @@ scan() and run_scheduled_scans() from DownloadService, and the job step handlers
 the planning, library and download services.
 """
 
+from contextlib import contextmanager
 from xml.etree.ElementTree import ParseError
 
 from ..capabilities import capability
@@ -15,6 +16,29 @@ from ..domain import Job, JobStatus
 from ..errors import ErrorCode
 from .uploads import cleanup_uploads
 from ..jobs.job_steps import STEPS, Transition, failed_step
+
+
+@contextmanager
+def collect_busy(errors, **unit):
+    try:
+        yield
+    except AgentError as exc:
+        if exc.code != "busy" or errors is None:
+            raise
+        errors.append({**unit, "code": "busy"})
+
+
+def schedule_rounds(timer, service, interval, *, goals=False, report=None):
+    """Register the resident process's first round and reschedule after each completion."""
+    capability = "dispatch_harness_goal" if goals else "run_worker_once"
+
+    def run():
+        result = service.invoke(capability, {}, interface="cli")
+        if report is not None:
+            report(result)
+        timer.enter(interval, 1, run)
+
+    timer.enter(0, 1, run)
 
 
 class WorkerService:
@@ -27,28 +51,35 @@ class WorkerService:
         Failures of a single source or of the scheduled scans are collected so the next round still runs.
         """
         errors, result = [], {}
+        # If admission is busy, use the last snapshot to enumerate work. Each unit
+        # checks the current configuration again before it can run.
+        with collect_busy(errors, event="refresh"):
+            self.reload_setup()
         if self.config.mode != "consult":
             automation = self.config.automation
             if automation.sync_downloads:
-                result["sync"] = self.sync()
+                result["sync"] = self._sync(scheduled=True)
             for source in automation.scan_sources:
                 try:
-                    self.scan(source, enqueue=True)
+                    with self.work_unit():
+                        if self.config.mode != "consult" and source in self.config.automation.scan_sources:
+                            self.scan(source, enqueue=True)
                 except (AgentError, OSError) as exc:
                     errors.append({"source": source, "code": getattr(exc, "code", "io_error")})
             if automation.schedules:
                 try:
-                    result["scheduled"] = self.run_scheduled_scans()
+                    result["scheduled"] = self.run_scheduled_scans(errors)
                 except (AgentError, OSError) as exc:
                     errors.append({"event": "scheduled", "code": getattr(exc, "code", "io_error")})
             try:
-                result["jobs"] = self.tick()
+                result["jobs"] = self._tick(errors)
             except AgentError as exc:
                 if exc.code != "busy":
                     raise
                 errors.append({"code": "busy"})
         try:
-            cleanup_uploads(self)
+            with self.work_unit():
+                cleanup_uploads(self)
         except (AgentError, OSError) as exc:
             errors.append({"event": "uploads", "code": getattr(exc, "code", "io_error")})
         result["errors"] = errors
@@ -63,14 +94,23 @@ class WorkerService:
 
     @capability('mutate', web=False)
     def tick(self):
+        return self._tick(None)
+
+    def _tick(self, errors):
         with self.store.lock("worker"):
-            self.reload_setup()
-            results = []
-            for job_id in self.store.due():
-                job = Job.from_record(self.store.job(job_id))
+            due = self.store.due()
+        results = []
+        for job_id, updated in due:
+            with collect_busy(errors, job=job_id), self.work_unit(lock="worker"):
+                if self.config.mode == "consult":
+                    break
+                record = self.store.job(job_id)
+                if record["updated"] != updated:
+                    continue  # Another worker or the operator advanced this job.
+                job = Job.from_record(record)
                 try:
                     self._step(job)
                 except (AgentError, OSError, ValueError, KeyError, TypeError, ParseError) as exc:
                     failed_step(job, exc).save(self.store, job.id)
                 results.append(self.store.job(job_id))
-            return results
+        return results

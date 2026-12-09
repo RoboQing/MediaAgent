@@ -1,6 +1,6 @@
 import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { request, errorText } from './api.js';
-import { Brand, Notice } from './ui.js';
+import { Brand, Notice, useModal } from './ui.js';
 import { pageTitle, t } from './strings.js';
 
 function Field({ name, title, type = 'text', complete, minimum, hint }) {
@@ -65,20 +65,18 @@ function Credentials({ page, codeRequired, onSuccess, onCancel }) {
 }
 
 export function AuthPage({ page, auth, message, onSuccess }) {
+  const heading = useRef(null);
+  useEffect(() => { heading.current.focus(); }, [page]);
   return html`<main class="auth-layout"><section class="auth-panel">
-    <${Brand} /><h1>${pageTitle(page)}</h1>
+    <${Brand} /><h1 tabindex="-1" ref=${heading}>${pageTitle(page)}</h1>
     ${message && html`<p role="status">${message}</p>`}
     <${Credentials} page=${page} codeRequired=${auth.setup_code_required} onSuccess=${onSuccess} />
+    ${page === 'login' && html`<p>${t('resetHint')}</p>`}
   </section></main>`;
 }
 
 export function PasswordDialog({ onClose, onSuccess }) {
-  const ref = useRef(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
+  const ref = useModal();
   return html`<dialog ref=${ref} aria-labelledby="password-title" onCancel=${onClose}>
     <h2 id="password-title">${t('changePassword')}</h2><p>${t('passwordHint')}</p>
     <${Credentials} page="password" onCancel=${onClose} onSuccess=${onSuccess} />

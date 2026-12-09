@@ -36,9 +36,21 @@ timeout_hours = 168               # 等待下载完成的上限
 submit_downloads = true
 ```
 
-`submit_downloads` 只能在 `config.toml` 中开启。
+在「设置 → 服务连接」配置资源源、下载器和下载策略，再到「自动化与权限」确认密码并开启提交下载。CLI 可用 `mediaagent config set permissions.submit_downloads true`。
+
+## 从已完成的下载建整理任务
+
+「工作台 → 浏览 → 下载」显示下载器中已有的种子。按实例、状态和关键词筛选，选择已完成的种子，检查文件、路径映射和大小，再按当前策略创建整理任务。有对应任务时可直接打开。CLI 依次运行以下命令。
+
+```sh
+mediaagent call list_downloads --args '{"instance":"nas1","state":"completed"}'
+mediaagent download-files nas1 HASH
+mediaagent notify nas1 HASH
+```
 
 ## 提交
+
+向下载器添加新资源时，网页可在对话中请已配置的 harness 提出授权下载，再到「工作台 → 待处理」审阅目标提案。下载浏览页用于已有种子。直接按资源 ID 提交的 CLI 如下。
 
 ```sh
 mediaagent call search_resources --args '{"query":"关键词"}'

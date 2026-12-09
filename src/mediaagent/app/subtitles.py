@@ -5,9 +5,11 @@ Relies on Service attributes: config, store, files and executor, plus bounds() f
 """
 
 import hashlib
+import os
 
 from ..capabilities import REFS, SUBTITLE_MAPPINGS, capability
 from ..config import AgentError
+from ..config.file_service import CALL_AUDIENCE
 from ..library import subtitles
 from ..paths.validation import relative
 from ..domain import VIDEO
@@ -139,15 +141,41 @@ class SubtitleService:
 
     @capability('propose', audiences=('mcp', 'chat'), files=REFS, mappings=SUBTITLE_MAPPINGS)
     def propose_subtitles(self, files: list[dict], mappings: list[dict]):
+        return self._propose_subtitles(files, mappings)
+
+    def _propose_subtitles(self, files, mappings, goal_id=None):
         items = [metadata for metadata, _ in self._subtitle_entries(files, mappings)]
-        return self.store.save_plan("subtitles", {"items": items, "files": files, "policy": self.config.policy_version})
+        body = {"items": items, "files": files, "policy": self.config.policy_version, "goal_id": goal_id}
+        library = self.files.root("library")
+        missing = any(not os.path.lexists(self.files.path(library, item["target"])) for item in items)
+        return self.store.save_plan("subtitles", body, renew_applied=missing)
+
+    @capability("read")
+    def preview_subtitle_plan(self, plan_id: str):
+        """Review current subtitle destinations before approving a write."""
+        plan = self.store.plan(plan_id)
+        if plan["kind"] != "subtitles":
+            raise AgentError("invalid_state", "Expected a subtitle plan")
+        return {**plan, **self.executor.subtitle_preview(plan), "proposals": self.store.subtitle_proposals(plan_id)}
 
     @capability('mutate')
-    def apply_subtitle_plan(self, plan_id: str):
-        self.config.require("copy_subtitles")
-        plan = self.store.plan(plan_id)
+    def apply_subtitle_plan(self, plan_id: str, expected_digest: str | None = None):
+        with self.store.lock("goal-proposal"):
+            plan = self.store.plan(plan_id)
+            if plan.get("goal_id") or self.store.subtitle_proposals(plan_id):
+                raise AgentError("permission_denied", "Approve this subtitle plan through its goal proposal")
+            return self._apply_subtitle_plan(plan, expected_digest)
+
+    def _apply_subtitle_plan(self, plan, expected_digest, *, dry_run=False):
         if plan["kind"] != "subtitles" or plan["policy"] != self.config.policy_version:
             raise AgentError("invalid_state", "Expected a subtitle plan for the current configuration")
+        if CALL_AUDIENCE.get() == "web" and expected_digest is None:
+            raise AgentError("target_changed", "Review subtitle destinations before approval")
+        if dry_run:
+            with self.store.lock():
+                self.executor.check_subtitle_preview(plan, expected_digest)
+            return
+        self.config.require("copy_subtitles")
         fields = {"input", "member", "video", "language"}
         mappings = [{key: item[key] for key in fields} for item in plan["items"]]
         entries = []
@@ -155,6 +183,4 @@ class SubtitleService:
             if expected != metadata:
                 raise AgentError("source_changed", "Subtitle inputs or target video changed since review")
             entries.append({**metadata, "content": content})
-        result = self.copy_subtitles(entries)
-        self.store.mark(plan_id, "applied")
-        return result
+        return self.executor.copy_subtitles(entries, plan=plan, expected_digest=expected_digest)

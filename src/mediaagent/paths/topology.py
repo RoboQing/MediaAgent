@@ -20,17 +20,21 @@ def absolute(value):
     return path
 
 
-def mount_for(path):
+def local_mounts():
     table = Path("/proc/self/mountinfo")
     if not table.is_file():
-        return None
-    mounts = {}
+        return []
+    mounts = []
     for line in table.read_text().splitlines():
         fields = line.split()
-        mount = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4]))
-        if path == mount or mount in path.parents:
-            mounts[mount] = {"id": fields[0], "path": str(mount), "filesystem": fields[fields.index("-") + 1]}
-    return max(mounts.values(), key=lambda mount: len(Path(mount["path"]).parts), default=None)
+        mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        mounts.append({"id": fields[0], "path": mount, "filesystem": fields[fields.index("-") + 1]})
+    return mounts
+
+
+def mount_for(path):
+    mounts = [row for row in local_mounts() if Path(row["path"]) in (path, *path.parents)]
+    return max(mounts, key=lambda mount: len(Path(mount["path"]).parts), default=None)
 
 
 def translate(path, mounts):

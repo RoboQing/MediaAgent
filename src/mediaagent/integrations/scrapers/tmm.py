@@ -1,6 +1,7 @@
 """tinyMediaManager scrapers: the HTTP API client and the local command line."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from ...errors import AgentError
@@ -66,6 +67,10 @@ class TMMHTTP:
         body.append(scrape)
         self.http.request(f"/api/{module}", data=json.dumps(body).encode(),
                           headers={**self.headers, "Content-Type": "application/json"})
+
+
+def local_tmm_ready(settings):
+    return bool(settings.get("executable") and shutil.which(settings["executable"]))
 
 
 def scrape_cli(settings, kinds):

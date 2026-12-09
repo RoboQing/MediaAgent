@@ -1,24 +1,36 @@
 """Read-only inspection of storage, paths, downloads, sources and TMDB metadata.
 
-Relies on Service attributes: config, files, store and setup_active, plus bounds(), tmdb() and qbit() from
+Relies on Service attributes: config, files, store, plus bounds(), tmdb() and qbit() from
 ConfigurationService.
 """
 
 import hashlib
+import os
 import re
 import shutil
 import time
 from pathlib import Path
 from ..capabilities import OFFSET, PAGE_100, TMDB_ID, capability
+from ..config.file_service import CALL_AUDIENCE
+from ..integrations.http import secret_directory
 from ..config import AgentError
 from ..paths.validation import relative, source_relative
 from ..domain import VIDEO
 from ..library.files import media_files
+from ..recognition import anidb
 from ..recognition.media_evidence import probe_video
 from ..recognition.recognition import parse
 from ..store.store import encode
-from ..paths.topology import absolute, mount_for, sample_signature
+from ..paths.topology import absolute, local_mounts, mount_for, sample_signature
 from ..paths.pathspace import PathSpace
+
+
+def mount_candidates(config):
+    reserved = [Path(p) for p in ("/dev", "/proc", "/sys", "/etc", "/run", "/tmp", "/usr", "/boot")]
+    reserved.extend((config.filename.parent, config.state, secret_directory()))
+    return [row for row in local_mounts() if
+        (path := Path(row["path"])) != Path("/") and not any(
+            path == p or p in path.parents or path in p.parents for p in reserved) and os.path.isdir(path)]
 
 
 class InspectionService:
@@ -42,8 +54,7 @@ class InspectionService:
 
     def _path_inspection(self):
         """The configured path space extended with operator-supplied mount evidence."""
-        override = self.setup_active.get("mounts:default")
-        evidence = override["settings"]["mounts"] if override else self.config.data.get("path_evidence", {}).get("mounts", [])
+        evidence = self.config.data.get("path_evidence", {}).get("mounts", [])
         return PathSpace((*self.config.path_space.mounts, *PathSpace.declared(evidence).mounts))
 
     @capability('read', audiences=('mcp', 'chat'))
@@ -52,6 +63,8 @@ class InspectionService:
         space = self.config.path_space
         inspection = self._path_inspection()
         result = {"roots": {}, "link_checks": {}, "declared_mounts": inspection.evidence()}
+        if CALL_AUDIENCE.get() in {"web", "operator"}:
+            result["mount_candidates"] = mount_candidates(self.config)
         for name in [*self.config.roots, *(["library"] if self.config.library else [])]:
             try:
                 root = self.files.root(name)
@@ -161,9 +174,11 @@ class InspectionService:
 
     @capability('read', audiences=('mcp', 'chat', 'planner'), paths={"minItems": 1, "maxItems": 4},
                 description="Read duration, chapters and track labels for up to four known source video paths")
-    def probe_source_media(self, source: str, paths: list[str]):
+    def probe_source_media(self, source: str, paths: list[str], include_anidb: bool = False):
         if source not in self.config.roots or not isinstance(paths, list) or not 1 <= len(paths) <= 4:
             raise AgentError("invalid_arguments", "Provide a configured source and one to four paths")
+        if include_anidb and len(paths) != 1:
+            raise AgentError("invalid_arguments", "Request one video per AniDB lookup")
         root = self.files.root(source)
         result = []
         for name in paths:
@@ -174,15 +189,20 @@ class InspectionService:
                 continue
             if path.suffix.lower() not in VIDEO:
                 raise AgentError("invalid_media", "Media evidence requires a source video")
+            extra = {}
+            if include_anidb:
+                extra["anidb"] = anidb.evidence(path, self.config.data.get("anidb", {}), self.store)
             try:
                 evidence = probe_video(path, timeout=10)
             except (AgentError, OSError) as exc:
-                result.append({"path": name, "error": getattr(exc, "code", "file_unavailable")})
+                # A successful release lookup remains usable when the container probe fails.
+                error_key = "container_error" if extra.get("anidb", {}).get("status") == "matched" else "error"
+                result.append({"path": name, **extra, error_key: getattr(exc, "code", "file_unavailable")})
                 continue
             evidence["chapters_truncated"] = len(evidence["chapters"]) > 32
             evidence["chapters"] = evidence["chapters"][:32]
             evidence["streams"] = evidence["streams"][:24]
-            result.append({"path": name, **evidence})
+            result.append({"path": name, **evidence, **extra})
         return result
 
     @capability('read', audiences=('mcp', 'chat', 'planner'), limit={"minimum": 1, "maximum": 25})

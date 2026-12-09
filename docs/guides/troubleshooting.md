@@ -8,6 +8,25 @@
 
 命令执行中的应用错误输出 `{"error": {"code": ..., "message": ...}}`。所有错误码的含义见 [错误码](../reference/error-codes.md)。
 
+## 设置无法保存
+
+- **配置只读。** 先看「设置 → 关于」中的文件路径、配置权限和加载错误，或运行 `mediaagent config show --json`。旧的只读单文件挂载需要按[部署说明](../getting-started/deploy.md)换成可写目录，统一更新所有共用状态卷的容器。手改语法有误时，先按 `mediaagent config check` 提示的位置修正文件。
+- **`configuration_changed`。** 查看配置历史，核对之后的手改、服务地址及凭据引用。刷新后重新审阅；提案要求重新创建时，按当前配置生成新提案。
+- **确认重定向。** 复用已有凭据并更改实际端点会返回 `permission_denied` 和确认提示。核对新地址能否接收该凭据，包括 `url_env` 解析出的地址。确认无误后，在网页同意显示的具体地址并验证密码；CLI 在原命令上加 `--confirm-redirect ENDPOINT`。
+- **忘记管理员密码。** 在部署目录运行 `docker compose exec web mediaagent web reset-password`，在交互提示中输入新密码。所有会话失效，使用原用户名重新登录。
+
+## 计划或目标发生变化
+
+| 页面提示 | 下一步 |
+|---|---|
+| `plan_changed` | 重新打开任务，核对当前源文件或计划。用 CLI 提交映射时，即使尚无计划，也可用 `mediaagent call get_job_status --args '{"job_id":"JOB_ID","review":true}'` 取得 `review_version`。核对后用 `mediaagent jobs resume JOB_ID --mappings mappings.json --plan REVIEW_VERSION` 提交。生成计划后用 `mediaagent show PLAN_ID` 审阅，再用 `mediaagent jobs resume JOB_ID --approve --plan PLAN_ID` 批准 |
+| `rollback_changed` | 重新预览撤回清单，核对条目和摘要。CLI 单独运行 `rollback PLAN_ID` 也会以此码要求确认 |
+| `target_changed` | 目标的内容、文件身份或路径映射与预期不同。保留现有文件，检查其他程序的改动和存储映射，再核对计划 |
+
+## 模型连接测试
+
+`no_tool_call` 表示模型直接回答了测试请求，可以重试或换模型。`no_tool_support` 表示服务拒绝工具参数，请核对预设、端点和模型是否支持工具调用。两种情况都应重新通过「设置 → 模型」的连接测试，再将它设为对话后端。
+
 ## 存储离线
 
 `mediaagent storage` 中某个根目录为 `online: false`：
@@ -59,4 +78,3 @@
 - `Private input requires an interactive terminal`：`private-input` 必须在交互终端中运行，不要加 `-T`，也不要用管道输入。
 - `missing_dependency`：缺少 7-Zip（读取 `.7z` 字幕包）、ffprobe（检查内嵌字幕轨）或 MCP 依赖。官方镜像已包含这些组件。自行安装时，在项目根目录的 Python 虚拟环境中运行 `python -m pip install ".[mcp,recognition]"` 安装 Python 依赖。另外还需安装系统程序，例如在提供相应软件包的 Debian 系统上执行 `sudo apt-get update` 和 `sudo apt-get install ffmpeg 7zip`。确认运行用户的 `PATH` 中能找到 `ffmpeg`、`ffprobe` 和 `7z` 或 `7zz`。
 - `database_version`：状态数据库由更新版本的 MediaAgent 创建。请使用相同或更新的版本，不要降级。
-- `configuration_changed`：配置在提案生成后被其他提案修改，或运行中的配置需要重新加载。重新生成提案或稍后重试。

@@ -67,7 +67,7 @@ class Integrations(Protocol):
     def probe(self, kind: str, settings: dict, timeout: float) -> str: ...
 
 
-PROBE_PATHS = {"qbittorrent": "/api/v2/app/webapiVersion", "tmdb": "/configuration", "tmm": "/api/system",
+PROBE_PATHS = {"harness": "/", "qbittorrent": "/api/v2/app/webapiVersion", "tmdb": "/configuration", "tmm": "/api/system",
                "plex": "/identity", "model": "/models"}
 
 
@@ -81,6 +81,9 @@ class BuiltinIntegrations:
         from .http import HTTP, endpoint
 
         if kind == "tmm" and "url" not in settings and "url_env" not in settings:
+            from .scrapers.tmm import local_tmm_ready
+            if not local_tmm_ready(settings):
+                raise AgentError("configuration", "TMM executable is missing or not executable")
             return "local"
         if kind == "model" and "url" not in settings and "url_env" not in settings:
             return "configured"

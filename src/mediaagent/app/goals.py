@@ -125,11 +125,13 @@ class GoalService:
     @capability("mutate", web=False)
     def dispatch_harness_goal(self, goal_id: str | None = None):
         """Dispatch one queued goal to its isolated runner."""
-        if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot dispatch goals")
         selected = goal_id or self.goals.queued()
-        if selected is None:
-            return None
+        with self.work_unit():
+            if self.config.mode == "consult":
+                raise AgentError("permission_denied", "Consult mode cannot dispatch goals")
+            return self._dispatch_goal(selected) if selected is not None else None
+
+    def _dispatch_goal(self, selected):
         goal = self.goals.get(selected)
         _, worker, mcp_url, timeout = self._goal_backend(goal["backend"])
         token = secrets.token_urlsafe(32)
@@ -187,7 +189,7 @@ class GoalService:
     def goal_propose_subtitles(self, files: list[dict], mappings: list[dict]):
         """Prepare a subtitle plan in the active goal for operator approval."""
         goal = self._scoped_goal()
-        plan = self.propose_subtitles(files, mappings)
+        plan = self._propose_subtitles(files, mappings, goal_id=goal["id"])
         identifier = self.goals.add(goal["id"], plan["id"], "subtitles", {"plan": plan["id"]})
         return {"proposal": identifier, "plan": plan["id"], "status": "NEEDS_APPROVAL"}
 
@@ -214,7 +216,7 @@ class GoalService:
         return {"proposal": identifier}
 
     @capability("mutate")
-    def approve_goal_proposal(self, goal_id: str, proposal_id: str):
+    def approve_goal_proposal(self, goal_id: str, proposal_id: str, expected_digest: str | None = None):
         """Approve one specific subtitle, download, or link-conversion proposal."""
         if self.config.mode == "consult":
             raise AgentError("permission_denied", "Consult mode cannot approve goals")
@@ -226,16 +228,27 @@ class GoalService:
             if entry["state"] != "NEEDS_APPROVAL":
                 return self.get_harness_goal(goal_id)
             kind, payload = entry["kind"], entry["payload"]
-            if goal["policy"]["execution"] == "dry_run":
-                if kind == "conversion":
-                    self.validate_plan(payload["plan"])
-                self.goals.update_proposal(proposal_id, "DRY_RUN")
-            elif kind == "conversion":
-                self.apply_plan(payload["plan"])
-                self.goals.update_proposal(proposal_id, "COMPLETED")
+            if kind == "conversion":
+                # Settings writers take setup before execution. Keep the checked policy
+                # current through both the filesystem operation and the proposal transition.
+                with self.store.lock("setup"):
+                    try:
+                        self._check_plan_policy(payload["plan"])
+                    except AgentError as exc:
+                        self.goals.update_proposal(proposal_id, "NEEDS_APPROVAL", reason=str(exc))
+                        raise
+                    if goal["policy"]["execution"] == "dry_run":
+                        self.validate_plan(payload["plan"])
+                        self.goals.update_proposal(proposal_id, "DRY_RUN")
+                    else:
+                        self.apply_plan(payload["plan"])
+                        self.goals.update_proposal(proposal_id, "COMPLETED")
             elif kind == "subtitles":
-                self.apply_subtitle_plan(payload["plan"])
-                self.goals.update_proposal(proposal_id, "COMPLETED")
+                dry_run = goal["policy"]["execution"] == "dry_run"
+                self._apply_subtitle_plan(self.store.plan(payload["plan"]), expected_digest, dry_run=dry_run)
+                self.goals.update_proposal(proposal_id, "DRY_RUN" if dry_run else "COMPLETED")
+            elif goal["policy"]["execution"] == "dry_run":
+                self.goals.update_proposal(proposal_id, "DRY_RUN")
             elif kind == "download":
                 job = self._queue_download(payload["resource_id"], TaskPolicy.from_record(goal["policy"]))
                 self.goals.update_proposal(proposal_id, "SUBMITTED", job["id"])

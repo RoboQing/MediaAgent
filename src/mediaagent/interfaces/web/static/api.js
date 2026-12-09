@@ -1,3 +1,4 @@
+import { confirmPassword } from './confirm.js';
 import { label, t } from './strings.js';
 
 let csrf = '';
@@ -12,6 +13,11 @@ export async function request(path, body, signal) {
     options.headers['X-CSRF-Token'] = csrf;
     options.body = upload ? body : JSON.stringify(body);
   }
+  return send(path, options, true);
+}
+
+async function send(path, options, canConfirm) {
+  const { signal } = options;
   let response;
   try {
     response = await fetch(path, options);
@@ -24,11 +30,16 @@ export async function request(path, body, signal) {
   if (!response.ok) {
     const code = typeof data?.error?.code === 'string' ? data.error.code : 'request_failed';
     const message = typeof data?.error?.message === 'string' ? data.error.message : t('invalidResponse');
+    if (code === 'confirmation_required' && response.status === 403 && canConfirm && path !== '/api/auth/confirm') {
+      await confirmPassword(password => request('/api/auth/confirm', { password }, signal), errorText, signal);
+      signal?.throwIfAborted();
+      return send(path, options, false);
+    }
     // Login and setup already display credential errors on the relevant public form.
     if (response.status === 401 && !tokenPaths.has(path)) {
       window.dispatchEvent(new CustomEvent('signin-required', { detail: message }));
     }
-    throw { code, message };
+    throw { code, message, redirect: data?.error?.redirect };
   }
   if (data === undefined) throw { code: 'invalid_response', message: t('invalidResponse') };
   if (tokenPaths.has(path)) csrf = response.headers.get('X-CSRF-Token') || '';

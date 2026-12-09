@@ -1,12 +1,18 @@
 """Model backends and routing for recognition decisions; model replies are parsed as untrusted data."""
 
 import json
+import logging
+import math
 import re
 import time
+from contextlib import contextmanager
+from urllib.parse import urlsplit
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
+from ..config.catalog import CHAT_DEFAULTS, MODEL_DEFAULTS, MODEL_PRESETS, MODEL_URLS
 from ..integrations.http import HTTP, endpoint, secret
+from ..integrations.probe_http import ProbeHTTP
 from ..errors import AgentError
 
 INSTRUCTIONS = (
@@ -22,6 +28,9 @@ INSTRUCTIONS = (
     "Return a JSON object of the form "
     '{"status":"resolved","mappings":[{"index":0,"type":"movie","tmdb_id":123}]} '
     "or use status needs_input and a short question. TV mappings need season and episodes array. "
+    "For an ambiguous anime release, probe one exact video with include_anidb=true. A hash match identifies "
+    "the AniDB release. Verify its titles, other episodes and numbering against TMDB. Unknown, ambiguous or "
+    "unavailable results give no evidence for skipping the file. If disabled, do not request it again. "
     "Use probe_source_media with source and exact relative paths for a small number of ambiguous videos. For a common "
     "source collection directory, join it with the file name. When checking numbered specials, probe one of those "
     "specials rather than only sampling regular episodes. Compare media duration, "
@@ -103,19 +112,292 @@ def parse_result(value):
 
 
 
+CONNECTION_MESSAGES = {
+    "ok": "连接成功，模型已调用测试工具。",
+    "auth_failed": "认证失败，请检查密钥和访问权限。",
+    "model_not_found": "找不到模型，请检查模型名称和服务地址。",
+    "no_tool_support": "模型服务拒绝了工具参数，请检查工具调用支持。",
+    "no_tool_call": "模型已回答，但未调用测试工具。模型可能选择了直接回答，请重试或更换模型。",
+    "unreachable": "无法连接模型服务，请检查地址和网络。",
+    "invalid_response": "模型服务返回了无效响应。",
+}
+
+
+def model_endpoint(settings):
+    return endpoint(settings, MODEL_URLS[settings.get("provider", "openai")])
+
+
+def keyless_model(settings):
+    return settings.get("provider") == "ollama" and not (settings.get("key_file") or settings.get("key_env"))
+
+
+def model_key(settings):
+    if keyless_model(settings):
+        return ""
+    return secret(settings, "key")
+
+
+def model_headers(provider, key):
+    if provider == "anthropic":
+        return {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def model_client(settings):
+    return ProbeHTTP(model_endpoint(settings), settings.get("request_timeout", MODEL_DEFAULTS["request_timeout"]))
+
+
+def parse_tool_reply(reply, anthropic):
+    """Validate every call before the probe accepts it or the runtime dispatches it."""
+    try:
+        if anthropic:
+            message = reply["content"]
+            if not isinstance(message, list) or not message:
+                raise ValueError
+            uses = [block for block in message if block["type"] == "tool_use"]
+            content = "".join(block["text"] for block in message if block["type"] == "text")
+        else:
+            message = reply["choices"][0]["message"]
+            uses = message.get("tool_calls")
+            if uses is None:
+                uses = []
+            if not isinstance(uses, list):
+                raise ValueError
+            content = message.get("content")
+        calls = []
+        for use in uses:
+            function = use if anthropic else use["function"]
+            call_id, name = use["id"], function["name"]
+            arguments = function["input"] if anthropic else json.loads(function["arguments"])
+            if not all(isinstance(s, str) and s.strip() for s in (call_id, name)) or not isinstance(arguments, dict):
+                raise ValueError
+            calls.append((call_id, name, arguments))
+        if not calls and (not isinstance(content, str) or not content.strip()):
+            raise ValueError
+        return message, calls, content
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+        raise AgentError("invalid_response", CONNECTION_MESSAGES["invalid_response"]) from None
+
+
+def connection_code(settings, key=None):
+    provider = settings.get("provider", "openai")
+    schema = {"type": "object", "properties": {}, "required": []}
+    tool = {"name": "check_connection", "description": "Confirm the connection"}
+    try:
+        if key is None:
+            key = model_key(settings)
+    except AgentError:
+        return "auth_failed"
+    try:
+        model = secret(settings, "model") if "model_env" in settings else settings["model"]
+        body = {"model": model, "max_tokens": 64,
+                "messages": [{"role": "user", "content": "Call check_connection with no arguments."}]}
+        anthropic = provider == "anthropic"
+        if anthropic:
+            body["tools"] = [{**tool, "input_schema": schema}]
+        else:
+            body["tools"] = [{"type": "function", "function": {**tool, "parameters": schema}}]
+        path = "/messages" if anthropic else "/chat/completions"
+        client = model_client(settings)
+        reply = client.json(path, body=body, headers=model_headers(provider, key))
+        _, calls, _ = parse_tool_reply(reply, anthropic)
+        if time.monotonic() >= client.deadline:
+            return "unreachable"
+        if not calls:
+            return "no_tool_call"
+        return "ok" if all(name == tool["name"] and args == {} for _, name, args in calls) else "invalid_response"
+    except AgentError as exc:
+        status = getattr(exc, "http_status", None)
+        if status in (401, 403) or exc.code == "configuration" and str(exc) == "Invalid HTTP header value":
+            return "auth_failed"
+        if status == 404:
+            return "model_not_found"
+        if getattr(exc, "model_error", None):
+            return exc.model_error
+        if exc.code == "remote_unavailable" or status and status >= 500:
+            return "unreachable"
+    except OSError:
+        return "unreachable"
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
+        pass
+    return "invalid_response"
+
+
+def test_connection(settings, key=None):
+    code = connection_code(settings, key)
+    return {"code": code, "message": CONNECTION_MESSAGES[code]}
+
+
+def public_model_text(value, key):
+    if not isinstance(value, str) or not 1 <= len(value) <= 256 or not value.isprintable() or key and key in value:
+        raise ValueError
+    return value
+
+
+def model_prices(pricing):
+    prices = {}
+    for field, label in (("prompt", "input"), ("completion", "output"),
+                         ("input_cache_read", "cache_read"), ("input_cache_write", "cache_write")):
+        raw = pricing.get(field)
+        if type(raw) not in (str, float, int):
+            continue
+        try:
+            price = float(raw) * 1_000_000
+        except (OverflowError, ValueError):
+            continue
+        if math.isfinite(price) and 0 <= price <= 1e12:
+            prices[label] = price
+    return prices
+
+
+def model_list_item(row, key, openrouter):
+    item = {"id": public_model_text(row["id"], key)}
+    name = row.get("display_name", row.get("name"))
+    if name is not None:
+        item["display_name"] = public_model_text(name, key)
+    if openrouter or "pricing" in row or "supported_parameters" in row:
+        params = row.get("supported_parameters")
+        if params is not None and not isinstance(params, list):
+            raise ValueError
+        item.update(prices=model_prices(row.get("pricing", {})), supports_tools=None if params is None else "tools" in params)
+    return item
+
+
+def listing_provider(settings):
+    interface = settings.get("provider", "openai")
+    if interface != "openai":
+        return interface
+    url = model_endpoint(settings).rstrip("/")
+    return next((p.id for p in MODEL_PRESETS.values() if p.url == url and p.provider == interface), interface)
+
+
+def ollama_models(client, headers):
+    try:
+        return client.json("/models", headers=headers)["data"]
+    except AgentError as exc:
+        if getattr(exc, "http_status", None) not in (404, 405, 501):
+            raise
+    client.url = client.url.removesuffix("/v1")
+    rows = client.json("/api/tags", headers=headers)["models"]
+    if not isinstance(rows, list) or len(rows) > 4096:
+        raise ValueError
+    return [{"id": row["name"]} for row in rows]
+
+
+def list_models(settings, key=None):
+    try:
+        provider = listing_provider(settings)
+        if provider == "zhipu":
+            return {"status": "not_supported", "models": [], "message": "智谱不提供模型列表，请手动输入模型名称。"}
+        client = model_client(settings)
+        if key is None:
+            key = "" if provider == "openrouter" else model_key(settings)
+        headers = {} if provider == "openrouter" else model_headers(provider, key)
+        query = {}
+        if provider == "anthropic":
+            query["limit"] = 256
+        elif provider == "dashscope":
+            # The native catalog and compatible chat API share the configured origin.
+            client.url = client.url.removesuffix("/compatible-mode/v1")
+        result, cursors = [], set()
+        for page in range(1, 33):
+            if provider == "dashscope":
+                data = client.json("/api/v1/models", headers=headers, query={"page_no": page, "page_size": 100})
+                output = data["output"]
+                if data["success"] is not True or type(output["page_no"]) is not int or output["page_no"] != page:
+                    raise ValueError
+                rows, total = output["models"], output["total"]
+                if type(total) is not int or not 0 <= total <= 4096 or not isinstance(rows, list) or len(rows) > 100:
+                    raise ValueError
+                rows = [{"id": row["model"], "name": row.get("name")} for row in rows]
+                if len(result) + len(rows) > total:
+                    raise ValueError
+                more = len(result) + len(rows) < total
+            elif provider == "ollama":
+                rows, more = ollama_models(client, headers), False
+            else:
+                data = client.json("/models", headers=headers, **({"query": query.copy()} if query else {}))
+                rows = data["data"]
+                more = data.get("has_more", False) if provider == "anthropic" else False
+            if not isinstance(rows, list) or len(result) + len(rows) > 4096:
+                raise ValueError
+            result.extend(model_list_item(row, key, provider == "openrouter") for row in rows)
+            if time.monotonic() >= client.deadline:
+                raise ValueError
+            if more is False:
+                return {"models": result}
+            if more is not True or not rows:
+                raise ValueError
+            if provider == "anthropic":
+                cursor = public_model_text(data["last_id"], key)
+                if cursor in cursors:
+                    raise ValueError
+                cursors.add(cursor)
+                query["after_id"] = cursor
+            client.response_limit -= client.response_size
+            if client.response_limit <= 0:
+                raise ValueError
+        raise ValueError
+    except (KeyError, AttributeError, ValueError, TypeError, OverflowError, OSError, AgentError, RecursionError):
+        raise AgentError("remote_error", "无法获取模型列表，可以手动输入模型名称。") from None
+
+
+def usage_provider(interface, url):
+    if interface == "ollama":
+        return "ollama"
+    host = urlsplit(url).hostname
+    return next((p.id for p in MODEL_PRESETS.values()
+                 if p.provider == interface and p.url and urlsplit(p.url).hostname == host), "custom")
+
+
+def token_counts(response, anthropic):
+    usage = response.get("usage") if isinstance(response, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+
+    def count(data, name):
+        value = data.get(name) if isinstance(data, dict) else None
+        return value if type(value) is int and 0 <= value <= 2**31 - 1 else None
+
+    if anthropic:
+        plain = count(usage, "input_tokens")
+        read = count(usage, "cache_read_input_tokens")
+        write = count(usage, "cache_creation_input_tokens")
+        total = plain + (read or 0) + (write or 0) if plain is not None else None
+        return total, count(usage, "output_tokens"), read, write
+    total = count(usage, "prompt_tokens")
+    read = count(usage.get("prompt_tokens_details"), "cached_tokens")
+    return total, count(usage, "completion_tokens"), read if total is None or read is None or read <= total else None, None
+
+
 class Native:
     """Model API backend running the tool loop itself. Tools are registry schemas for one audience."""
 
-    def __init__(self, settings, invoke, tools=()):
-        self.settings, self.invoke = settings, invoke
-        self.provider = settings.get("provider", "openai")
+    def __init__(self, settings, invoke, tools=(), *, name=None, purpose="recognition", record=None):
+        self.settings = {**MODEL_DEFAULTS, **settings}
+        self.name, self.purpose, self.record = name, purpose, record
+        self.invoke = invoke
+        self.provider = self.settings["provider"]
         self.model = secret(settings, "model") if "model_env" in settings else settings["model"]
-        defaults = {"openai": "https://api.openai.com/v1", "ollama": "http://localhost:11434/v1",
-                    "anthropic": "https://api.anthropic.com/v1"}
-        if self.provider not in defaults:
+        if self.provider not in MODEL_URLS:
             raise AgentError("configuration", "Unknown model API provider")
-        self.http = HTTP(endpoint(settings, defaults[self.provider]), settings.get("request_timeout", 30))
+        self.http = HTTP(endpoint(settings, MODEL_URLS[self.provider]), self.settings["request_timeout"])
         self.tools = list(tools)
+
+    @contextmanager
+    def request(self, path, body, headers):
+        started = time.time()
+        response, failed = None, True
+        try:
+            response = self.http.json(path, body=body, headers=headers)
+            yield response
+            failed = False
+        finally:
+            if self.record is not None:
+                try:
+                    self.record(started, self.name, usage_provider(self.provider, self.http.url), self.provider,
+                                self.model, self.purpose, *token_counts(response, self.provider == "anthropic"), failed)
+                except Exception:
+                    logging.getLogger(__name__).warning("Unable to record model usage")
 
     def call(self, name, args):
         # invoke is scoped to the backend's audience; the registry rejects other tools and bad arguments.
@@ -129,23 +411,21 @@ class Native:
 
     def exchange(self, context, instructions, parse_response, *, before_request=None):
         context = json.dumps(context, ensure_ascii=False)
-        if len(context) > self.settings.get("context_chars", 16000):
+        if len(context) > self.settings["context_chars"]:
             raise AgentError("decision_budget", "Collection exceeds backend context budget")
         messages = [{"role": "user", "content": context}]
         anthropic = self.provider == "anthropic"
+        headers = model_headers(self.provider, model_key(self.settings))
         if anthropic:
-            headers = {"x-api-key": secret(self.settings, "key"), "anthropic-version": "2023-06-01"}
             tools = [{**{k: v for k, v in schema.items() if k != "parameters"},
                       "input_schema": schema["parameters"]} for schema in self.tools]
         else:
-            headers = {} if self.provider == "ollama" and not self.settings.get("key_env") else {
-                "Authorization": f"Bearer {secret(self.settings, 'key')}"}
             tools = [{"type": "function", "function": schema} for schema in self.tools]
             messages.insert(0, {"role": "system", "content": instructions})
-        tokens = self.settings.get("max_tokens", 1500)
-        until = time.monotonic() + self.settings.get("deadline", 120)
-        calls = self.settings.get("max_tool_calls", 12)
-        for _ in range(self.settings.get("max_turns", 6)):
+        tokens = self.settings["max_tokens"]
+        until = time.monotonic() + self.settings["deadline"]
+        calls = self.settings["max_tool_calls"]
+        for _ in range(self.settings["max_turns"]):
             if time.monotonic() >= until:
                 break
             body = {"model": self.model, "messages": messages, "tools": tools, "max_tokens": tokens}
@@ -153,47 +433,36 @@ class Native:
                 before_request()
             if anthropic:
                 body["system"] = instructions
-                response = self.http.json("/messages", body=body, headers=headers)
-                blocks = response["content"]
-                uses = [block for block in blocks if block["type"] == "tool_use"]
+            with self.request("/messages" if anthropic else "/chat/completions", body, headers) as response:
+                message, uses, content = parse_tool_reply(response, anthropic)
                 if not uses:
-                    return parse_response("".join(block["text"] for block in blocks if block["type"] == "text"))
+                    return parse_response(content)
                 calls -= len(uses)
                 if calls < 0:
                     break
-                messages += [{"role": "assistant", "content": blocks},
-                             {"role": "user", "content": [
-                                 {"type": "tool_result", "tool_use_id": block["id"],
-                                  "content": self.call(block["name"], block["input"])} for block in uses]}]
-            else:
-                response = self.http.json("/chat/completions", body=body, headers=headers)
-                msg = response["choices"][0]["message"]
-                uses = msg.get("tool_calls") or []
-                if not uses:
-                    return parse_response(msg["content"])
-                calls -= len(uses)
-                if calls < 0:
-                    break
-                assistant = {"role": "assistant", "content": msg.get("content"), "tool_calls": uses}
-                if msg.get("reasoning_content") is not None:
-                    assistant["reasoning_content"] = msg["reasoning_content"]
-                messages.append(assistant)
-                for use in uses:
-                    fn = use["function"]
-                    try:
-                        args = json.loads(fn["arguments"])
-                    except ValueError:
-                        args = None
-                    messages.append({"role": "tool", "tool_call_id": use["id"],
-                                     "content": self.call(fn["name"], args)})
+                if anthropic:
+                    messages += [{"role": "assistant", "content": message},
+                                 {"role": "user", "content": [
+                                     {"type": "tool_result", "tool_use_id": call_id, "content": self.call(name, args)}
+                                     for call_id, name, args in uses]}]
+                else:
+                    assistant = {"role": "assistant", "content": content, "tool_calls": message["tool_calls"]}
+                    if message.get("reasoning_content") is not None:
+                        assistant["reasoning_content"] = message["reasoning_content"]
+                    messages.append(assistant)
+                    for call_id, name, args in uses:
+                        messages.append({"role": "tool", "tool_call_id": call_id, "content": self.call(name, args)})
         raise AgentError("decision_budget", "Backend exhausted its tool, turn or time budget")
 
 
 class Router:
-    def __init__(self, config, invoke, tools=()):
-        self.config = config
-        self.settings = config.data.get("intelligence", {})
+    def __init__(self, config, invoke, tools=(), *, record=None):
+        self.config, self.record = config, record
         self.invoke, self.tools = invoke, list(tools)
+
+    @property
+    def settings(self):
+        return self.config.data.get("intelligence", {})
 
     def available(self, task_type):
         return bool(self.settings.get("routing", {}).get(task_type, self.settings.get("default")))
@@ -206,9 +475,9 @@ class Router:
         planner_names = [primary, *self.settings.get("fallback", {}).get(primary, [])]
         if reviewer in planner_names:
             raise AgentError("configuration", "The reviewer must differ from all configured planners")
-        return self.solve(request, task_type, explicit_backend=reviewer)
+        return self.solve(request, task_type, explicit_backend=reviewer, purpose="review")
 
-    def solve(self, request, task_type, explicit_backend=None):
+    def solve(self, request, task_type, explicit_backend=None, *, purpose="recognition"):
         primary = explicit_backend or self.settings.get("routing", {}).get(task_type, self.settings.get("default"))
         if not primary:
             return DecisionResult("needs_input", [], "")  # the planner states what the operator must review
@@ -219,7 +488,7 @@ class Router:
                 raise AgentError("configuration", f"Missing backend configuration: {name}")
             kind = settings.get("type")
             if kind == "model_api":
-                backend = Native(settings, self.invoke, self.tools)
+                backend = Native(settings, self.invoke, self.tools, name=name, purpose=purpose, record=self.record)
             else:
                 raise AgentError("configuration", "Recognition requires a model API backend. Use a Goal for an external harness")
             try:

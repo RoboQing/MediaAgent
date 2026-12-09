@@ -7,11 +7,14 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 
+from ..config.file_service import CALL_AUDIENCE, CONFIRMATION_CHECK
 from ..errors import AgentError
 from ..store.web_store import WebStore
 
 
+CONFIRM_SECONDS = 5 * 60
 SESSION_SECONDS = 12 * 60 * 60
 REMEMBER_SECONDS = 30 * 24 * 60 * 60
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 32768, 8, 3
@@ -42,8 +45,8 @@ def matches_password(password, account):
     return hmac.compare_digest(actual, account["scrypt_hash"])
 
 
-def reset_password(store, password):
-    WebStore(store).replace_password(new_credentials(password))
+def reset_password(service, password):
+    WebStore(service.store, service.settings_file.require_current_mount).replace_password(new_credentials(password))
 
 
 class Attempts:
@@ -69,8 +72,8 @@ class Attempts:
 
 
 class WebAuth:
-    def __init__(self, store):
-        self.store = WebStore(store)
+    def __init__(self, service):
+        self.store = WebStore(service.store, service.settings_file.require_current_mount)
         self.attempts = Attempts()
         self.setup_digest = None
 
@@ -115,14 +118,40 @@ class WebAuth:
         self.attempts.clear(peer)
         return token
 
+    @contextmanager
+    def request_session(self, token):
+        audience = CALL_AUDIENCE.set("web")
+        check = CONFIRMATION_CHECK.set(lambda db: self.confirmed_until(token, db))
+        try:
+            yield
+        finally:
+            CONFIRMATION_CHECK.reset(check)
+            CALL_AUDIENCE.reset(audience)
+
+    def confirmed_until(self, token, db=None):
+        return self.store.confirmed_until(digest(token), time.time(), db) if token else None
+
+    def check_current_password(self, peer, password):
+        self.attempts.begin(peer)
+        account = self.store.account()
+        if not matches_password(password, account) or account is None:
+            self.store.confirmation_failure()
+            raise AgentError("invalid_password", "Invalid current password")
+        return account
+
+    def confirm(self, peer, token, password):
+        account = self.check_current_password(peer, password)
+        until = self.store.confirm(digest(token), account["scrypt_hash"], time.time(), CONFIRM_SECONDS)
+        self.attempts.clear(peer)
+        return until
+
     def identity(self, token):
         return self.store.username(digest(token), time.time()) if token else None
 
     def logout(self, token):
         self.store.logout(digest(token))
 
-    def change_password(self, current, new):
-        account = self.store.account()
-        if not matches_password(current, account):
-            raise AgentError("invalid_password", "Invalid current password")
+    def change_password(self, peer, current, new):
+        account = self.check_current_password(peer, current)
         self.store.replace_password(new_credentials(new), expected_hash=account["scrypt_hash"])
+        self.attempts.clear(peer)

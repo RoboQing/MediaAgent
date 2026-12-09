@@ -1,7 +1,7 @@
 from dataclasses import dataclass, replace
 import time
 
-from ..domain import JobStatus, JobStep, MediaRef
+from ..domain import JobStatus, JobStep, MediaRef, TaskPayload
 from ..errors import AgentError, ErrorCode
 
 
@@ -13,9 +13,11 @@ class Transition:
     error: str | None = None
     delay: int = 0
     attempts: int = 0
+    body: TaskPayload | None = None
 
     def save(self, store, job_id):
-        store.job_update(job_id, self.status, self.step, self.plan_id, self.error, self.delay, self.attempts)
+        store.job_update(job_id, self.status, self.step, self.plan_id, self.error, self.delay, self.attempts,
+                         body=self.body)
 
 
 class DownloadStep:
@@ -42,20 +44,17 @@ class PlanStep:
         refs = job.task.refs() or app.scan()
         if not refs:
             raise AgentError(ErrorCode.EMPTY_COLLECTION, "No media files discovered")
-        plan = app._plan(refs, None, job.goal, job.id)
+        if not job.task.files:
+            app.store.job_files(job.id, replace(job.task, files=tuple(map(MediaRef.from_record, refs))))
+        plan = app._job_plan(job, refs)
         if plan["status"] == "ignored":
             return Transition(JobStatus.COMPLETED, JobStep.DONE, None)
         if plan["status"] == "waiting":
             raise AgentError(ErrorCode.BACKEND_WAITING, "Backend requested another review")
-        if "id" not in plan:
+        if plan["status"] == "needs_input":
             question = plan.get("question") or f"Unresolved video indices: {plan['unresolved']}"
-            return Transition(JobStatus.NEEDS_INPUT, JobStep.PLAN, None, question)
-        try:
-            plan = app._skip_existing(plan)
-        except AgentError as exc:
-            if exc.code not in {ErrorCode.TARGET_CONFLICT, ErrorCode.DUPLICATE_MEDIA}:
-                raise
-            return Transition(JobStatus.NEEDS_INPUT, JobStep.PLAN, plan["id"], str(exc))
+            return Transition(JobStatus.NEEDS_INPUT, JobStep.PLAN, plan.get("id"), question,
+                              body=replace(job.task, files=tuple(map(MediaRef.from_record, refs))))
         policy = app._job_policy(job)
         if policy.approval == "auto" and policy.execution == "dry_run":
             return Transition(JobStatus.DRY_RUN, JobStep.DONE, plan["id"])
@@ -72,7 +71,7 @@ class ApplyStep:
             raise AgentError(ErrorCode.PERMISSION_DENIED, "Job requires explicit approval")
         if job.task.policy is None and app.config.mode == "consult":
             raise AgentError(ErrorCode.PERMISSION_DENIED, "Consult mode prohibits execution")
-        app.executor.apply(job.plan_id, automatic=True)
+        app.executor.apply(job.plan_id, automatic=True, job_id=job.id)
         return Transition(JobStatus.READY, JobStep.SCRAPE, job.plan_id)
 
 
@@ -146,6 +145,7 @@ AFTER_FAILURE = {
     (JobStep.PLAN, ErrorCode.DECISION_BUDGET): (JobStatus.NEEDS_INPUT, JobStep.PLAN, False),
     (JobStep.PLAN, ErrorCode.INVALID_DECISION): (JobStatus.NEEDS_INPUT, JobStep.PLAN, False),
     (JobStep.PLAN, ErrorCode.INVALID_MAPPING): (JobStatus.NEEDS_INPUT, JobStep.PLAN, False),
+    (JobStep.APPLY, ErrorCode.SOURCE_CHANGED): (JobStatus.NEEDS_INPUT, JobStep.PLAN, True),
     (JobStep.APPLY, ErrorCode.DUPLICATE_MEDIA): (JobStatus.NEEDS_INPUT, JobStep.PLAN, True),
     (JobStep.APPLY, ErrorCode.TARGET_CONFLICT): (JobStatus.NEEDS_INPUT, JobStep.PLAN, True),
     (JobStep.APPLY, ErrorCode.PERMISSION_DENIED): (JobStatus.NEEDS_APPROVAL, JobStep.APPLY, False),

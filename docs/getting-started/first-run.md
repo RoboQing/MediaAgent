@@ -9,7 +9,7 @@ mediaagent storage          # 所有根目录 online: true
 mediaagent call setup_status
 ```
 
-修改 `config.toml` 后，运行 `docker compose restart mediaagent` 让常驻服务读取新配置。单条命令每次运行都会重新读取配置。
+普通设置在下一次调用时生效。修改部署段后请重启使用该文件的服务。
 
 ## 1. 只看计划
 
@@ -76,7 +76,7 @@ mediaagent goal organize_and_scrape --files /config/state/files.json --approval 
 mediaagent jobs pending           # 等待批准或需要补充信息的任务
 mediaagent jobs status JOB_ID     # 任务状态、计划 ID 和识别依据
 mediaagent show PLAN_ID
-mediaagent jobs resume JOB_ID --approve   # 状态为 NEEDS_APPROVAL 时批准
+mediaagent jobs resume JOB_ID --approve --plan PLAN_ID   # 状态为 NEEDS_APPROVAL 时批准
 ```
 
 预演任务获准后状态变为 `DRY_RUN`，媒体库不变。改用 `--approval auto --execution dry_run` 且自动规划成功时，任务直接记为 `DRY_RUN`，不需要批准。
@@ -101,7 +101,7 @@ mediaagent apply PLAN_ID
 
 ### 完成刮削和入库
 
-有文件要整理的实跑任务在建链后依次执行 `scrape → refresh → verify`。只开启 `create_links` 就批准任务，链接会保留，但任务在 `scrape` 以 `permission_denied` 失败。要完成整个任务，请配置能访问该媒体库的 TMM 和 Plex（含对应分区），在 `config.toml` 中开启三项权限并重启服务：
+有文件要整理的实跑任务在建链后依次执行 `scrape → refresh → verify`。只开启 `create_links` 就批准任务，链接会保留，但任务在 `scrape` 以 `permission_denied` 失败。要完成整个任务，请配置能访问该媒体库的 TMM 和 Plex（含对应分区），在 `config/config.toml` 中开启三项权限：
 
 ```toml
 [permissions]
@@ -116,7 +116,7 @@ refresh_plex = true
 mediaagent goal organize_and_scrape --files /config/state/files.json --approval manual --execution apply
 mediaagent jobs status JOB_ID
 mediaagent show PLAN_ID
-mediaagent jobs resume JOB_ID --approve
+mediaagent jobs resume JOB_ID --approve --plan PLAN_ID
 ```
 
 批准后立即建链。常驻服务核对 TMM 刮削出的 NFO 后刷新 Plex；未配置 Plex，任务无法完成 `refresh`。只有 `verify` 确认 Plex 收录了对应路径和 TMDB 身份后，这次整理才到达 `COMPLETED`。可用 `mediaagent jobs status JOB_ID` 跟踪。详见[任务状态与步骤](../concepts/jobs.md)。
@@ -127,10 +127,11 @@ mediaagent jobs resume JOB_ID --approve
 
 ## 撤回
 
-需要撤回一次整理时：
+需要撤回一次整理时，先检查预览中的文件，把摘要填入第二条命令。
 
 ```sh
-mediaagent rollback PLAN_ID
+mediaagent call preview_rollback --args '{"plan_id":"PLAN_ID"}'
+mediaagent rollback PLAN_ID --digest DIGEST
 ```
 
 回滚删除该计划创建的链接，以及 MediaAgent 写入且未被改动过的种子 NFO。源文件不受影响。

@@ -14,12 +14,17 @@
 # Development image targets: test, eval and pal-probe
 !.github/release_images.py
 !tests/test*.py
+!tests/acceptance_fakes.py
+!tests/browser/test_acceptance.py
+!docs/plans/2026-12-08-v0.3.0-plan.md
 !tests/evaluation/*.py
 !tests/e2e/mediaagent.toml
 !release/public-files.txt
 !scripts/gen_reference.py
 !docs/reference/cli.md
 !docs/reference/capabilities.md
+!docs/getting-started/webui.md
+!docs/agents/AGENTS.md
 !config.example.toml
 
 # Local files are excluded even inside the package tree.

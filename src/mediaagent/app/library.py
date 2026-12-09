@@ -37,11 +37,16 @@ class LibraryService:
                 "policy": self.config.policy_version, "storage": self.config.storage_version}
         return self.store.save_plan("migration", body)
 
+    def _check_plan_policy(self, plan_id):
+        self.executor.check_configuration()
+        if self.get_plan(plan_id)["policy"] != self.config.policy_version:
+            raise AgentError("policy_changed", "Plan policy has changed. Generate a plan with the current configuration.")
+
     @capability('read', audiences=('mcp',))
-    def validate_plan(self, plan_id: str, full_scan: bool = False):
+    def validate_plan(self, plan_id: str, full_scan: bool = False, preview: bool = False):
         if type(full_scan) is not bool:
             raise AgentError("invalid_arguments", "Full scan must be true or false")
-        return self.executor.validate(self.store.plan(plan_id), full_scan=full_scan)
+        return self.executor.validate(self.store.plan(plan_id), full_scan=full_scan, preview=preview)
 
     @capability('read', audiences=('mcp',))
     def get_plan(self, plan_id: str):
@@ -54,11 +59,15 @@ class LibraryService:
     @capability('read', audiences=('mcp',))
     def check_links(self, limit: int = 100, offset: int = 0):
         self.bounds(limit, offset)
-        return self.files.check(limit, offset)
+        return self.files.check(limit, offset, self.store.managed_links(self.config.storage_version))
+
+    @capability("read")
+    def preview_rollback(self, plan_id: str, job_id: str | None = None):
+        return self.executor.rollback(plan_id, preview=True, job_id=job_id)
 
     @capability('mutate')
-    def rollback(self, plan_id: str):
-        return self.executor.rollback(plan_id)
+    def rollback(self, plan_id: str, expected_digest: str | None = None, job_id: str | None = None):
+        return self.executor.rollback(plan_id, expected_digest, job_id=job_id)
 
     @capability('mutate')
     def scrape_media(self, plan_id: str):

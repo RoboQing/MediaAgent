@@ -1,0 +1,611 @@
+"""The settings transaction boundary, shared by reload, local edits and reviewed proposals."""
+
+import errno
+import hashlib
+import math
+import os
+import re
+import sqlite3
+import tempfile
+import time
+import tomllib
+import uuid
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from copy import deepcopy
+
+from ..integrations.http import secret_directory
+from ..errors import AgentError, SettingError
+from ..store.store import AUDIT_INTERFACE, Store, encode
+from . import document
+from .catalog import CATALOG, DEPLOYMENT, display, key_parts, lookup, visible_entries
+from .settings import LEGACY_CONFIG
+
+CALL_AUDIENCE = ContextVar("settings_audience", default="operator")
+# Supplied only by the authenticated transport. Resolve under the setup lock so a
+# queued operation cannot use an expired or revoked session.
+CONFIRMATION_CHECK = ContextVar("web_confirmation_check", default=None)
+
+
+def require_confirmation(db=None):
+    audience = CALL_AUDIENCE.get()
+    if audience == "operator":
+        return False
+    if audience != "web":
+        raise AgentError("permission_denied", "Administrator approval required")
+    check = CONFIRMATION_CHECK.get()
+    if check is None or not check(db):
+        raise AgentError("confirmation_required", "Confirm your administrator password")
+    return True
+
+
+def needs_confirmation(keys, *, proposal=False):
+    return any(spec and (spec.tier == "confirm" or spec.tier == "verified" and not proposal) for spec in (lookup(key_parts(key)) for key in keys))
+
+
+MIGRATED = "settings:migrated-v0.2"
+SNAPSHOT = "settings:observed"
+HISTORY = "settings:history:"
+PENDING = "settings:pending"
+PRIVATE_PENDING = "settings:private_pending"
+ALLOCATION = "settings:allocation:"
+CLEANUP = "settings:private_cleanup:"
+
+
+def private_volume():
+    try:
+        info = secret_directory().stat()
+        return [info.st_dev, info.st_ino]
+    except OSError:
+        return None
+
+
+def allocation_record(journal, status):
+    return {"status": status, "volume": journal["volume"], "path": journal["path"],
+            "references": [entry["reference"] for entry in journal["files"]]}
+
+
+MOUNT_HELP = ("Configuration is read-only. Move config.toml into config/ and bind-mount "
+              "./config as a writable directory at /config/settings.")
+MIXED_LAYOUT = "Configuration migrated by another container. Update this container’s config mount."
+INVALID = (ValueError, TypeError, AttributeError, KeyError, OSError, AgentError)
+
+
+STORAGE_ERRORS = (sqlite3.Error,) + INVALID
+
+
+def flattened(data):
+    return {key: value for key, (_, value) in visible_entries(data)}
+
+
+def differences(before, after):
+    return sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+
+
+def different_paths(before, after, path=()):
+    """Compare the entire round trip, including empty tables and uncatalogued user keys."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key in sorted(before.keys() | after.keys()):
+            child = (*path, key)
+            if key not in before or key not in after:
+                yield display(child)
+            else:
+                yield from different_paths(before[key], after[key], child)
+    elif isinstance(before, list) and isinstance(after, list):
+        if len(before) != len(after) or any(list(different_paths(a, b, path)) for a, b in zip(before, after)):
+            yield display(path)
+    elif type(before) is not type(after) or before != after:
+        if not (isinstance(before, float) and isinstance(after, float) and math.isnan(before) and math.isnan(after)):
+            yield display(path)
+
+
+def assign(data, key, value):
+    *parents, leaf = key_parts(key)
+    table = data
+    for part in parents:
+        if value is None and part not in table:
+            return
+        table = table.setdefault(part, {})
+    if value is None:
+        table.pop(leaf, None)
+    else:
+        table[leaf] = value
+
+
+def record(db, scope, value):
+    db.execute("INSERT OR REPLACE INTO memory VALUES (?, ?, ?)", (scope, encode(value), time.time()))
+
+
+def instance_guards(keys, values):
+    prefixes = set()
+    for key in keys:
+        path = key_parts(key)
+        if path[:2] == ("intelligence", "backends"):
+            prefixes.add(display(path[:3]) + ".")
+        elif path[0] in {"qbittorrent", "tmm", "plex", "tmdb", "resource_source"}:
+            prefixes.add(display(path[:2] if path[0] == "qbittorrent" else path[:1]) + ".")
+    return {prefix: hashlib.sha256(encode({k: v for k, v in values.items()
+                                          if k.startswith(prefix)}).encode()).hexdigest()
+            for prefix in prefixes}
+
+
+def section_transitions(before, after):
+    from .proposals import subject_hash
+    changes = {}
+    for subject in before.keys() ^ after.keys():
+        absent = subject_hash({}, subject, resolve_endpoint=False)
+        changes[subject] = {"before": {"exists": subject in before, "fingerprint": before.get(subject, absent)},
+                            "after": {"exists": subject in after, "fingerprint": after.get(subject, absent)}}
+    return changes
+
+
+def history_entry(source, before, after, before_endpoints, after_endpoints, proposal=None):
+    from .proposals import endpoint_subjects, reference_bindings
+    keys = differences(before, after)
+    return {"id": uuid.uuid4().hex, "time": time.time(), "source": source,
+            "interface": AUDIT_INTERFACE.get() or source, "keys": keys,
+            "instance_guards": instance_guards(keys, after),
+            "bindings": reference_bindings(before, keys),
+            "endpoints": {subject: {"before": before_endpoints.get(subject), "after": after_endpoints.get(subject)}
+                          for subject in endpoint_subjects(keys)},
+            "before": {k: before.get(k) for k in keys}, "after": {k: after.get(k) for k in keys},
+            **({"proposal_id": proposal} if proposal else {})}
+
+
+def file_error(path, exc):
+    # The TOML parser may quote input in its diagnostic; expose the position independently.
+    if isinstance(exc, tomllib.TOMLDecodeError):
+        match = re.search(r"\(at (line \d+, column \d+|end of document)\)$", str(exc))
+        location = match[1] if match else "TOML"
+        reason = "Invalid TOML"
+    else:
+        reason = str(exc) if isinstance(exc, AgentError) else "Invalid or unreadable configuration"
+        key = re.match(r"[a-z][a-z0-9_]*(?:\.[a-zA-Z0-9_-]+)*", reason)
+        location = getattr(exc, "location", key[0] if key else str(path))
+    return {"path": str(path), "location": location, "message": reason}
+
+
+@contextmanager
+def setting_errors(paths, reason, code="configuration"):
+    """Errors below this boundary can contain submitted paths or provider responses."""
+    try:
+        yield
+    except SettingError:
+        raise
+    except Exception as exc:
+        location = ", ".join(sorted(paths)) or "configuration"
+        raise SettingError(exc.code if isinstance(exc, AgentError) else code, location, reason) from None
+
+
+class SettingsFile:
+    def __init__(self, service, config):
+        self.config, self.store = config, service.store
+        self.path = self.config.filename
+        self.deployment = {k: v for k, v in self.config.base.items() if k in DEPLOYMENT}
+        self.stat_key = self.fingerprint = self.error = self.migration_error = None
+        self.legacy = None
+        self.restart_required = False
+
+    def writable(self):
+        return self.read_only_reason() is None
+
+    def mixed_layout(self, inspected=None):
+        if self.path != LEGACY_CONFIG:
+            return False
+        if self.store is not None:
+            return bool(self.store.recall(MIGRATED))
+        return inspected is not None and bool(Store.recall_existing(inspected.state, MIGRATED))
+
+    def require_current_mount(self):
+        if self.mixed_layout():
+            raise AgentError("configuration", MIXED_LAYOUT)
+
+    def read_only_reason(self):
+        if self.mixed_layout():
+            return MIXED_LAYOUT
+        if self.store is not None and (pending := self.store.recall(PRIVATE_PENDING)) and not self.matches_volume(pending):
+            return "Pending credentials require the original private volume and configuration mount"
+        if self.restart_required:
+            return "Restart required to use the changed deployment settings"
+        if self.path.is_symlink():
+            return "Cannot replace a configuration symlink"
+        if self.migration_error:
+            return self.migration_error
+        parent = self.path.parent
+        if (self.path == LEGACY_CONFIG or not parent.is_dir() or not parent.stat().st_mode & 0o222
+                or not os.access(parent, os.W_OK | os.X_OK)):
+            return MOUNT_HELP
+        try:
+            info = self.path.lstat()
+            if hasattr(os, "geteuid") and (info.st_uid, info.st_gid) != (os.geteuid(), os.getegid()):
+                # Capabilities, supplementary groups and NAS ownership mappings vary by mount.
+                with tempfile.TemporaryFile(dir=parent) as probe:
+                    document.preserve_owner(probe.fileno(), info)
+        except AgentError as exc:
+            return str(exc)
+        except OSError:
+            return MOUNT_HELP
+        return None
+
+    def state(self):
+        error = ({"path": str(self.path), "location": str(self.path), "message": MIXED_LAYOUT}
+                 if self.mixed_layout() else self.error)
+        reason = self.read_only_reason()
+        return {"path": str(self.path), "writable": reason is None and not self.error,
+                "last_load_error": error, "read_only_reason": reason, "restart_required": self.restart_required}
+
+    def check_writable(self):
+        if not self.writable():
+            raise AgentError("configuration", self.read_only_reason())
+        if self.error:
+            raise AgentError("configuration", "Fix the configuration file before saving: " +
+                             self.error["location"] + " " + self.error["message"])
+
+    def locked_paths(self, *, credential_groups=True):
+        locked = {key_parts(key) for key in self.config.web.get("locked", [])}
+        if credential_groups:
+            for path in tuple(locked):
+                spec = lookup(path)
+                if spec and spec.credential:
+                    locked.update((*path[:-1], other.path[-1]) for other in CATALOG.values()
+                                  if other.credential and other.path[:-1] == spec.path[:-1])
+        return locked
+
+    def authorize(self, keys, *, proposal=False, applying=False, changed=None, removing_service=False):
+        operator = CALL_AUDIENCE.get() == "operator"
+        locked = self.locked_paths(credential_groups=not operator)
+        notices = []
+        for key in keys:
+            path = key_parts(key)
+            spec = lookup(path)
+            if path[0] in DEPLOYMENT:
+                raise AgentError("permission_denied", f"{key} is deployment configuration. Edit the file and restart.")
+            if not spec:
+                raise AgentError("invalid_arguments", "Unknown setting")
+            if path in locked and (changed is None or key in changed):
+                if proposal or not operator:
+                    raise AgentError("permission_denied", f"{key} is locked by web.locked")
+                notices.append(f"{key} is locked for remote interfaces")
+            if needs_confirmation([key], proposal=proposal) and (not proposal or applying) and (changed is None or key in changed):
+                if not proposal and operator:
+                    notices.append(f"{key} is a sensitive setting")
+            tier = spec.tier_for(CALL_AUDIENCE.get())
+            # An administrator may disconnect a whole service using an indirect URL.
+            # Only the guarded undo of that same removal may restore the original reference.
+            if removing_service and path[-1] == "url_env":
+                tier = "confirm"
+            if tier == "read_only" or not proposal and tier == "propose_only":
+                raise AgentError("permission_denied", f"{key} is {tier}")
+        if (not proposal or applying) and needs_confirmation(keys if changed is None else changed, proposal=proposal):
+            require_confirmation()
+        return notices
+
+    def parse(self, raw, *, validate=True):
+        parsed = self.config.candidate(tomllib.loads(raw.decode()))
+        if validate:
+            parsed.validate_file()
+        return parsed
+
+    def effective(self, parsed, legacy):
+        data = parsed.effective_data(legacy)
+        data = {**{k: v for k, v in data.items() if k not in DEPLOYMENT}, **self.deployment}
+        runtime = self.config.candidate(data)
+        return runtime
+
+    def install(self, config, file):
+        fingerprint = file.fingerprint
+        self.stat_key = (fingerprint[0], fingerprint[1], file.inode)
+        config.fingerprint = fingerprint
+        config.observed_execution = [config.policy_version, config.seed_nfo]
+        self.config = config
+        self.fingerprint, self.error = fingerprint, None
+
+    def snapshot(self, values, fingerprint, runtime, sections):
+        previous = self.store.recall(SNAPSHOT) or {}
+        if previous.get("path") != str(self.path):
+            previous = {}
+        times = previous.get("credential_updates", {}).copy()
+        for key in differences(previous.get("values", {}), values):
+            if lookup(key_parts(key)).credential:
+                times[key] = fingerprint[0] / 1e9
+        from .proposals import effective_endpoint, endpoint_subjects
+        subjects = endpoint_subjects(values)
+        # TMDB has an effective endpoint even when its URL is implicit.
+        subjects.add("tmdb:default")
+        return {"path": str(self.path), "hash": fingerprint[2], "sections": sections,
+                "endpoints": {s: effective_endpoint(runtime.data, s) for s in subjects},
+                "execution": [runtime.policy_version, runtime.seed_nfo],
+                "values": values, "credential_updates": times}
+
+    def observe(self, base, fingerprint, runtime, db):
+        from .proposals import section_fingerprints
+        previous = self.store.recall(SNAPSHOT)
+        snapshot = flattened(base)
+        observed = self.snapshot(snapshot, fingerprint, runtime, section_fingerprints(base))
+        if previous and previous["path"] == str(self.path) and previous["hash"] != fingerprint[2]:
+            entry = history_entry("hand_edit", previous["values"], snapshot, previous.get("endpoints", {}), observed["endpoints"])
+            if "sections" in previous:
+                entry["sections"] = section_transitions(previous["sections"], observed["sections"])
+            entry["interface"] = "file"
+            entry["action"] = "settings_hand_edit"
+            record(db, HISTORY + entry["id"], entry)
+            self.store._audit(db, entry["id"], "settings_hand_edit")
+        record(db, SNAPSHOT, observed)
+
+    def needs_refresh(self):
+        try:
+            info = self.path.stat()
+        except OSError as exc:
+            self.error = file_error(self.path, exc)
+            return False
+        if self.stat_key != (info.st_mtime_ns, info.st_size, info.st_ino) or self.error:
+            return True
+        if self.store.recall(PRIVATE_PENDING):
+            return True
+        return self.legacy is not None and (self.writable() or (self.store.recall("setup:active") or {}) != self.legacy)
+
+    def refresh(self, *, read_only=False):
+        if not self.needs_refresh():
+            return
+        # A warm read waits as briefly as before, so it normally sees a fresh hand edit. Only a writer
+        # that keeps the lock longer (a slow verification) makes it fall back to the loaded snapshot.
+        cached_read = read_only and self.fingerprint is not None
+        timeout = 30 if self.fingerprint is None else 1
+        try:
+            with self.store.lock("setup", timeout=timeout):
+                self.refresh_locked()
+        except AgentError as exc:
+            if not cached_read or exc.code != "busy":
+                raise
+
+    def refresh_locked(self):
+        file = None
+        try:
+            file = document.Document.read(self.path)
+            journal_resolved = self.recover_locked(file)
+            migrated = self.store.recall(MIGRATED)
+            if journal_resolved and self.fingerprint is None and self.path != LEGACY_CONFIG:
+                self.reconcile_migration_backups(migrated)
+            mixed = self.path == LEGACY_CONFIG and bool(migrated)
+            parsed = self.parse(file.raw, validate=bool(migrated) and not mixed)
+            self.restart_required = any(parsed.base.get(k) != self.deployment.get(k) for k in DEPLOYMENT)
+            if not journal_resolved:
+                # Another mount owns the journal. Report the file without recording a hand edit
+                # or retiring staged credentials ahead of the owner's recovery decision.
+                legacy = {} if migrated else self.store.recall("setup:active") or {}
+                self.install(self.effective(parsed, legacy), file)
+                return
+            if mixed:
+                self.legacy = self.store.recall("setup:active") or {}
+                runtime = self.effective(parsed, self.legacy)
+                with self.store.connect() as db:
+                    self.retire_staged(db, runtime.data)
+                self.install(runtime, file)
+                return
+            legacy = {} if migrated else self.store.recall("setup:active") or {}
+            self.legacy = None if migrated else legacy
+            runtime = self.effective(parsed, legacy)
+            if not migrated and self.writable():
+                if self.store.existing or self.store.recall("setup:active") is not None:
+                    self.migrate_locked(file, parsed, legacy)
+                    if not self.migration_error:
+                        return
+                else:
+                    parsed.validate_file()
+                    runtime.validate_references()
+                    self.store.remember(MIGRATED, True)
+                    self.legacy = None
+            if migrated or self.legacy is None:
+                runtime.validate_references()
+            if self.fingerprint is None and not legacy and self.config.fingerprint == file.fingerprint:
+                runtime = self.config
+            with self.store.connect() as db:
+                if not self.restart_required:
+                    self.observe(parsed.base, file.fingerprint, runtime, db)
+                self.retire_staged(db, runtime.data)
+            self.install(runtime, file)
+        except INVALID as exc:
+            self.error = file_error(self.path, exc)
+
+    def retire_staged(self, db, data):
+        from .proposals import file_references
+        db.executemany("DELETE FROM memory WHERE scope=?",
+                       (("setup:staged:" + ref,) for ref in file_references(data)))
+
+    def reconcile_migration_backups(self, migrated):
+        """Fold older per-attempt backups into the failed slot, preserving the recorded success."""
+        state = self.config.state
+        base = state / "config.toml.v0.2.bak"
+        failed = base.with_suffix(".failed.bak")
+        success = migrated.get("backup") if isinstance(migrated, dict) else str(base) if migrated else None
+        attempts = [path for path in state.glob("config.toml.v0.2*.bak")
+                    if str(path) != success and (path in (base, failed) or
+                        re.fullmatch(r"config\.toml\.v0\.2\.[0-9a-f]{32}\.bak", path.name))]
+        if not attempts or attempts == [failed]:
+            return
+        latest = max(attempts, key=lambda path: path.stat().st_mtime_ns)
+        if latest != failed:
+            os.replace(latest, failed)
+        for path in attempts:
+            if path not in (latest, failed):
+                path.unlink()
+        document.sync_directory(state)
+
+    def migrate_locked(self, file, parsed, legacy):
+        backup = self.config.state / "config.toml.v0.2.bak"
+        try:
+            with document.staged(backup, file.raw, 0o600) as temp:
+                os.replace(temp, backup)
+                document.sync_directory(backup.parent)
+            expected = parsed.effective_data(legacy)
+            self.publish(file, parsed, expected, "migration", extra={
+                MIGRATED: {"backup": str(backup), "sha256": file.fingerprint[2]}, "settings:proposal_heads": dict.fromkeys(legacy, "legacy")
+            }, compare=expected)
+            self.legacy = None
+        except STORAGE_ERRORS as exc:
+            self.migration_error = "Configuration migration stopped: " + file_error(self.path, exc)["message"]
+            # Recovery may still commit a migration referencing this exact backup.
+            if backup.exists() and not self.store.recall(PENDING):
+                os.replace(backup, backup.with_suffix(".failed.bak"))
+                document.sync_directory(backup.parent)
+
+    def finish_record(self, db, pending):
+        for key, value in pending["records"].items():
+            record(db, key, value)
+        db.executemany("DELETE FROM memory WHERE scope=?", ((key,) for key in [PENDING, *pending["forget"]]))
+        context = AUDIT_INTERFACE.set(pending["interface"])
+        try:
+            self.store._audit(db, pending["subject"], pending["action"],
+                              confirmation_used=pending.get("confirmation_used", False))
+        finally:
+            AUDIT_INTERFACE.reset(context)
+
+    def recover_locked(self, file):
+        journal = self.store.recall(PRIVATE_PENDING)
+        if journal and not self.matches_volume(journal):
+            return False
+        self.recover_settings(file)
+        if journal and self.store.recall(PRIVATE_PENDING):
+            # Never inspect or mutate a credential file during crash recovery.
+            status = "committed" if journal.get("committed") else "abandoned"
+            allocation = allocation_record(journal, status)
+            self.store.remember_many([(ALLOCATION + journal["id"], allocation)], forget=[PRIVATE_PENDING])
+        return True
+
+    def matches_volume(self, journal):
+        return (journal["path"] == str(self.path) and journal.get("volume") is not None
+                and journal["volume"] == private_volume())
+
+    def private_status(self):
+        abandoned = {ref for _, row, _ in self.store.recall_all(ALLOCATION)
+                     if row["status"] == "abandoned" and row["path"] == str(self.path) for ref in row["references"]}
+        journal = self.store.recall(PRIVATE_PENDING)
+        unresolved = ([entry["reference"] for entry in journal["files"]]
+                      if journal and not self.matches_volume(journal) else [])
+        cleanup = [row["reference"] for _, row, _ in self.store.recall_all(CLEANUP) if row["path"] == str(self.path)]
+        return {"abandoned_references": sorted(abandoned), "unresolved_references": sorted(unresolved),
+                "pending_backup_cleanup": sorted(set(cleanup))}
+
+    def recover_settings(self, file):
+        # SQLite and rename have distinct commit points. Finish a write interrupted between them.
+        pending = self.store.recall(PENDING)
+        if not pending or pending["path"] != str(self.path):
+            return
+        if "volume" in pending and not self.matches_volume(pending):
+            return
+        temp = self.path.with_name(pending["temporary"])
+        applied = file.fingerprint[2] == pending["fingerprint"][2]
+        document.sync_directory(self.path.parent)
+        with self.store.connect() as db:
+            if applied:
+                self.finish_record(db, pending)
+            else:
+                db.execute("DELETE FROM memory WHERE scope=?", (PENDING,))
+        if temp.exists() and list(document.Document.read(temp).fingerprint) == pending["fingerprint"]:
+            temp.unlink()
+
+    def publish(self, file, parsed, target, source, *, verify=None, proposal=None, action="settings_write",
+                extra=None, forget=(), compare=None, setting_paths=(), credential_subject=None, confirm_write=None, skip_unchanged=False):
+        """Caller holds setup. Prepare DB changes and the fsynced temp before replacing the file."""
+        if any(parsed.base.get(k) != target.get(k) for k in DEPLOYMENT):
+            raise AgentError("permission_denied", "Deployment configuration requires a manual edit and restart")
+        with setting_errors(setting_paths, "Invalid configuration value"):
+            self.config.candidate(target).validate_file()
+            raw = document.render(file.raw, target)
+            candidate = self.parse(raw)
+        keys = list(different_paths(target if compare is None else compare, candidate.base))
+        if keys:
+            raise AgentError("configuration_changed", "Configuration differs at " + ", ".join(keys))
+        with setting_errors(setting_paths, "Invalid configuration reference"):
+            runtime = self.effective(candidate, {})
+            runtime.validate_references()
+        sensitive = confirm_write(parsed.base, runtime.data) if confirm_write else False
+        if sensitive:
+            require_confirmation()
+        with setting_errors(setting_paths, "Unable to verify the configured settings", "verification_failed"):
+            verification = verify(runtime) if verify else None
+        if skip_unchanged and not any(different_paths(parsed.base, candidate.base)):
+            document.require_current(self.path, file.fingerprint)
+            return None, verification
+        values = flattened(candidate.base)
+        from .proposals import effective_endpoint, endpoint_subjects, section_fingerprints, subject_hash
+        before = flattened(parsed.base)
+        subjects = endpoint_subjects(differences(before, values))
+        entry = history_entry(source, before, values, {s: effective_endpoint(parsed.base, s) for s in subjects},
+                              {s: effective_endpoint(candidate.base, s) for s in subjects}, proposal)
+        sections = section_fingerprints(candidate.base)
+        entry["sections"] = section_transitions(section_fingerprints(parsed.base), sections)
+        entry["action"] = action
+        if credential_subject:
+            entry["credential_subject"] = credential_subject
+            entry["section_before"] = subject_hash(parsed.base, credential_subject, resolve_endpoint=False)
+            entry["section_after"] = subject_hash(candidate.base, credential_subject, resolve_endpoint=False)
+        confirmed = bool(source in {"web", "proposal"} and (sensitive or needs_confirmation(entry["keys"], proposal=bool(proposal))) and require_confirmation())
+        if confirmed:
+            entry["confirmation_used"] = True
+        with document.staged(self.path, raw, 0o600) as temp:
+            staged_file = document.Document.read(temp)
+            fingerprint = staged_file.fingerprint
+            from .proposals import file_references
+            retired = ["setup:staged:" + ref for ref in file_references(runtime.data)]
+            pending = {"path": str(self.path), "fingerprint": fingerprint, "previous": file.fingerprint,
+                       "temporary": temp.name, "action": action, "confirmation_used": confirmed,
+                       "subject": proposal or entry["id"], "interface": entry["interface"],
+                       "forget": [*forget, *retired], "records": {
+                           HISTORY + entry["id"]: entry, SNAPSHOT: self.snapshot(values, fingerprint, runtime, sections), **(extra or {})}}
+            if PRIVATE_PENDING in forget:
+                journal = self.store.recall(PRIVATE_PENDING)
+                if not self.matches_volume(journal):
+                    raise AgentError("configuration", "Credential volume changed during the write")
+                pending["volume"] = journal["volume"]
+                pending["records"][ALLOCATION + journal["id"]] = allocation_record(journal, "committed")
+            self.store.remember(PENDING, pending)
+            try:
+                with self.store.connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    self.finish_record(db, pending)
+                    if confirmed:
+                        require_confirmation(db)
+                    document.replace_config(temp, self.path, self.config.state, file.fingerprint)
+                    document.sync_directory(self.path.parent)
+                    if confirmed:
+                        # A slow filesystem sync can outlast the password window.
+                        require_confirmation(db)
+            except BaseException:
+                if self.store.recall(PENDING) is None:
+                    raise  # The SQLite commit already completed.
+                current = document.Document.read(self.path).fingerprint
+                if current[2] == fingerprint[2]:
+                    with document.staged(self.path, file.raw, 0o600) as original:
+                        document.replace_config(original, self.path, self.config.state, current)
+                        document.sync_directory(self.path.parent)
+                elif current[2] != file.fingerprint[2]:
+                    raise  # Preserve the editor’s bytes and the pending recovery record.
+                self.store.remember_many([], forget=[PENDING])
+                raise
+        self.install(runtime, staged_file)
+        return entry, verification
+
+    def write_locked(self, prepare, source, *, stage=None, **options):
+        """Reapply the caller's intent if an editor saved while the candidate was being verified."""
+        for _ in range(3):
+            self.refresh_locked()
+            self.check_writable()
+            file = document.Document.read(self.path)
+            if file.fingerprint != self.fingerprint:
+                continue
+            parsed = self.parse(file.raw)
+            target = deepcopy(parsed.base)
+            verify = prepare(target, parsed)
+            try:
+                with stage() if stage else nullcontext():
+                    return self.publish(file, parsed, target, source, verify=verify, **options)
+            except AgentError as exc:
+                if exc.code != "configuration_changed":
+                    raise
+            except OSError as exc:
+                if exc.errno not in {errno.EBUSY, errno.EROFS, errno.EACCES, errno.EPERM}:
+                    raise
+                self.migration_error = MOUNT_HELP
+                raise AgentError("configuration", MOUNT_HELP) from exc
+        raise AgentError("configuration_changed", "Configuration changed repeatedly during the save")

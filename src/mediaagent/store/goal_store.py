@@ -72,6 +72,7 @@ class GoalStore:
                        (key, goal, kind, encode(payload), "SUBMITTED" if job else "NEEDS_APPROVAL", job))
         return key
 
-    def update_proposal(self, identifier, state, job=None):
+    def update_proposal(self, identifier, state, job=None, *, reason=None):
         with self.store.connect() as db:
-            db.execute("UPDATE goal_proposals SET state=?, job=? WHERE id=?", (state, job, identifier))
+            db.execute("""UPDATE goal_proposals SET state=?, job=?, payload=json_patch(payload, ?) WHERE id=?""",
+                       (state, job, encode({"reason": reason}), identifier))

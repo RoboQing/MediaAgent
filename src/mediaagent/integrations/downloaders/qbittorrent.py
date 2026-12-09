@@ -10,6 +10,37 @@ from ...paths.pathspace import PathSpace
 from ..http import HTTP, endpoint, secret
 
 
+def ready(torrent):
+    progress = torrent.get("progress")
+    return (type(progress) in (int, float) and progress == 1
+            and type(torrent.get("amount_left")) is int and torrent["amount_left"] == 0
+            and torrent.get("state") not in ("error", "missingFiles", "moving", "checkingUP", "checkingResumeData"))
+
+
+def selected_media(entry):
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or len(entry["name"]) > 4096:
+        raise AgentError("invalid_download_data", "Invalid torrent file name")
+    if Path(entry["name"]).suffix.lower() not in MEDIA:
+        return False
+    priority, progress = entry.get("priority"), entry.get("progress")
+    if type(priority) is not int or priority < 0 or type(progress) not in (int, float) or not 0 <= progress <= 1:
+        raise AgentError("invalid_download_data", "Invalid torrent file selection")
+    if priority == 0 or progress < 1:
+        return False
+    index = entry.get("index", 0)
+    if type(index) is not int or index < 0 or type(entry.get("size")) is not int or entry["size"] < 0:
+        raise AgentError("invalid_download_data", "Invalid torrent file index or size")
+    return True
+
+
+def completion_snapshot(instance, torrent, entries):
+    return {"instance": instance, "hash": torrent["hash"],
+            "files": sorted(entries, key=lambda entry: entry["index"]),
+            "added_on": torrent.get("added_on"), "name": torrent["name"],
+            "category": torrent.get("category", ""),
+            "tags": sorted(tag.strip() for tag in torrent.get("tags", "").split(",") if tag.strip())}
+
+
 class QBittorrent:
     def __init__(self, name, settings, roots, path_space=None):
         self.name, self.roots = name, roots
@@ -45,7 +76,9 @@ class QBittorrent:
     def torrent(self, torrent_hash):
         values = self.http.json("/api/v2/torrents/info", headers=self.headers,
                                 query={"hashes": torrent_hash})
-        return next((value for value in values if value.get("hash") == torrent_hash), None)
+        if not isinstance(values, list):
+            raise AgentError("invalid_download_data", "Expected torrent list")
+        return next((value for value in values if isinstance(value, dict) and value.get("hash") == torrent_hash), None)
 
     def add_magnet(self, magnet, save_path):
         values = {"urls": magnet, "savepath": save_path}
@@ -69,24 +102,40 @@ class QBittorrent:
         if torrent_hash:
             query["hashes"] = torrent_hash
         torrents = self.torrents(**query)
+        if not isinstance(torrents, list):
+            raise AgentError("invalid_download_data", "Expected torrent list")
         for torrent in torrents:
-            if torrent.get("progress", 0) < 1 or torrent.get("amount_left", 1) != 0:
+            if (not isinstance(torrent, dict) or (torrent_hash and torrent.get("hash") != torrent_hash)
+                    or self.category and torrent.get("category") != self.category):
                 continue
-            if torrent.get("state") in {"error", "missingFiles", "moving", "checkingUP", "checkingResumeData"}:
+            if not ready(torrent):
                 continue
-            torrent_hash = torrent["hash"]
-            files = self.files(torrent_hash)
-            entries = []
-            for index, file in enumerate(files):
-                if (file["priority"] == 0 or file["progress"] < 1
-                        or Path(file["name"]).suffix.lower() not in MEDIA):
-                    continue
-                root, path = self.map(torrent["save_path"], file["name"])
-                entries.append({"root": root, "path": path, "size": file["size"],
-                                "index": file.get("index", index)})
-            if any(Path(entry["path"]).suffix.lower() in VIDEO for entry in entries):
-                entries.sort(key=lambda entry: entry["index"])
-                yield {"instance": self.name, "hash": torrent_hash, "files": entries,
-                       "added_on": torrent.get("added_on"), "name": torrent["name"],
-                       "category": torrent.get("category", ""),
-                       "tags": sorted(tag.strip() for tag in torrent.get("tags", "").split(",") if tag.strip())}
+            try:
+                event = self._completion_event(torrent)
+            except (AgentError, OSError, ValueError, KeyError, TypeError) as exc:
+                if torrent_hash:
+                    raise
+                yield {"hash": torrent.get("hash"), "error": getattr(exc, "code", "invalid_download_data")}
+                continue
+            if event:
+                yield event
+
+    def _completion_event(self, torrent):
+        if not isinstance(torrent.get("hash"), str) or not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", torrent["hash"]):
+            raise AgentError("invalid_download_data", "Expected a torrent hash")
+        if not isinstance(torrent.get("tags", ""), str) or not isinstance(torrent.get("name"), str):
+            raise AgentError("invalid_download_data", "Expected a torrent name and tags")
+        files = self.files(torrent["hash"])
+        if not isinstance(files, list):
+            raise AgentError("invalid_download_data", "Expected torrent files")
+        entries = []
+        for index, file in enumerate(files):
+            if not selected_media(file):
+                continue
+            root, path = self.map(torrent["save_path"], file["name"])
+            entries.append({"root": root, "path": path, "size": file["size"],
+                            "index": file.get("index", index)})
+        if len({entry["index"] for entry in entries}) != len(entries):
+            raise AgentError("invalid_download_data", "Duplicate torrent file index")
+        if any(Path(entry["path"]).suffix.lower() in VIDEO for entry in entries):
+            return completion_snapshot(self.name, torrent, entries)

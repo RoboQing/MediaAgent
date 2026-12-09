@@ -7,11 +7,13 @@ from .store import AUDIT_INTERFACE
 
 
 class WebStore:
-    def __init__(self, store):
+    def __init__(self, store, check_mount):
         self.store = store
+        self.check_mount = check_mount
 
     @contextmanager
     def write(self):
+        self.check_mount()
         context = AUDIT_INTERFACE.set("web")
         try:
             with self.store.connect() as db:
@@ -33,6 +35,29 @@ class WebStore:
             row = db.execute("""SELECT username FROM web_admin, web_sessions
                                 WHERE digest=? AND expires>?""", (digest, now)).fetchone()
             return row["username"] if row else None
+
+    def confirmed_until(self, digest, now, db=None):
+        if db is None:
+            with self.store.connect() as connection:
+                return self.confirmed_until(digest, now, connection)
+        row = db.execute("""SELECT confirmed_until FROM web_sessions
+                            WHERE digest=? AND expires>? AND confirmed_until>?""", (digest, now, now)).fetchone()
+        return row[0] if row else None
+
+    def confirm(self, digest, expected_hash, now, seconds):
+        with self.write() as db:
+            updated = db.execute("""UPDATE web_sessions SET confirmed_until=MIN(expires, ?)
+                                    WHERE digest=? AND expires>? AND EXISTS
+                                    (SELECT 1 FROM web_admin WHERE scrypt_hash=?)""",
+                                 (now + seconds, digest, now, expected_hash)).rowcount
+            if not updated:
+                raise AgentError("authentication", "Sign in to continue")
+            self.store._audit(db, "web_admin", "password_confirmed")
+            return db.execute("SELECT confirmed_until FROM web_sessions WHERE digest=?", (digest,)).fetchone()[0]
+
+    def confirmation_failure(self):
+        with self.write() as db:
+            self.store._audit(db, "web_admin", "confirmation_failure")
 
     def login_failure(self):
         with self.write() as db:

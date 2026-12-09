@@ -8,8 +8,8 @@
 
 | 受众 | 提供给 |
 | --- | --- |
-| `operator` | 本地 CLI（`mediaagent call`），所有能力都包含 |
-| `web` | WebUI，等于 operator 去掉内部调度和目标会话专用能力 |
+| `operator` | 本地 CLI（`mediaagent call`），可调用标记为 operator 的能力 |
+| `web` | WebUI |
 | `mcp` | 普通 MCP 客户端（`mediaagent mcp`，stdio 或 http） |
 | `chat` | 聊天助手（`mediaagent chat`） |
 | `planner` | 识别后端，以及目标 MCP（`mediaagent mcp --transport goal-http`） |
@@ -40,9 +40,13 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`compare_episode_titles`](#compare_episode_titles) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`create_harness_goal`](#create_harness_goal) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`create_plan`](#create_plan) | 提议 | ✓ | ✓ | ✓ |  |  |  |
+| [`delete_chat_session`](#delete_chat_session) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`discard_setup`](#discard_setup) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`discard_upload`](#discard_upload) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`discover_subtitles`](#discover_subtitles) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`dispatch_harness_goal`](#dispatch_harness_goal) | 变更 | ✓ |  |  |  |  |  |
 | [`find_missing_episodes`](#find_missing_episodes) | 只读 | ✓ | ✓ | ✓ |  |  | ✓ |
+| [`get_chat_session`](#get_chat_session) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`get_chat_turn`](#get_chat_turn) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`get_episode_group`](#get_episode_group) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`get_episode_groups`](#get_episode_groups) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
@@ -56,8 +60,10 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`goal_propose_download`](#goal_propose_download) | 提议 | ✓ |  |  |  |  | ✓ |
 | [`goal_propose_organization`](#goal_propose_organization) | 提议 | ✓ |  |  |  |  | ✓ |
 | [`goal_propose_subtitles`](#goal_propose_subtitles) | 提议 | ✓ |  |  |  |  | ✓ |
+| [`harness_status`](#harness_status) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`inspect_collection`](#inspect_collection) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`inspect_download`](#inspect_download) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`inspect_download_files`](#inspect_download_files) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`inspect_movie`](#inspect_movie) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`inspect_paths`](#inspect_paths) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`inspect_qbit_paths`](#inspect_qbit_paths) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
@@ -65,16 +71,25 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`inspect_subtitle_inputs`](#inspect_subtitle_inputs) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`inspect_uploads`](#inspect_uploads) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`library_search`](#library_search) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
+| [`list_audit`](#list_audit) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`list_backend_models`](#list_backend_models) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`list_chat_sessions`](#list_chat_sessions) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`list_downloads`](#list_downloads) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`list_goals`](#list_goals) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`list_jobs`](#list_jobs) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`list_pending_approvals`](#list_pending_approvals) | 只读 | ✓ | ✓ | ✓ |  |  |  |
+| [`list_pending_items`](#list_pending_items) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`list_seasons`](#list_seasons) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`list_setup_proposals`](#list_setup_proposals) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`list_sources`](#list_sources) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
+| [`list_uploads`](#list_uploads) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`mapping_history`](#mapping_history) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`migrate_links`](#migrate_links) | 提议 | ✓ | ✓ | ✓ |  |  |  |
+| [`model_presets`](#model_presets) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`model_prices`](#model_prices) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`notify_download`](#notify_download) | 提议 | ✓ | ✓ | ✓ |  |  |  |
+| [`preview_rollback`](#preview_rollback) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`preview_subtitle_plan`](#preview_subtitle_plan) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`probe_source_media`](#probe_source_media) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`probe_subtitle_tracks`](#probe_subtitle_tracks) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`propose_credential_rotation`](#propose_credential_rotation) | 提议 | ✓ | ✓ | ✓ | ✓ |  |  |
@@ -82,6 +97,8 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`propose_subtitles`](#propose_subtitles) | 提议 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`queue_harness_goal`](#queue_harness_goal) | 提议 | ✓ | ✓ |  | ✓ |  |  |
 | [`refresh_library`](#refresh_library) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`refresh_model_prices`](#refresh_model_prices) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`rename_chat_session`](#rename_chat_session) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`resume_task`](#resume_task) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`rollback`](#rollback) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`rollback_setup`](#rollback_setup) | 变更 | ✓ | ✓ |  |  |  |  |
@@ -90,6 +107,11 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`scrape_media`](#scrape_media) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`search_metadata`](#search_metadata) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`search_resources`](#search_resources) | 只读 | ✓ | ✓ | ✓ |  |  |  |
+| [`settings_check`](#settings_check) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`settings_history`](#settings_history) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`settings_revert`](#settings_revert) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`settings_show`](#settings_show) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`settings_update`](#settings_update) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`setup_status`](#setup_status) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`start_chat`](#start_chat) | 提议 | ✓ | ✓ |  |  |  |  |
 | [`storage_status`](#storage_status) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
@@ -99,11 +121,15 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`subtitle_inventory`](#subtitle_inventory) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`suggest_mounts`](#suggest_mounts) | 只读 | ✓ | ✓ |  | ✓ |  |  |
 | [`sync`](#sync) | 提议 | ✓ | ✓ | ✓ |  |  |  |
+| [`test_backend`](#test_backend) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`test_service`](#test_service) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`tick`](#tick) | 变更 | ✓ |  |  |  |  |  |
+| [`usage_summary`](#usage_summary) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`validate_plan`](#validate_plan) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`verify_library`](#verify_library) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`verify_path_sample`](#verify_path_sample) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`web_overview`](#web_overview) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`web_shell_status`](#web_shell_status) | 只读 | ✓ | ✓ |  |  |  |  |
 
 ## 能力
 
@@ -126,6 +152,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `plan_id` | `string` | 是 |  |
+| `expected_digest` | `string` | 否 |  |
 
 ### `approve_goal_proposal`
 
@@ -137,6 +164,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `goal_id` | `string` | 是 |  |
 | `proposal_id` | `string` | 是 |  |
+| `expected_digest` | `string` | 否 |  |
 
 ### `approve_jobs`
 
@@ -147,12 +175,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `job_ids` | `array<string>` | 是 | `{"minItems": 1}` |
+| `expected_plan_ids` | `object` | 否 |  |
 
 ### `approve_setup`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
 - 说明：验证并启用指定的配置提案。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -209,7 +239,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：分页列出媒体库符号链接及其可读状态。
+- 说明：分页检查符号链接，并对照已执行的计划报告失效或发生变化的链接。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -301,6 +331,37 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 }
 ```
 
+### `delete_chat_session`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：删除会话的轮次、历史和标题；运行中无法删除。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `session` | `string` | 是 |  |
+
+### `discard_setup`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：放弃待审或需重新创建的配置提案。已放弃（DISCARDED）的提案不能再批准。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `proposal_id` | `string` | 是 |  |
+
+### `discard_upload`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：在暂存目录中核对文件身份并移除指定附件。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `path` | `string` | 是 |  |
+| `identity` | `string` | 是 |  |
+
 ### `discover_subtitles`
 
 - 副作用：只读（`read`）
@@ -335,6 +396,18 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `tmdb_id` | `integer` | 是 |  |
 | `season` | `integer` | 是 |  |
 | `present` | `array<integer>` | 是 |  |
+
+### `get_chat_session`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：按页读取最近的会话轮次和关联条目，并返回运行中的轮次。使用 next_before 作为 before 加载更早记录。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `session` | `string` | 是 |  |
+| `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
+| `before` | `string` | 否 |  |
 
 ### `get_chat_turn`
 
@@ -400,12 +473,13 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `job_id` | `string` | 是 |  |
+| `review` | `boolean` | 否 |  |
 
 ### `get_plan`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：读取指定计划的内容和状态。
+- 说明：读取指定计划的内容和状态，可核对字幕目标是否存在或冲突。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -548,6 +622,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 }
 ```
 
+### `harness_status`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：检查已配置执行引擎的 HTTP 可达性，不派发任务。
+
+无参数。
+
 ### `inspect_collection`
 
 - 副作用：只读（`read`）
@@ -571,6 +653,19 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `instance` | `string` | 是 |  |
 | `torrent_hash` | `string` | 是 |  |
+
+### `inspect_download_files`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：分页列出下载器文件，逐项核对映射、源目录可读性和文件大小。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `instance` | `string` | 是 |  |
+| `torrent_hash` | `string` | 是 |  |
+| `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
+| `offset` | `integer` | 否 | `{"minimum": 0}` |
 
 ### `inspect_movie`
 
@@ -694,6 +789,39 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
 
+### `list_audit`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：分页查看审计日志，凭据引用和调用参数值不显示。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
+| `offset` | `integer` | 否 | `{"minimum": 0}` |
+
+### `list_backend_models`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：用已保存的凭据获取模型 ID 和显示名称。智谱返回 not_supported，可手填模型名称。OpenRouter 还返回每百万 token 的美元单价以及工具支持状态。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `name` | `string` | 是 |  |
+
+### `list_chat_sessions`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：按最近活动时间列出会话，可按标题搜索。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
+| `offset` | `integer` | 否 | `{"minimum": 0}` |
+| `query` | `string` | 否 |  |
+
 ### `list_downloads`
 
 - 副作用：只读（`read`）
@@ -747,6 +875,25 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `limit` | `integer` | 否 |  |
 | `offset` | `integer` | 否 |  |
+| `status` | `string` | 否 | 结构见下方 |
+
+`status` 的结构：
+
+```json
+{
+  "enum": [
+    "READY",
+    "RUNNING",
+    "WAITING_EVENT",
+    "NEEDS_INPUT",
+    "NEEDS_APPROVAL",
+    "DRY_RUN",
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED"
+  ]
+}
+```
 
 ### `list_pending_approvals`
 
@@ -758,6 +905,18 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `limit` | `integer` | 否 |  |
 | `offset` | `integer` | 否 |  |
+
+### `list_pending_items`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：按待处理类别分页返回行摘要和总数。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `group` | `string` | 是 | `{"enum": ["jobs", "failed", "proposals", "decisions"]}` |
+| `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
+| `offset` | `integer` | 否 | `{"minimum": 0}` |
 
 ### `list_seasons`
 
@@ -773,13 +932,27 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：从新到旧列出配置提案及其待批准、已生效或已被取代的状态。
+- 说明：从新到旧列出配置提案及其待批准、已生效或已被取代的状态。服务配置已漂移的提案显示为 NEEDS_RECREATION。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
-| `status` | `string` | 否 | `{"enum": ["NEEDS_APPROVAL", "APPLIED", "SUPERSEDED"]}` |
+| `status` | `string` | 否 | 结构见下方 |
 | `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
+
+`status` 的结构：
+
+```json
+{
+  "enum": [
+    "NEEDS_APPROVAL",
+    "APPLIED",
+    "SUPERSEDED",
+    "NEEDS_RECREATION",
+    "DISCARDED"
+  ]
+}
+```
 
 ### `list_sources`
 
@@ -788,6 +961,17 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 - 说明：列出已配置的源标识。
 
 无参数。
+
+### `list_uploads`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：分页列出暂存附件、大小、暂存时长、关联的对话轮次和字幕计划，以及上传限制。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
+| `offset` | `integer` | 否 | `{"minimum": 0}` |
 
 ### `mapping_history`
 
@@ -813,6 +997,22 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `to` | `string` | 否 | `{"enum": ["symlink", "hardlink"]}` |
 | `targets` | `array<string>` | 否 | `{"maxItems": 2000}` |
 
+### `model_presets`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：列出模型预设的标识、显示名称、接口、默认地址和模型列表路径。
+
+无参数。
+
+### `model_prices`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：读取 OpenRouter 单价缓存、刷新状态和配置的覆盖值。价格单位为美元／百万 token。
+
+无参数。
+
 ### `notify_download`
 
 - 副作用：提议（`propose`）
@@ -824,16 +1024,38 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `instance` | `string` | 是 |  |
 | `torrent_hash` | `string` | 是 |  |
 
+### `preview_rollback`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：返回待撤回文件的路径、操作类型和身份标记，以及绑定该计划和有序清单的摘要 digest。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `plan_id` | `string` | 是 |  |
+| `job_id` | `string` | 否 |  |
+
+### `preview_subtitle_plan`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：检查字幕计划的每个目标，返回写入状态、确认摘要及关联的目标提案。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `plan_id` | `string` | 是 |  |
+
 ### `probe_source_media`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`、`chat`、`planner`
-- 说明：读取最多四个指定源视频的时长、章节和轨道信息。
+- 说明：读取最多四个指定源视频的时长、章节和轨道信息。对于难以辨认的动画，可以对单个视频设置 `include_anidb=true`，用文件哈希查询 AniDB 发行版和分集标题，再核对 TMDB 编号。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `source` | `string` | 是 |  |
 | `paths` | `array<string>` | 是 | `{"maxItems": 4, "minItems": 1}` |
+| `include_anidb` | `boolean` | 否 |  |
 
 ### `probe_subtitle_tracks`
 
@@ -872,6 +1094,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 ```json
 {
+  "description": "部署段须手改配置文件并重启。",
   "enum": [
     "qbittorrent",
     "tmm",
@@ -1163,33 +1386,56 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `plan_id` | `string` | 是 |  |
 
+### `refresh_model_prices`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：检查并刷新价格缓存。每 24 小时最多尝试一次，关闭联网计价时跳过。
+
+无参数。
+
+### `rename_chat_session`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：修改会话标题。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `session` | `string` | 是 |  |
+| `title` | `string` | 是 |  |
+
 ### `resume_task`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：继续任务，可补充人工映射或批准计划。
+- 说明：继续任务、补充人工映射或批准计划。网页提交映射时，expected_plan_id 须使用打开审阅页时 get_job_status 返回的 review_version。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `job_id` | `string` | 是 |  |
 | `mappings` | `array<object>` | 否 |  |
 | `approve` | `boolean` | 否 |  |
+| `expected_plan_id` | `string` | 否 |  |
 
 ### `rollback`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：回滚指定整理或链接转换计划所作的改动。
+- 说明：撤回已执行的整理或转换。网页确认时须将此次预览返回的 digest 传入 expected_digest；收到 rollback_changed 后须重新预览。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `plan_id` | `string` | 是 |  |
+| `expected_digest` | `string` | 否 |  |
+| `job_id` | `string` | 否 |  |
 
 ### `rollback_setup`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
 - 说明：撤回指定配置提案的变更。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1247,13 +1493,71 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `query` | `string` | 是 |  |
 | `limit` | `integer` | 否 |  |
 
+### `settings_check`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`、`mcp`、`chat`
+- 说明：校验当前文件并显示错误位置。
+
+无参数。
+
+### `settings_history`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`、`mcp`、`chat`
+- 说明：按时间倒序查看设置变更及旧版审计记录。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
+| `offset` | `integer` | 否 | `{"minimum": 0}` |
+| `prefixes` | `array<string>` | 否 |  |
+
+### `settings_revert`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：当前值仍符合历史记录时，恢复该记录修改前的值。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `entry_id` | `string` | 是 |  |
+| `confirm_redirect` | `object` | 否 |  |
+
+### `settings_show`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`、`mcp`、`chat`
+- 说明：查看配置项和文件状态，凭据只显示状态与更新时间。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `key` | `string` | 否 |  |
+
+### `settings_update`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：验证后原子保存指定键，unset 可删除该键。key 为 storage 时，value 是来源、媒体库路径和标记的键值对象。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `key` | `string` | 是 |  |
+| `value` | `任意` | 否 |  |
+| `unset` | `boolean` | 否 |  |
+| `confirm_redirect` | `object` | 否 |  |
+
 ### `setup_status`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`、`chat`
 - 说明：查看存储、集成、凭据就绪状态及生效策略。
 
-无参数。
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `guide` | `boolean` | 否 |  |
 
 ### `start_chat`
 
@@ -1408,6 +1712,27 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 无参数。
 
+### `test_backend`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：发送一次最小工具调用，返回固定的 code 和中文 message。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `name` | `string` | 是 |  |
+
+### `test_service`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：使用已保存的地址和凭据验证服务连接。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `kind` | `string` | 是 |  |
+| `name` | `string` | 否 |  |
+
 ### `tick`
 
 - 副作用：变更（`mutate`）
@@ -1415,6 +1740,18 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 - 说明：执行到期任务的当前步骤。
 
 无参数。
+
+### `usage_summary`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：按 UTC 日期（含两端）、模型或用途统计调用、token 和费用。另返回今日及本月汇总。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `since` | `string` | 否 |  |
+| `until` | `string` | 否 |  |
+| `group_by` | `string` | 否 | `{"enum": ["day", "model", "purpose"]}` |
 
 ### `validate_plan`
 
@@ -1426,6 +1763,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `plan_id` | `string` | 是 |  |
 | `full_scan` | `boolean` | 否 |  |
+| `preview` | `boolean` | 否 |  |
 
 ### `verify_library`
 
@@ -1455,5 +1793,13 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`
 - 说明：汇总自动化策略、聊天模型可用性、集成、任务和存储状态。
+
+无参数。
+
+### `web_shell_status`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：读取待处理数量、聊天可用性、引导进度所需的配置状态和配置文件状态。
 
 无参数。

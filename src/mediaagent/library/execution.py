@@ -1,14 +1,17 @@
+import hashlib
+import json
 import os
 import stat
 from pathlib import Path
 
 from .nfo import seed_nfo
+from ..config.file_service import SNAPSHOT
 from ..errors import AgentError
 from ..domain import VIDEO, LinkItem, LinkPlan
 from .duplicates import validate_additions
 from .files import fingerprint
-from .subtitles import TEXT, language as subtitle_language
-from .operations import ConvertLink, Link, Safety, WriteSidecar
+from .subtitles import MAX_SUBTITLE, TEXT, language as subtitle_language
+from .operations import ConvertLink, Link, Safety, WriteSidecar, flush_directory
 
 
 def seed_location(item):
@@ -27,8 +30,7 @@ class Executor:
 
     def seeding(self):
         """Seed NFOs when TMM scrapes the library, unless library.seed_nfo says otherwise."""
-        configured = self.config.data.get("library", {}).get("seed_nfo")
-        return bool(self.config.data.get("tmm")) if configured is None else configured is True
+        return self.config.seed_nfo
 
     def seed_identity(self, plan):
         """Hand each newly linked work's verified TMDB id to the scraper; never touch existing NFOs."""
@@ -54,18 +56,21 @@ class Executor:
                 written.append(location.as_posix())
         return written
 
-    def remove_seeds(self, plan):
+    def rollback_seeds(self, plan):
         if plan["kind"] != "organization":
             return
         library = self.files.root("library")
+        seen = set()
         for item in plan["items"]:
             location = seed_location(item)
-            if location is None:
+            if location is None or location in seen:
                 continue
             path = self.files.path(library, location.as_posix())
             if self.store.recall(f"seed:{plan['id']}:{location.as_posix()}"):
                 expected = seed_nfo(item["type"], item["tmdb_id"], item["title"], item["year"])
-                WriteSidecar(path, expected).rollback()
+                operation = WriteSidecar(path, expected)
+                seen.add(location)
+                yield operation
 
     def authorize(self, plan, rollback=False):
         self.check_configuration()
@@ -78,16 +83,54 @@ class Executor:
             raise AgentError("policy_changed", "Generate a plan with the current configuration")
 
     def check_configuration(self):
-        if (self.store.recall("setup:active") or {}) != getattr(self.config, "active_setup", {}):
+        observed = self.store.recall(SNAPSHOT) or {}
+        if (self.config.fingerprint and observed.get("path") == str(self.config.filename)
+                and observed.get("execution") != self.config.observed_execution):
             raise AgentError("configuration_changed", "Reload configuration before executing")
 
-    def copy_subtitles(self, entries):
+    def subtitle_preview(self, plan):
+        library = self.files.root("library")
+        destinations = {}
+        evidence = []
+        for item in plan["items"]:
+            name = item["target"]
+            path = self.files.path(library, name)
+            status = "new"
+            identity = None
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                identity = fingerprint(info)
+                status = "conflict"
+                if info.st_size <= MAX_SUBTITLE:
+                    try:
+                        with self.files.file(library, name).open("rb") as stream:
+                            data = stream.read(MAX_SUBTITLE + 1)
+                        if hashlib.sha256(data).hexdigest() == item["sha256"]:
+                            status = "already_present"
+                    except (OSError, AgentError):
+                        pass
+            destinations[name] = status
+            evidence.append((name, status, identity))
+        value = json.dumps([plan["id"], plan["status"], evidence]).encode()
+        return {"destinations": destinations, "digest": hashlib.sha256(value).hexdigest()}
+
+    def check_subtitle_preview(self, plan, expected_digest):
+        preview = self.subtitle_preview(plan)
+        if expected_digest is not None and expected_digest != preview["digest"]:
+            raise AgentError("target_changed", "Subtitle destinations changed since review")
+        return preview["destinations"]
+
+    def copy_subtitles(self, entries, *, plan=None, expected_digest=None):
         self.config.require("copy_subtitles")
         if not isinstance(entries, list) or not 1 <= len(entries) <= 500:
             raise AgentError("invalid_arguments", "Supply between one and 500 subtitle files")
         with self.store.lock():
             self.check_configuration()
             library = self.files.root("library")
+            destinations = self.check_subtitle_preview(plan, expected_digest) if expected_digest is not None else {}
             checked = {}
             counts = {"copied": 0, "already_present": 0}
             for entry in entries:
@@ -108,7 +151,13 @@ class Executor:
                 if key in checked:
                     raise AgentError("target_conflict", f"Duplicate subtitle target: {target}")
                 checked[key] = (video, target, content)
-                if os.path.lexists(target):
+                reviewed = destinations.get(entry.get("target"))
+                if reviewed == "conflict":
+                    raise AgentError("target_conflict", f"Subtitle already exists: {target}")
+                if reviewed == "already_present":
+                    checked[key] = (video, target, None)
+                    counts["already_present"] += 1
+                elif os.path.lexists(target):
                     relative = target.relative_to(library).as_posix()
                     existing = self.files.file(library, relative)
                     if existing.stat().st_size != len(content) or existing.read_bytes() != content:
@@ -123,6 +172,8 @@ class Executor:
                     counts["copied"] += 1
                 else:
                     counts["already_present"] += 1
+            if plan:
+                self.store.mark(plan["id"], "applied")
             return counts
 
     @staticmethod
@@ -159,6 +210,16 @@ class Executor:
         plan = self.link_plan(plan)
         if plan.status in {"rolling_back", "rolled_back"}:
             raise AgentError("invalid_state", "Plan is already being rolled back")
+        for ref in plan.ignored_sources:
+            try:
+                path = self.files.file(self.files.root(ref.root), ref.path)
+                observed = tuple(fingerprint(path.stat()))
+            except (AgentError, FileNotFoundError) as exc:
+                if isinstance(exc, AgentError) and exc.code != "unsafe_path":
+                    raise
+                raise AgentError("source_changed", f"Manually ignored source unavailable: {ref.path}") from exc
+            if observed != ref.fingerprint:
+                raise AgentError("source_changed", f"Manually ignored source changed: {ref.path}")
         keys = set()
         videos, additions = [], []
         conflicts = {}
@@ -191,7 +252,7 @@ class Executor:
             raise AgentError("duplicate_media", f"{target} conflicts with {', '.join(paths)}")
         return {"id": plan.id, "valid": not conflicts, "items": len(keys), "conflicts": conflicts}
 
-    def apply(self, plan_id, automatic=False):
+    def apply(self, plan_id, automatic=False, *, job_id=None):
         with self.store.lock():
             record = self.store.plan(plan_id)
             plan = self.link_plan(record)
@@ -200,7 +261,7 @@ class Executor:
                               or plan.kind == "migration"):
                 raise AgentError("permission_denied", "Explicit apply is required")
             self.validate(plan)
-            self.store.mark(plan_id, "applying")
+            self.store.mark(plan_id, "applying", executing_job=job_id)
             for ordinal, item in enumerate(plan.items):
                 operation, desired = self.inspect(plan, ordinal, item)
                 state = plan.operations.get(ordinal)
@@ -222,27 +283,111 @@ class Executor:
             self.store.mark(plan_id, "applied")
         return self.store.plan(plan_id)
 
-    def rollback(self, plan_id):
+    def _rollback_entry(self, library, link, kind):
+        path = link.target.relative_to(library).as_posix()
+        self.files.path(library, path)
+        try:
+            info = link.target.lstat()
+        except FileNotFoundError:
+            return None
+        if not link.verify():
+            return None
+        identity = ":".join(map(str, [info.st_mode, *fingerprint(info)]))
+        return {"path": path, "kind": kind, "identity": identity}
+
+    def _rollback_entries(self, library, operation, state):
+        conversion = isinstance(operation, ConvertLink)
+        desired = operation.desired if conversion else operation
+        entry = self._rollback_entry(library, desired, "restore" if conversion else "remove")
+        entries = [entry] if entry else []
+        if not entry and state is not None:
+            original = operation.original.verify() if conversion else not os.path.lexists(desired.target)
+            if not original or state not in {"applying", "reverting"}:
+                raise AgentError("target_changed", f"Cannot roll back changed target: {desired.target}")
+        if conversion:
+            recovery = operation.reverse.recovery if entry else operation.recovery
+            temporary = self._rollback_entry(library, recovery, "recovery")
+            if temporary:
+                entries.append(temporary)
+            elif os.path.lexists(recovery.target):
+                raise AgentError("temporary_conflict", f"Unexpected recovery file: {recovery.target}")
+        return entries
+
+    def _rollback_work(self, record, plan):
+        if plan.status == "rolled_back":
+            return
+        for seed in self.rollback_seeds(record):
+            yield None, None, seed
+        for ordinal, state in sorted(plan.operations.items(), reverse=True):
+            if state in {"applying", "applied", "reverting"}:
+                yield ordinal, state, self.operation(plan, ordinal, plan.items[ordinal])
+
+    def rollback(self, plan_id, expected_digest=None, *, preview=False, job_id=None):
         with self.store.lock():
             record = self.store.plan(plan_id)
             plan = self.link_plan(record)
             self.authorize(plan, rollback=True)
-            work = []
-            for ordinal, state in sorted(plan.operations.items(), reverse=True):
-                if state not in {"applying", "applied", "reverting"}:
-                    continue
-                item = plan.items[ordinal]
-                operation = self.operation(plan, ordinal, item)
-                original = (operation.original.verify() if isinstance(operation, ConvertLink)
-                            else not os.path.lexists(operation.target))
-                if not operation.verify() and not (original and state in {"applying", "reverting"}):
-                    raise AgentError("target_changed", f"Cannot roll back changed target: {item.target}")
-                work.append((ordinal, operation))
+            if job_id is not None and (record["executing_job"] != job_id or
+                    self.store.job(job_id)["status"] in {"DRY_RUN", "CANCELLED"}):
+                raise AgentError("invalid_state", "Only the executing job can roll back this plan")
+            library = self.files.root("library")
+            changed = AgentError("rollback_changed", "Rollback targets changed. Preview the rollback again.")
+            try:
+                work = [(ordinal, state, operation, self._rollback_entries(library, operation, state))
+                        for ordinal, state, operation in self._rollback_work(record, plan)]
+            except (AgentError, FileNotFoundError) as exc:
+                if preview:
+                    raise
+                raise changed from exc
+
+            targets = [entry for _, _, _, entries in work for entry in entries]
+            data = json.dumps([plan_id, targets], sort_keys=True, separators=(",", ":"))
+            digest = hashlib.sha256(data.encode()).hexdigest()
+            if preview:
+                return {"id": plan_id, "status": plan.status, "targets": targets, "digest": digest}
+            if digest != expected_digest:
+                raise changed
+            if plan.status == "rolled_back":
+                return record
+
+            def check(state, operation, entries):
+                try:
+                    current = self._rollback_entries(library, operation, state)
+                except (AgentError, FileNotFoundError) as exc:
+                    raise changed from exc
+                if current != entries:
+                    raise changed
+
+            # Check the whole confirmed list before the first mutation, including absent targets.
+            for _, state, operation, entries in work:
+                check(state, operation, entries)
             self.store.mark(plan_id, "rolling_back")
-            self.remove_seeds(record)
-            for ordinal, operation in work:
-                self.store.mark(plan_id, "reverting", ordinal)
-                operation.rollback()
-                self.store.mark(plan_id, "reverted", ordinal)
+            for ordinal, state, operation, entries in work:
+                if ordinal is not None:
+                    self.store.mark(plan_id, "reverting", ordinal)
+                check(state, operation, entries)
+                if entries:
+                    # As in v0.2, a separate program can replace a file between the final
+                    # identity check and unlink/replace. The store lock serializes MediaAgent.
+                    if entries[0]["kind"] == "restore":
+                        recovery = operation.reverse.recovery
+                        if len(entries) == 1:
+                            try:
+                                recovery.create()
+                            except FileExistsError as exc:
+                                raise changed from exc
+                            temporary = self._rollback_entry(library, recovery, "recovery")
+                            if not temporary:
+                                raise changed
+                            entries = [*entries, temporary]
+                        check(state, operation, entries)
+                        os.replace(recovery.target, operation.desired.target)
+                        flush_directory(operation.desired.target.parent)
+                    else:
+                        target = library / entries[0]["path"]
+                        target.unlink()
+                        flush_directory(target.parent)
+                if ordinal is not None:
+                    self.store.mark(plan_id, "reverted", ordinal)
             self.store.mark(plan_id, "rolled_back")
         return self.store.plan(plan_id)

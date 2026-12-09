@@ -6,17 +6,21 @@ import re
 import sqlite3
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from contextlib import contextmanager
 from copy import deepcopy
 from threading import Event, Lock, RLock, Thread
 from uuid import uuid4
 
+from ..config.file_service import CALL_AUDIENCE
+from ..config.proposals import PROPOSAL_STATES
+from ..capabilities import OFFSET, PAGE_100, capability
 from ..domain import JobStatus
 from ..errors import AgentError
-from ..intelligence import Native
+from ..intelligence import CHAT_DEFAULTS, Native
 from .chat_context import CHAT_TURN, OperatorTurn
 from .uploads import CHAT_ATTACHMENT_TOOLS, upload_path
-from ..store.store import encode
+from ..store.store import CHAT_TITLE_LIMIT, chat_excerpt, compact_chat_excerpts, encode
 
 
 INSTRUCTIONS = (
@@ -26,14 +30,18 @@ INSTRUCTIONS = (
     "first call setup_status and inspect_paths, then propose_service when there is enough evidence. Use the exact field names "
     "in its schema. Paths stated by the operator can be proposed for later verification. For TMM use only url and visible_root. "
     "To change an existing password, key or token, use propose_credential_rotation. "
-    "After the proposal succeeds, give the operator the proposal ID "
-    "and direct them to the WebUI or private-input command for credential entry. Check provided via get_setup_proposal. The operator reviews and "
-    "applies proposals separately. Never report queued or proposed actions as completed. Use inspect_uploads to identify attachments. For subtitles inspect inputs "
+    "{review_instructions} Check provided via get_setup_proposal. Never report queued or proposed actions as completed. Use inspect_uploads to identify attachments. For subtitles inspect inputs "
     "and existing video paths. Use propose_subtitles mappings with the input index, exact member, video and language. "
     "If available, queue_harness_goal delegates a multi-step objective to the configured planning harness. "
     "When the operator has confirmed the release and matching episode, use that evidence and avoid unrelated lookups. "
     "Do not guess when edition timing or episode mapping is uncertain. Return only a JSON object with a concise 'reply' string."
 )
+
+
+WEB_REVIEW = ("For credential entry and approval, direct the operator to the 去处理 link on the proposal or job card. "
+              "They enter credentials, review plans and approve proposals in the 工作台.")
+OPERATOR_REVIEW = ("After the proposal succeeds, give the operator the proposal ID and direct them to the WebUI "
+                   "or private-input command for credential entry. The operator reviews and applies proposals separately.")
 
 
 def parse_reply(data):
@@ -56,15 +64,15 @@ LIVE_LOCK = Lock()
 BOOT_ID = uuid4().hex
 LOCAL_ID_TOOLS = {"get_harness_goal", "get_job_status", "get_setup_proposal", "propose_service", "propose_credential_rotation",
                   "propose_subtitles", "queue_harness_goal", "submit_organization"}
-RESULT_STATUSES = {*JobStatus, "APPLIED", "SUPERSEDED", "QUEUED", "DISPATCHED"}
+RESULT_STATUSES = {*JobStatus, *PROPOSAL_STATES, "QUEUED", "DISPATCHED"}
 
 
 def process_owner():
     return f"{os.getpid()}:{BOOT_ID}"
 
 
-def validate_ids(session, turn):
-    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value) for value in (session, turn)):
+def validate_ids(*identifiers):
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value) for value in identifiers):
         raise AgentError("invalid_arguments", "Invalid chat session or turn identifier")
 
 
@@ -175,7 +183,7 @@ class ChatWorkers:
                     started.set_exception(exc)
                 raise
 
-        future = self.pool.submit(work)
+        future = self.pool.submit(copy_context().run, work)
         status, progress = started.result()
         if progress is not None:
             self.running[future] = progress
@@ -338,11 +346,15 @@ def event_result(tool, result):
     return summary
 
 
+def chat_backend_name(intelligence):
+    routing = intelligence.get("routing", {})
+    return routing.get("chat", intelligence.get("default")) if isinstance(routing, dict) else None
+
+
 def resolve_chat_backend(intelligence):
     """Return the selected settings or the reason chat cannot use them."""
-    routing = intelligence.get("routing", {})
     backends = intelligence.get("backends", {})
-    name = routing.get("chat", intelligence.get("default")) if isinstance(routing, dict) else None
+    name = chat_backend_name(intelligence)
     settings = backends.get(name) if isinstance(backends, dict) and isinstance(name, str) else None
     if not settings:
         return None, "not_configured"
@@ -352,12 +364,13 @@ def resolve_chat_backend(intelligence):
 
 
 def exchange(service, request, prior, progress):
-    settings, reason = resolve_chat_backend(service.config.data.get("intelligence", {}))
+    intelligence = service.config.data.get("intelligence", {})
+    settings, reason = resolve_chat_backend(intelligence)
     if reason == "not_configured":
         raise AgentError("configuration", "Configure a chat intelligence backend")
     if reason:
         raise AgentError("configuration", "Chat requires a model API backend. Use a Goal for an external harness")
-    settings = {"max_turns": 10, "max_tool_calls": 24, **settings}
+    settings = {**CHAT_DEFAULTS, **settings}
     context = {**request, "history": prior, "previous_steps": progress.record["steps"][-20:]}
     schemas = service.registry.schemas("chat")
     properties = {schema["name"]: schema["parameters"]["properties"] for schema in schemas}
@@ -404,6 +417,115 @@ def exchange(service, request, prior, progress):
         progress.emit("tool_finished", tool=tool, result=event_result(tool, result), steps=steps)
         return result if len(payload) <= 32000 else {"error": "use_smaller_page"}
 
-    native = Native(settings, invoke, schemas)
+    native = Native(settings, invoke, schemas, name=chat_backend_name(intelligence), purpose="chat",
+                    record=service.store.record_model_usage)
     with progress.keep_alive():
-        return native.exchange(context, INSTRUCTIONS, parse_reply, before_request=lambda: progress.emit("model_waiting"))
+        review = WEB_REVIEW if CALL_AUDIENCE.get() == "web" else OPERATOR_REVIEW
+        return native.exchange(context, INSTRUCTIONS.format(review_instructions=review), parse_reply,
+                               before_request=lambda: progress.emit("model_waiting"))
+
+
+def session_pattern(session):
+    validate_ids(session)
+    return f"chat:{session}:*"
+
+
+@contextmanager
+def edit_session(store, session):
+    pattern = session_pattern(session)
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM memory WHERE scope GLOB ? LIMIT 1", (pattern,)).fetchone():
+            raise AgentError("not_found", "Unknown chat session")
+        yield db
+
+
+class ChatSessions:
+    @capability("read", limit=PAGE_100, offset=OFFSET)
+    def list_chat_sessions(self, limit: int = 50, offset: int = 0, query: str = ""):
+        self.bounds(limit, offset, 100)
+        if not isinstance(query, str) or len(query) > 200:
+            raise AgentError("invalid_arguments", "Invalid session search")
+        with self.store.connect() as db:
+            compact_chat_excerpts(db)
+            db.create_function("excerpt", 1, chat_excerpt)
+            db.create_function("fold", 1, str.casefold)
+            title = "coalesce(title, excerpt(first_message))"
+            term = query.strip().casefold()
+            where = f"WHERE instr(fold({title}), ?)" if term else ""
+            rows = db.execute(f"""SELECT id, {title} AS title, last_activity, turn_count
+                                  FROM chat_sessions {where} ORDER BY last_activity DESC, id LIMIT ? OFFSET ?""",
+                              (*([term] if term else []), limit, min(offset, 2**63 - 1)))
+            return [dict(row) for row in rows]
+
+    @capability("read", limit=PAGE_100)
+    def get_chat_session(self, session: str, limit: int = 20, before: str | None = None):
+        validate_ids(session)
+        self.bounds(limit, 0, 100)
+        turns, active = [], None
+        tools = self.registry.names("chat")
+        with self.store.connect() as db:
+            db.execute("BEGIN")  # Page, cursor and active turn share a read snapshot.
+            params = [session]
+            where = "t.session=?"
+            if before is not None:
+                validate_ids(before)
+                cursor = db.execute("SELECT started, scope FROM chat_turns WHERE scope=?",
+                                    (f"chat:{session}:{before}",)).fetchone()
+                if cursor is None:
+                    raise AgentError("not_found", "Unknown chat page cursor")
+                where += " AND (t.started, t.scope) < (?, ?)"
+                params.extend(cursor)
+            source = "FROM chat_turns t JOIN memory m ON m.scope=t.scope"
+            for key, value, updated in db.execute(f"""SELECT t.scope, m.value, t.updated {source}
+                    WHERE t.session=? AND t.running ORDER BY t.started DESC""", (session,)):
+                record = json.loads(value)
+                if turn_status(self.store, key, record) == "running":
+                    active = {"id": key.rsplit(":", 1)[1], "request": record["request"], "updated": updated}
+                    where += " AND t.scope!=?"
+                    params.append(key)
+                    break
+            rows = db.execute(f"""SELECT t.scope, m.value, t.updated {source}
+                                  WHERE {where} ORDER BY t.started DESC, t.scope DESC LIMIT ?""",
+                              (*params, limit + 1))
+            more = False
+            for key, value, updated in rows:
+                if len(turns) == limit:
+                    more = True
+                    break
+                record = json.loads(value)
+                turns.append({"id": key.rsplit(":", 1)[1], "status": turn_status(self.store, key, record),
+                              "request": record["request"], "reply": record.get("reply"),
+                              "error": record.get("error"), "updated": updated, "events": record.get("events", []),
+                              "related": [step_summary(s, tools) for s in record.get("steps", [])]})
+        turns.reverse()
+        return {"id": session, "turns": turns, "active": active, "next_before": turns[0]["id"] if more else None}
+
+    @capability("mutate")
+    def rename_chat_session(self, session: str, title: str):
+        title = title.strip() if isinstance(title, str) else ""
+        if not 1 <= len(title) <= CHAT_TITLE_LIMIT or not title.isprintable():
+            raise AgentError("invalid_arguments", "Use a title of 1–80 printable characters")
+        with edit_session(self.store, session) as db:
+            db.execute("INSERT OR REPLACE INTO memory VALUES (?, ?, ?)",
+                       ("chat_title:" + session, json.dumps(title), time.time()))
+        return {"id": session, "title": title}
+
+    @capability("mutate")
+    def delete_chat_session(self, session: str):
+        pattern = session_pattern(session)
+        try:
+            with (self.store.lock(f"chat-admit-{session}", timeout=0),
+                  self.store.lock(f"chat-{session}", timeout=0), edit_session(self.store, session) as db):
+                for key, value in db.execute("SELECT scope, value FROM memory WHERE scope GLOB ? "
+                                             "AND json_extract(value, '$.status')='running'", (pattern,)):
+                    if turn_status(self.store, key, json.loads(value)) == "running":
+                        raise AgentError("invalid_state", "A turn is running in this session")
+                db.execute("DELETE FROM memory WHERE scope GLOB ? OR scope IN (?, ?)",
+                           (pattern, "chat_history:" + session, "chat_title:" + session))
+                self.store._audit(db, session, "delete_chat_session")
+        except AgentError as exc:
+            if exc.code == "busy":
+                raise AgentError("invalid_state", "A turn is running in this session") from exc
+            raise
+        return {"id": session}
