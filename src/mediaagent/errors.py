@@ -1,4 +1,14 @@
+import json
 from enum import StrEnum
+from functools import cache
+from pathlib import Path
+
+
+@cache
+def settings_catalog():
+    """Shared field labels and diagnostics used by settings and integration errors."""
+    path = Path(__file__).parent / "interfaces/web/static/settings-catalog.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 class ErrorCode(StrEnum):
@@ -22,6 +32,7 @@ class ErrorCode(StrEnum):
     DOWNLOAD_FAILED = "download_failed"
     DOWNLOAD_TIMEOUT = "download_timeout"
     DUPLICATE_MEDIA = "duplicate_media"
+    QBITTORRENT_FILE_MISSING = "qbittorrent_file_missing"
     FILE_UNAVAILABLE = "file_unavailable"
     SIZE_CHANGED = "size_changed"
     EMPTY_COLLECTION = "empty_collection"
@@ -36,6 +47,7 @@ class ErrorCode(StrEnum):
     INVALID_PATH = "invalid_path"
     INVALID_STATE = "invalid_state"
     INVALID_SUBTITLE = "invalid_subtitle"
+    HARDLINK_CROSS_MOUNT = "hardlink_cross_mount"
     IO_ERROR = "io_error"
     MISSING_DEPENDENCY = "missing_dependency"
     NOT_FOUND = "not_found"
@@ -60,6 +72,7 @@ class ErrorCode(StrEnum):
     TARGET_CHANGED = "target_changed"
     TARGET_CONFLICT = "target_conflict"
     TEMPORARY_CONFLICT = "temporary_conflict"
+    TMM_BUSY = "tmm_busy"
     TMM_PENDING = "tmm_pending"
     UNMAPPED_DOWNLOAD = "unmapped_download"
     UNSAFE_PATH = "unsafe_path"
@@ -68,9 +81,20 @@ class ErrorCode(StrEnum):
 
 
 class AgentError(Exception):
-    def __init__(self, code: ErrorCode | str, message: str):
+    def __init__(self, code: ErrorCode | str, message: str, *, details=None):
         super().__init__(message)
+        self.details = details
         self.code = ErrorCode(code)
+
+
+class HardlinkCrossMount(AgentError):
+    def __init__(self, source_root, library, *, exdev=False):
+        cause = "创建硬链接时系统返回 EXDEV。" if exdev else "预检发现两端的挂载 ID 不同。"
+        super().__init__(ErrorCode.HARDLINK_CROSS_MOUNT,
+                         f"下载源 {source_root}，媒体库 {library}。{cause}"
+                         "硬链接要求源文件和媒体库在同一个挂载中。请将共同的上级目录整体可写挂载到容器。"
+                         "若已整体挂载，请确认两端位于同一文件系统。使用 Btrfs 时还须位于同一子卷。"
+                         '也可改用软链接（[library] link_mode = "symlink"）。')
 
 
 class SettingError(AgentError):

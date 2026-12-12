@@ -7,12 +7,14 @@ scan() and run_scheduled_scans() from DownloadService, and the job step handlers
 the planning, library and download services.
 """
 
+import time
 from contextlib import contextmanager
+from dataclasses import replace
 from xml.etree.ElementTree import ParseError
 
 from ..capabilities import capability
 from ..config import AgentError
-from ..domain import Job, JobStatus
+from ..domain import Job, JobStatus, JobStep
 from ..errors import ErrorCode
 from .uploads import cleanup_uploads
 from ..jobs.job_steps import STEPS, Transition, failed_step
@@ -86,7 +88,8 @@ class WorkerService:
         return result
 
     def _step(self, job):
-        Transition(JobStatus.RUNNING, job.step, job.plan_id, attempts=job.attempts).save(self.store, job.id)
+        details = {"scrape_wait_since": job.scrape_wait_since} if job.scrape_wait_since is not None else None
+        Transition(JobStatus.RUNNING, job.step, job.plan_id, attempts=job.attempts, error_details=details).save(self.store, job.id)
         handler = STEPS.get(job.step)
         if handler is None:
             raise AgentError(ErrorCode.INVALID_STATE, f"Job step cannot be run: {job.step}")
@@ -108,9 +111,13 @@ class WorkerService:
                 if record["updated"] != updated:
                     continue  # Another worker or the operator advanced this job.
                 job = Job.from_record(record)
+                if job.step == JobStep.SCRAPE and job.scrape_wait_since is None:
+                    job = replace(job, scrape_wait_since=time.time())
                 try:
                     self._step(job)
                 except (AgentError, OSError, ValueError, KeyError, TypeError, ParseError) as exc:
-                    failed_step(job, exc).save(self.store, job.id)
+                    failed_step(job, exc, self).save(self.store, job.id)
                 results.append(self.store.job(job_id))
+        with collect_busy(errors, event="scrape_test"):
+            self.run_queued_scrape_tests()
         return results

@@ -6,8 +6,16 @@ import re
 import tomllib
 from dataclasses import dataclass
 
-from ..errors import AgentError
+from ..errors import AgentError, settings_catalog
 from ..integrations.http import HTTP
+
+
+SETTINGS_CATALOG = settings_catalog()
+VALIDATION_MESSAGES = {
+    "anidb_port": "AniDB 本地端口须在 1 至 65535 之间。",
+    "positive_timeout": "超时时间须大于零。",
+}
+LIBRARY_MESSAGES = SETTINGS_CATALOG["libraryMessages"]
 
 
 DEPLOYMENT = frozenset({"state", "web", "mcp", "goal_mcp", "goals", "pathspace"})
@@ -31,11 +39,19 @@ class Setting:
             return "confirm" if audience in {"operator", "web"} else "propose_only"
         return self.tier
 
+    def owning_table(self, path):
+        """Group fixed settings under their root and named objects under their instance."""
+        parent = self.path[:-1]
+        depth = max((i + 1 for i, part in enumerate(parent) if part == "*"),
+                    default=len(parent) if self.path[-1] == "*" else 1)
+        return display(path[:depth])
+
     @property
     def restart(self):
         return self.deployment
 
 
+TMM_PENDING_MINUTES = 10
 MODEL_DEFAULTS = {"provider": "openai", "context_chars": 16000, "request_timeout": 30, "max_tokens": 1500,
                   "deadline": 120, "max_tool_calls": 12, "max_turns": 6}
 CHAT_DEFAULTS = {"max_turns": 10, "max_tool_calls": 24}
@@ -65,15 +81,47 @@ MODEL_PRESETS = {p.id: p for p in (
     ModelPreset("custom", "自定义（OpenAI 兼容）", "openai", None),
 )}
 
+
+def backend_selection(intelligence, task):
+    """Resolve a task route and retain its source for status and setup."""
+    route = intelligence.get("routing", {}).get(task)
+    if route:
+        return {"name": route, "source": "route"}
+    if default := intelligence.get("default"):
+        return {"name": default, "source": "default"}
+    backends = intelligence.get("backends", {})
+    if len(backends) == 1:
+        name, backend = next(iter(backends.items()))
+        if backend.get("type") == "model_api":
+            return {"name": name, "source": "only_backend"}
+    return {"name": None, "source": None}
+
+
+def model_provider(settings):
+    if "url" in settings or "url_env" in settings:
+        return settings.get("provider", MODEL_DEFAULTS["provider"])
+    preset = MODEL_PRESETS.get(settings.get("preset"))
+    return settings.get("provider", preset.provider if preset else MODEL_DEFAULTS["provider"])
+
+
+def default_model_url(settings):
+    if "preset" in settings:
+        preset = MODEL_PRESETS.get(settings["preset"])
+        if preset is None:
+            raise AgentError("configuration", "未知模型预设（preset）。")
+        return preset.url
+    return MODEL_URLS.get(model_provider(settings))
+
+
 CATALOG = {}
 
 
-def register(section, names, kind=str, tier="direct", *, credential=False):
+def register(section, names, kind=str, tier="direct", *, credential=False, deployment=None):
     for name in names.split():
         path = tuple(filter(None, (section + "." + name).split(".")))
-        deployment = path[0] in DEPLOYMENT
-        access = "read_only" if deployment else tier
-        CATALOG[path] = Setting(path, kind, access, deployment, credential)
+        is_deployment = path[0] in DEPLOYMENT if deployment is None else deployment
+        access = "read_only" if is_deployment else tier
+        CATALOG[path] = Setting(path, kind, access, is_deployment, credential)
 
 
 def credentials(section, names):
@@ -85,11 +133,12 @@ register("state", "path")
 for listener in ("web", "mcp", "goal_mcp"):
     register(listener, "bind tls_certificate tls_key")
     register(listener, "port", int)
-    register(listener, "allowed_hosts", list)
+register("web", "allowed_hosts", list, tier="confirm", deployment=False)
+register("web", "https_reverse_proxy", bool, tier="confirm", deployment=False)
 register("web", "allow_insecure_http", bool)
 register("web", "locked", list)
 for listener in ("mcp", "goal_mcp"):
-    register(listener, "allowed_origins", list)
+    register(listener, "allowed_origins allowed_hosts", list)
 credentials("mcp", "token")
 register("goals", "default mcp_url")
 register("goals.backends.*", "url")
@@ -102,6 +151,8 @@ register("pathspace.roots.*", "path marker storage")
 register("sources", "*", tier="verified")
 register("mount_markers", "*", tier="verified")
 register("library", "path", tier="verified")
+register("library", "libraries exceptions", list)
+register("library.defaults", "movie tv")
 register("library", "language link_mode")
 register("library", "seed_nfo", bool)
 register("recognition", "verify")
@@ -130,9 +181,9 @@ credentials("qbittorrent.*", "username password")
 register("tmm", "visible_root")
 register("tmm", "executable", tier="read_only")
 register("tmm", "request_timeout timeout", float)
+register("tmm", "pending_wait_minutes", int)
 credentials("tmm", "key")
 register("plex", "visible_root")
-register("plex.sections", "tv movie", int)
 credentials("plex", "token")
 for section in ("tmdb", "resource_source"):
     register(section, "url url_env", tier="verified")
@@ -174,6 +225,35 @@ def key_parts(key):
 def lookup(path):
     return next((entry for pattern, entry in CATALOG.items() if len(path) == len(pattern)
                  and all(a == "*" or a == b for a, b in zip(pattern, path))), None)
+
+
+# Where the WebUI shows each setting, so chat can name settings the way the settings pages do.
+# The settings pages import the same page names, field labels and sections from this catalog.
+SETTINGS_PAGES = SETTINGS_CATALOG["settingsPages"]
+SETTINGS_SECTIONS = {page: tuple(prefixes) for page, prefixes in SETTINGS_CATALOG["sections"].items()}
+FIELD_LABELS = SETTINGS_CATALOG["fieldLabels"]
+
+
+def setting_page(key):
+    matches = ((len(prefix), page) for page, prefixes in SETTINGS_SECTIONS.items()
+               for prefix in prefixes if key == prefix or key.startswith(prefix + "."))
+    return max(matches, key=lambda match: match[0], default=(0, None))[1]
+
+
+def setting_label(key):
+    """Name a displayed setting key as 「设置 → page → field」, or None when no settings page shows it."""
+    page = setting_page(key) if isinstance(key, str) else None
+    if page is None:
+        return None
+    field = key.split(".")[-1]
+    if key.startswith("intelligence.fallback."):
+        caption = FIELD_LABELS["fallback"] + " · " + key.removeprefix("intelligence.fallback.")
+    elif key.startswith(("sources.", "mount_markers.")):
+        group, _, name = key.partition(".")
+        caption = FIELD_LABELS[group] + " · " + name
+    else:
+        caption = FIELD_LABELS.get(key) or FIELD_LABELS.get(field) or FIELD_LABELS.get(field + "_file") or field
+    return f"设置 → {SETTINGS_PAGES[page]} → {caption}"
 
 
 def entries(data, *, missing=False):

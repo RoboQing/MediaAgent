@@ -7,6 +7,7 @@ from urllib.parse import urlencode, urlsplit
 from ...errors import AgentError
 from ...domain import MEDIA, VIDEO
 from ...paths.pathspace import PathSpace
+from ...paths.topology import absolute
 from ..http import HTTP, endpoint, secret
 
 
@@ -31,6 +32,11 @@ def selected_media(entry):
     if type(index) is not int or index < 0 or type(entry.get("size")) is not int or entry["size"] < 0:
         raise AgentError("invalid_download_data", "Invalid torrent file index or size")
     return True
+
+
+def reported_file_path(save, name):
+    """The downloader's path for display, using its own path syntax after mapping succeeds."""
+    return str(absolute(save).joinpath(name.replace("\\", "/")))
 
 
 def completion_snapshot(instance, torrent, entries):
@@ -65,6 +71,9 @@ class QBittorrent:
             if response.strip() != b"Ok.":
                 raise AgentError("authentication", f"qBittorrent login failed: {name}")
 
+    def session_secrets(self):
+        return [cookie.value for cookie in getattr(self.http, "cookies", ())]
+
     def api_version(self):
         """The Web API version as read with this client's session, which confirms API access."""
         response = self.http.request("/api/v2/app/webapiVersion", headers=self.headers)
@@ -88,6 +97,10 @@ class QBittorrent:
                                     headers=self.headers)
         if payload.strip() != b"Ok.":
             raise AgentError("download_failed", "qBittorrent did not accept the authorized download")
+
+    def default_save_path(self):
+        preferences = self.http.json("/api/v2/app/preferences", headers=self.headers)
+        return preferences.get("save_path") if isinstance(preferences, dict) else None
 
     def torrents(self, **query):
         if self.category:
@@ -129,13 +142,16 @@ class QBittorrent:
         if not isinstance(files, list):
             raise AgentError("invalid_download_data", "Expected torrent files")
         entries = []
+        reported_paths = {}
         for index, file in enumerate(files):
             if not selected_media(file):
                 continue
             root, path = self.map(torrent["save_path"], file["name"])
+            file_index = file.get("index", index)
+            reported_paths[file_index] = reported_file_path(torrent["save_path"], file["name"])
             entries.append({"root": root, "path": path, "size": file["size"],
-                            "index": file.get("index", index)})
+                            "index": file_index})
         if len({entry["index"] for entry in entries}) != len(entries):
             raise AgentError("invalid_download_data", "Duplicate torrent file index")
         if any(Path(entry["path"]).suffix.lower() in VIDEO for entry in entries):
-            return completion_snapshot(self.name, torrent, entries)
+            return {**completion_snapshot(self.name, torrent, entries), "reported_paths": reported_paths}

@@ -23,7 +23,11 @@ flowchart LR
 | `verify` | 确认 Plex 已按路径和 TMDB GUID 收录全部条目 | — |
 | `done` | 结束 | — |
 
-通过 `notify`、同步、扫描或 `goal` 创建的任务从 `plan` 开始；授权下载从 `download` 开始。
+未配置 TMM 时，任务跳过刮削。未配置 Plex 时，任务跳过刷新和收录核验。网页任务详情和 `jobs status` 的 `body.step_notes` 会记录跳过原因，其余步骤照常执行。
+
+已完成的下载通知、扫描和手动整理从 `plan` 开始。刚添加的下载从 `added_wait` 开始，授权下载从 `download` 开始。
+
+首次创建 Web 管理员时，如果既没有任务也没有自动化设置，下载同步会等待确认，期间不会因轮询下载器而创建任务。完成设置引导，或打开「下载完成后自动整理」（CLI：`mediaagent config set automation.sync_downloads true`）即可解除等待。[自动化与审批](../guides/automation-and-approval.md)
 
 ## 状态
 
@@ -78,18 +82,24 @@ stateDiagram-v2
 
 自动执行的 `apply` 新建链接，也会按配置补写缺少的作品种子 NFO。遇到需要覆盖、替换或删除的操作，任务回到 `NEEDS_APPROVAL`；遇到冲突，任务回到 `plan` 步骤的 `NEEDS_INPUT`。
 
+设置变化导致待批准整理方案过期时，无法再批准旧方案。在网页任务详情点「按当前设置重新生成整理方案」，或用 `mediaagent jobs replan JOB_ID`，再核对新计划。部分执行、正在撤回或被其他任务占用的计划，要先处理原任务。
+
+批准预演任务只会记录 `DRY_RUN`。直接执行 `mediaagent apply PLAN_ID` 时，只要有一个关联任务的生效执行方式是 `dry_run`，就会拒绝建链。需要实跑时，提交执行方式为 `apply` 的任务并审阅新计划。
+
 ## 自动重试
 
 下表中的间隔是最短等待时间。任务到期后由常驻服务取出，实际开始时间还取决于轮询间隔、当前轮次的耗时和队列长度。
 
 | 错误 | 处理 |
 |---|---|
-| `remote_unavailable`、`remote_error`、`backend_waiting`、`plex_pending`、`download_changed`、`scrape_failed`、`configuration_changed`、`busy`、`io_error` | 进入 `WAITING_EVENT`，间隔从 2 秒起逐次翻倍；最多尝试 8 次（即重试 7 次，最长间隔约 2 分钟），仍失败则任务失败 |
+| `verify` 步骤的可重试错误（含 `plex_pending`） | 最多尝试 8 次，然后停在 `NEEDS_INPUT`（还差一步）。点「重新核验」或运行 `mediaagent jobs resume JOB_ID` 后继续 |
+| `remote_unavailable`、`remote_error`、`backend_waiting`、`download_changed`、`scrape_failed`、`configuration_changed`、`busy`、`io_error` | 进入 `WAITING_EVENT`，间隔从 2 秒起逐次翻倍；最多尝试 8 次（即重试 7 次，最长间隔约 2 分钟），仍失败则任务失败 |
 | `storage_unavailable` | 同样退避（间隔最长约 4 分钟），但不限次数，存储恢复后继续 |
 | `remote_quota` | 最早在 30 分钟后重试，不限次数，也不计入重试次数 |
 | `plan` 步骤的 `decision_budget`、`invalid_decision` | 重试一次，仍失败则 `NEEDS_INPUT` |
 | `plan` 步骤的 `invalid_mapping` | `NEEDS_INPUT` |
 | `apply` 步骤的 `duplicate_media`、`target_conflict` | 回到 `plan` 步骤，`NEEDS_INPUT` |
+| `hardlink_cross_mount` | 等待人工处理。按任务步骤修正挂载、续跑或撤回部分执行的计划。[无法新建硬链接](../guides/troubleshooting.md#无法新建硬链接) |
 | `apply` 步骤的 `permission_denied` | `NEEDS_APPROVAL`，等待人工批准 |
 | `scrape` 步骤的 `scrape_failed`（重试用尽）、`scrape_unresolved` | `NEEDS_INPUT`，修正后 `jobs resume` 会重新提交 TMM |
 | 其他错误 | `FAILED` |
@@ -101,7 +111,8 @@ stateDiagram-v2
 | `mediaagent jobs list` | 列出任务（`--limit`、`--offset` 分页） |
 | `mediaagent jobs pending` | 列出 `NEEDS_APPROVAL` 和 `NEEDS_INPUT` 两类待处理任务 |
 | `mediaagent jobs status JOB_ID` | 查看任务详情、识别过程和警告 |
-| `mediaagent jobs resume JOB_ID --approve` | 批准等待批准的任务 |
+| `mediaagent jobs show JOB_ID` | 查看待复核文件、逐行版本和计划是否过期 |
+| `mediaagent jobs resume JOB_ID --approve --plan PLAN_ID` | 批准等待批准的任务 |
 | `mediaagent jobs resume JOB_ID --mappings FILE` | 在规划步骤提供人工映射 |
 | `mediaagent jobs resume JOB_ID` | 让 `NEEDS_INPUT`、`WAITING_EVENT` 或 `FAILED` 的任务从当前步骤重新执行 |
 | `mediaagent jobs approve JOB_ID...` | 逐个批准 `NEEDS_APPROVAL` 任务，`NEEDS_INPUT` 项返回 `invalid_state` |

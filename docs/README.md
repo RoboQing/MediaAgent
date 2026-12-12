@@ -8,7 +8,7 @@
 
 - [部署](getting-started/deploy.md)：准备条件、部署包与源码构建、目录与挂载、Compose 服务
 - [首次配置](getting-started/first-configuration.md)：模型、下载器、TMDB、TMM 与 Plex、凭据录入，以及通过聊天生成配置
-- [第一次整理](getting-started/first-run.md)：只看计划、预演任务、小范围实际执行与撤回
+- [第一次整理](getting-started/first-run.md)：图解首次设置、核对影片与查看演练结果；另见[命令行演练、实际执行与撤回](getting-started/first-run-cli.md)
 - [WebUI 入门](getting-started/webui.md)：首次登录、三块导航和[WebUI 与 CLI 对照](getting-started/webui.md#webui-与-cli-对照)
 
 ## 指南

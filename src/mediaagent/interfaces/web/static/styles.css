@@ -102,7 +102,7 @@ button:disabled { cursor: wait; color: var(--muted); background: var(--ground); 
 .volume-title { margin-bottom: .25rem; }
 .volume-title .icon { color: var(--muted); }
 .capacity b { margin-left: .35rem; color: var(--ink); }
-.counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 1rem -.4rem 0; }
+.counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); margin: 1rem -.4rem 0; }
 .counts a { padding: .3rem .9rem; border-left: 1px solid var(--line); display: flex; flex-direction: column; }
 .counts a:first-child { border: 0; }
 .counts a:hover { background: var(--wash); }
@@ -194,6 +194,11 @@ dialog::backdrop { background: rgb(18 43 47 / 52%); }
 .chat-progress li + li { margin-top: .22rem; }
 .progress-done { color: var(--accent); }
 .progress-error { color: #a63732; font-weight: bold; }
+.progress-neutral { color: var(--muted); }
+.chat-activity { display: flex; align-items: baseline; gap: .45rem; margin: .65rem 0 0; font-size: .9rem; }
+.chat-activity:empty { display: none; }
+.chat-steps details { margin-top: .5rem; }
+.chat-steps summary { cursor: pointer; font-size: .85rem; color: var(--muted); }
 .progress-spinner {
   width: .8em; height: .8em; border: 2px solid var(--line); border-top-color: var(--accent);
   border-radius: 50%; animation: chat-spin 1s linear infinite;
@@ -298,18 +303,24 @@ dialog::backdrop { background: rgb(18 43 47 / 52%); }
 .review-links [aria-current] { font-weight: 650; border-bottom: 2px solid var(--accent); }
 .review-table { table-layout: fixed; margin-top: .65rem; }
 .review-table small, .review-table code { display: block; }
+.mobile-plan-info { display: none; }
 .review-table td { vertical-align: top; white-space: pre-wrap; }
 .review-page select, .review-page input:not([type="checkbox"]) { font: inherit; max-width: 100%; }
 .review-page pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-page summary { color: var(--accent); }
 @media (max-width: 48rem) {
   .review-table, .review-table tbody, .review-table tr { display: block; width: 100%; }
+  .mobile-plan-info { display: inline; }
+  .review-table th .inline-info { display: none; }
   .review-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .review-table tr { padding-block: .65rem; border-top: 1px solid var(--line); }
   .review-table td { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: .6rem; border: 0; padding: .25rem 0; }
   .review-table td::before { content: attr(data-label); color: var(--muted); }
   .review-table input[type="checkbox"] { justify-self: start; }
 }
+.review-table .row-note { margin: 0; }
+.review-table .row-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; white-space: normal; }
+.review-table .row-actions:empty { display: none; }
 .review-counts, .review-stages { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
 .review-counts dd { margin: 0; font-size: 1.45rem; font-variant-numeric: tabular-nums; }
 .review-stages { padding: 0; list-style: none; color: var(--muted); }
@@ -332,3 +343,61 @@ dialog::backdrop { background: rgb(18 43 47 / 52%); }
   .browse-page .field select { width: 100%; }
 }
 .review-stages .passed::before { content: '✓ '; color: var(--accent); }
+
+/* The navigation stays reachable on long pages; anchored targets clear it. */
+.topbar { position: sticky; top: 0; z-index: 20; }
+html { scroll-padding-top: 3.5rem; }
+.row-link { cursor: pointer; }
+.row-link:hover td { background: var(--wash); }
+.row-link a:not(.button-link) { display: block; }
+.explanation { margin-block: 1rem; padding: .9rem 1rem; border-inline-start: 3px solid #b5523f; background: #fbf3f1; border-radius: .35rem; }
+.explanation.waiting { border-color: var(--muted); background: var(--ground); }
+.explanation h3 { font-size: .95rem; margin: .7rem 0 .2rem; }
+.explanation h3:first-child { margin-top: 0; }
+.explanation ul { margin: .2rem 0; padding-inline-start: 1.3rem; }
+.explanation.compact { margin: 0; padding: 0; border: 0; background: none; white-space: normal; }
+.explanation-links { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-top: .8rem; }
+.button-link {
+  display: inline-flex; align-items: center; padding: .4rem .85rem; border: 1px solid var(--accent);
+  border-radius: .4rem; text-decoration: none; font-weight: 600;
+}
+.button-link:hover { background: var(--wash); text-decoration: none; }
+.job-status { margin-top: .35rem; }
+.job-actions { min-height: 2.6rem; margin-block: .9rem .4rem; }
+.danger-actions { margin-top: .9rem; padding-top: .7rem; border-top: 1px dashed var(--line); }
+.danger-actions p { margin-bottom: .5rem; }
+.danger-actions button + button { margin-inline-start: .6rem; }
+.danger { color: #8a2c1f; border-color: #d9a79d; }
+.danger:hover { background: #faece8; }
+.action-feedback { min-height: 1.8rem; margin-block: .5rem; }
+.technical { margin-top: 1rem; font-size: .88rem; }
+.technical dl { margin: .4rem 0 0; }
+.technical dl > div { display: flex; flex-wrap: wrap; gap: .2rem .6rem; }
+.technical dd { margin: 0; }
+.setting-target { outline: 3px solid #268975; outline-offset: 4px; border-radius: .35rem; }
+
+.review-table .expanded-row > td { display: table-cell; white-space: normal; }
+.review-table .expanded-row > td::before { content: none; }
+@media (max-width: 48rem) {
+  .review-table .expanded-row > td { display: block; }
+}
+
+.job-actions .rollback-preview { flex-basis: 100%; }
+
+.inline-info { position: relative; display: inline-flex; vertical-align: middle; }
+.inline-info > button {
+  vertical-align: middle; padding: 0 .2em; min-width: 1.6rem; min-height: 1.6rem;
+  line-height: 1; font-weight: 600; color: var(--accent); background: transparent; border: 0;
+}
+.inline-info [role="tooltip"] {
+  position: absolute; z-index: 3; top: 100%; left: 0; width: min(18rem, 49vw);
+  border: 1px solid var(--line); border-radius: .35rem; padding: .45rem .6rem;
+  text-align: start; font-size: .9rem; font-weight: 400; line-height: 1.5;
+  white-space: normal; color: var(--ink); background: var(--wash);
+}
+.inline-info.end [role="tooltip"] { right: 0; left: auto; }
+.inline-info.above [role="tooltip"] { bottom: 100%; top: auto; }
+
+.panel:has(> .list-scrape-hint) ~ .panel > .list-scrape-hint { display: none; }
+
+.list-updates { position: sticky; bottom: 1rem; z-index: 1; }

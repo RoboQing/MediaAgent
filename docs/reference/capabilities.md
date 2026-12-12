@@ -22,25 +22,33 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 ## 副作用
 
 - 只读（`read`）：只读取状态或外部信息。
-- 提议（`propose`）：记录计划、提案或任务，等待批准或按配置的策略执行。
+- 提议（`propose`）：记录整理方案、提案或任务，等待批准或按配置的策略执行。
 - 变更（`mutate`）：改动文件、外部服务或已生效的配置。
 
 ## 总览
 
 | 能力 | 副作用 | operator | web | mcp | chat | planner | goal |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| [`adopt_download_folder`](#adopt_download_folder) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`apply_plan`](#apply_plan) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`apply_subtitle_plan`](#apply_subtitle_plan) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`approve_goal_proposal`](#approve_goal_proposal) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`approve_jobs`](#approve_jobs) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`approve_setup`](#approve_setup) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`browse_storage`](#browse_storage) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`cancel_task`](#cancel_task) | 变更 | ✓ | ✓ | ✓ |  |  |  |
+| [`change_library`](#change_library) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`chat`](#chat) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`check_links`](#check_links) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`compare_episode_titles`](#compare_episode_titles) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
+| [`confirm_recognition`](#confirm_recognition) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`confirm_tmm_path`](#confirm_tmm_path) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`create_harness_goal`](#create_harness_goal) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`create_plan`](#create_plan) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`delete_chat_session`](#delete_chat_session) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`detect_plex_paths`](#detect_plex_paths) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`detect_qbit_mappings`](#detect_qbit_mappings) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`detect_services`](#detect_services) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`discard_setup`](#discard_setup) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`discard_upload`](#discard_upload) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`discover_subtitles`](#discover_subtitles) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
@@ -51,6 +59,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`get_episode_group`](#get_episode_group) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`get_episode_groups`](#get_episode_groups) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`get_episodes`](#get_episodes) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
+| [`get_guide_state`](#get_guide_state) | 只读 |  | ✓ |  |  |  |  |
 | [`get_harness_goal`](#get_harness_goal) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`get_job_status`](#get_job_status) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`get_plan`](#get_plan) | 只读 | ✓ | ✓ | ✓ |  |  |  |
@@ -64,11 +73,13 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`inspect_collection`](#inspect_collection) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`inspect_download`](#inspect_download) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`inspect_download_files`](#inspect_download_files) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`inspect_library_folders`](#inspect_library_folders) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`inspect_movie`](#inspect_movie) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`inspect_paths`](#inspect_paths) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`inspect_qbit_paths`](#inspect_qbit_paths) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`inspect_series`](#inspect_series) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`inspect_subtitle_inputs`](#inspect_subtitle_inputs) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
+| [`inspect_tmm_source`](#inspect_tmm_source) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`inspect_uploads`](#inspect_uploads) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`library_search`](#library_search) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`list_audit`](#list_audit) | 只读 | ✓ | ✓ |  |  |  |  |
@@ -77,8 +88,10 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`list_downloads`](#list_downloads) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`list_goals`](#list_goals) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`list_jobs`](#list_jobs) | 只读 | ✓ | ✓ | ✓ |  |  |  |
+| [`list_libraries`](#list_libraries) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`list_pending_approvals`](#list_pending_approvals) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`list_pending_items`](#list_pending_items) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`list_plex_sections`](#list_plex_sections) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`list_seasons`](#list_seasons) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`list_setup_proposals`](#list_setup_proposals) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`list_sources`](#list_sources) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
@@ -95,16 +108,20 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`propose_credential_rotation`](#propose_credential_rotation) | 提议 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`propose_service`](#propose_service) | 提议 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`propose_subtitles`](#propose_subtitles) | 提议 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`qbit_mapping_keys`](#qbit_mapping_keys) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`queue_harness_goal`](#queue_harness_goal) | 提议 | ✓ | ✓ |  | ✓ |  |  |
 | [`refresh_library`](#refresh_library) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`refresh_model_prices`](#refresh_model_prices) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`rename_chat_session`](#rename_chat_session) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`replan_job`](#replan_job) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`resume_task`](#resume_task) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`rollback`](#rollback) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`rollback_setup`](#rollback_setup) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`run_worker_once`](#run_worker_once) | 变更 | ✓ |  |  |  |  |  |
+| [`save_plex_libraries`](#save_plex_libraries) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`scan`](#scan) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`scrape_media`](#scrape_media) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`scrape_test_status`](#scrape_test_status) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`search_metadata`](#search_metadata) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`search_resources`](#search_resources) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`settings_check`](#settings_check) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
@@ -113,6 +130,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`settings_show`](#settings_show) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`settings_update`](#settings_update) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`setup_status`](#setup_status) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
+| [`skip_scrape`](#skip_scrape) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`start_chat`](#start_chat) | 提议 | ✓ | ✓ |  |  |  |  |
 | [`storage_status`](#storage_status) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`submit_downloads`](#submit_downloads) | 变更 | ✓ | ✓ |  |  |  |  |
@@ -121,23 +139,41 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`subtitle_inventory`](#subtitle_inventory) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`suggest_mounts`](#suggest_mounts) | 只读 | ✓ | ✓ |  | ✓ |  |  |
 | [`sync`](#sync) | 提议 | ✓ | ✓ | ✓ |  |  |  |
+| [`task_list_versions`](#task_list_versions) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`test_backend`](#test_backend) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`test_service`](#test_service) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`test_tmm_scrape`](#test_tmm_scrape) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`tick`](#tick) | 变更 | ✓ |  |  |  |  |  |
+| [`update_guide_state`](#update_guide_state) | 变更 |  | ✓ |  |  |  |  |
 | [`usage_summary`](#usage_summary) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`validate_plan`](#validate_plan) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`verify_library`](#verify_library) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`verify_path_sample`](#verify_path_sample) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`web_overview`](#web_overview) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`web_shell_status`](#web_shell_status) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`worker_busy`](#worker_busy) | 只读 | ✓ | ✓ |  |  |  |  |
 
 ## 能力
+
+### `adopt_download_folder`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：保存下载目录，可同时保存对应的 qBittorrent 路径。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `path` | `string` | 是 |  |
+| `instance` | `string` | 否 |  |
+| `remote` | `string` | 否 |  |
+| `expected_revision` | `string` | 否 |  |
 
 ### `apply_plan`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：执行指定的整理或链接转换计划。
+- 说明：执行指定的整理或链接转换方案。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -147,7 +183,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：执行字幕计划，把已核对的字幕复制到目标视频旁。
+- 说明：执行字幕整理方案，把已核对的字幕复制到目标视频旁。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -176,6 +212,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `job_ids` | `array<string>` | 是 | `{"minItems": 1}` |
 | `expected_plan_ids` | `object` | 否 |  |
+| `expected_executions` | `object` | 否 |  |
 
 ### `approve_setup`
 
@@ -188,6 +225,16 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `proposal_id` | `string` | 是 |  |
 
+### `browse_storage`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：列出可选文件夹，或预览指定文件夹中的子目录和视频。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `path` | `string` | 否 |  |
+
 ### `cancel_task`
 
 - 副作用：变更（`mutate`）
@@ -197,6 +244,20 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `job_id` | `string` | 是 |  |
+
+### `change_library`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：管理媒体库及默认去向。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `action` | `string` | 是 |  |
+| `name` | `string` | 是 |  |
+| `value` | `string` | 否 |  |
+| `kind` | `string` | 否 |  |
+| `folder` | `string` | 否 |  |
 
 ### `chat`
 
@@ -239,7 +300,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：分页检查符号链接，并对照已执行的计划报告失效或发生变化的链接。
+- 说明：分页检查符号链接，并对照已执行的整理方案报告失效或发生变化的链接。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -259,6 +320,32 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `alternate_language` | `string` | 否 |  |
 | `limit` | `integer` | 否 | `{"maximum": 50, "minimum": 1}` |
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
+
+### `confirm_recognition`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：按原样确认文件的建议识别结果，与提交不变的映射相同。expected_plan_id 须使用 get_job_status 返回的 review_version；indices 省略时确认全部可确认的文件（见 confirmable）。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `job_id` | `string` | 是 |  |
+| `expected_plan_id` | `string` | 否 |  |
+| `indices` | `array<integer>` | 否 | `{"items": {"minimum": 0, "type": "integer"}, "maxItems": 2000, "minItems": 1}` |
+
+### `confirm_tmm_path`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：检查 TMM 写入的 NFO 后启用文件夹刮削，或恢复扫描所有数据源。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `movie` | `string` | 否 |  |
+| `tv` | `string` | 否 |  |
+| `clear` | `boolean` | 否 |  |
+| `expected_revision` | `string` | 否 |  |
 
 ### `create_harness_goal`
 
@@ -301,7 +388,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：提议（`propose`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：根据源文件引用和可选的人工映射生成整理计划。
+- 说明：根据源文件引用和可选的人工映射生成整理方案。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -340,6 +427,35 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `session` | `string` | 是 |  |
+
+### `detect_plex_paths`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`、`mcp`、`chat`
+- 说明：读取各媒体库所选 Plex 分区中已收录文件的路径和大小，在本地媒体库中核对最长的相对路径。所有匹配文件指向同一前缀时，返回 Plex 媒体库根和匹配文件数。前缀冲突时列出各自的示例。检测只读，每次整理任务仍会核对本次文件的收录情况。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `sections` | `object` | 否 |  |
+
+### `detect_qbit_mappings`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`、`mcp`、`chat`
+- 说明：按已完成种子的文件路径和大小检测下载源映射。至少匹配 3 个各不小于 1 MiB 的非样片视频才标为可信。结果包含匹配总数、计入置信度的视频数和无法核对的下载源。网页和本地 CLI 还会显示文件示例。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `instance` | `string` | 是 |  |
+| `setup` | `boolean` | 否 |  |
+
+### `detect_services`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：并行检查服务连接并识别固定地址上的本地服务。
+
+无参数。
 
 ### `discard_setup`
 
@@ -454,6 +570,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `limit` | `integer` | 否 |  |
 | `offset` | `integer` | 否 |  |
 
+### `get_guide_state`
+
+- 副作用：只读（`read`）
+- 受众：`web`
+- 说明：读取管理员的首次使用引导进度。
+
+无参数。
+
 ### `get_harness_goal`
 
 - 副作用：只读（`read`）
@@ -479,7 +603,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：读取指定计划的内容和状态，可核对字幕目标是否存在或冲突。
+- 说明：读取指定整理方案的内容和状态，可核对字幕目标是否存在或冲突。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -507,7 +631,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：提议（`propose`）
 - 受众：`operator`、`goal`
-- 说明：为当前目标提出指定条目的链接转换计划。
+- 说明：为当前目标提出指定条目的链接转换方案。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -561,7 +685,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：提议（`propose`）
 - 受众：`operator`、`goal`
-- 说明：为当前目标生成待批准的字幕计划。
+- 说明：为当前目标生成待批准的字幕整理方案。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -667,6 +791,18 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
 
+### `inspect_library_folders`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：检查目录中的作品数量、建议类型和链接条件。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `path` | `string` | 是 |  |
+| `links_only` | `boolean` | 否 |  |
+| `language` | `string` | 否 |  |
+
 ### `inspect_movie`
 
 - 副作用：只读（`read`）
@@ -741,6 +877,17 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
   }
 }
 ```
+
+### `inspect_tmm_source`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：根据已配置的媒体库核对 TMM 数据源并推导媒体库根目录。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `path` | `string` | 是 |  |
+| `tv_path` | `string` | 否 |  |
 
 ### `inspect_uploads`
 
@@ -895,6 +1042,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 }
 ```
 
+### `list_libraries`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`、`mcp`、`chat`
+- 说明：列出媒体库、默认媒体库和例外。
+
+无参数。
+
 ### `list_pending_approvals`
 
 - 副作用：只读（`read`）
@@ -914,9 +1069,17 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
-| `group` | `string` | 是 | `{"enum": ["jobs", "failed", "proposals", "decisions"]}` |
+| `group` | `string` | 是 | `{"enum": ["failed", "jobs", "proposals", "decisions"]}` |
 | `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
+
+### `list_plex_sections`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：读取 Plex 分区的编号、名称、类型与目录。
+
+无参数。
 
 ### `list_seasons`
 
@@ -966,7 +1129,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`
-- 说明：分页列出暂存附件、大小、暂存时长、关联的对话轮次和字幕计划，以及上传限制。
+- 说明：分页列出暂存附件、大小、暂存时长、关联的对话轮次和字幕整理方案，以及上传限制。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -989,7 +1152,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：提议（`propose`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：为媒体库已有链接生成硬链接或符号链接转换计划。
+- 说明：为媒体库已有链接生成硬链接或符号链接转换方案。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1028,7 +1191,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`
-- 说明：返回待撤回文件的路径、操作类型和身份标记，以及绑定该计划和有序清单的摘要 digest。
+- 说明：返回待撤回文件的路径、操作类型和身份标记，以及绑定该整理方案和有序清单的摘要 digest。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1039,7 +1202,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`
-- 说明：检查字幕计划的每个目标，返回写入状态、确认摘要及关联的目标提案。
+- 说明：检查字幕整理方案的每个目标，返回写入状态、确认摘要及关联的目标提案。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1103,6 +1266,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
     "mounts",
     "automation",
     "destinations",
+    "libraries",
     "permissions"
   ]
 }
@@ -1130,8 +1294,55 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
     "create_links": {
       "type": "boolean"
     },
+    "defaults": {
+      "properties": {
+        "movie": {
+          "type": "string"
+        },
+        "tv": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "exceptions": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
     "execution": {
       "type": "string"
+    },
+    "libraries": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plex_section": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "movie",
+              "tv"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "folder",
+          "type"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "library": {
       "type": "string"
@@ -1144,6 +1355,9 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
             "type": "string"
           },
           "source": {
+            "type": "string"
+          },
+          "subfolder": {
             "type": "string"
           }
         },
@@ -1213,17 +1427,6 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
     "scrape_metadata": {
       "type": "boolean"
     },
-    "sections": {
-      "properties": {
-        "movie": {
-          "type": "integer"
-        },
-        "tv": {
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
     "sources": {
       "additionalProperties": {
         "type": "string"
@@ -1281,7 +1484,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：提议（`propose`）
 - 受众：`operator`、`web`、`mcp`、`chat`
-- 说明：根据字幕来源、目标视频和语言生成复制计划。
+- 说明：根据字幕来源、目标视频和语言生成复制整理方案。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1342,6 +1545,16 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 }
 ```
 
+### `qbit_mapping_keys`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：按下载器的路径规则核对映射草稿，用于在网页中合并等价的远程路径。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `remotes` | `array<string>` | 是 | `{"maxItems": 32}` |
+
 ### `queue_harness_goal`
 
 - 副作用：提议（`propose`）
@@ -1380,7 +1593,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：刷新计划中涉及的 Plex 媒体库分区。
+- 说明：刷新整理方案中涉及的 Plex 媒体库分区。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1405,11 +1618,26 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `session` | `string` | 是 |  |
 | `title` | `string` | 是 |  |
 
+### `replan_job`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：按当前策略重新生成同一任务的整理方案。网页须提交正在核对的整理方案 ID。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `job_id` | `string` | 是 |  |
+| `expected_plan_id` | `string` | 否 |  |
+| `restore_index` | `integer` | 否 |  |
+| `expected_source` | `string` | 否 |  |
+| `current_settings` | `boolean` | 否 |  |
+| `formal` | `boolean` | 否 |  |
+
 ### `resume_task`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：继续任务、补充人工映射或批准计划。网页提交映射时，expected_plan_id 须使用打开审阅页时 get_job_status 返回的 review_version。
+- 说明：继续任务、补充人工映射或批准整理方案。网页提交映射时，expected_plan_id 须使用打开审阅页时 get_job_status 返回的 review_version。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1417,6 +1645,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `mappings` | `array<object>` | 否 |  |
 | `approve` | `boolean` | 否 |  |
 | `expected_plan_id` | `string` | 否 |  |
+| `expected_execution` | `string` | 否 |  |
 
 ### `rollback`
 
@@ -1449,6 +1678,22 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 无参数。
 
+### `save_plex_libraries`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：按 MediaAgent 媒体库名称提交 Plex 分区编号，连同核对后的媒体库根目录一起保存。接受建议路径时，请提交检测报告中的 reviewed_sections，并将建议路径作为 reviewed_path。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `sections` | `object` | 是 |  |
+| `expected_revision` | `string` | 是 |  |
+| `reviewed_path` | `string` | 否 |  |
+| `accept_suggestion` | `boolean` | 否 |  |
+| `apply_detected` | `boolean` | 否 |  |
+| `reviewed_sections` | `object` | 否 |  |
+
 ### `scan`
 
 - 副作用：提议（`propose`）
@@ -1469,6 +1714,16 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `plan_id` | `string` | 是 |  |
+
+### `scrape_test_status`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：查看最近一次测试刮削的排队状态或结果。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `item` | `string` | 否 |  |
 
 ### `search_metadata`
 
@@ -1524,6 +1779,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `entry_id` | `string` | 是 |  |
 | `confirm_redirect` | `object` | 否 |  |
+| `expected_revision` | `string` | 否 |  |
 
 ### `settings_show`
 
@@ -1539,7 +1795,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：验证后原子保存指定键，unset 可删除该键。key 为 storage 时，value 是来源、媒体库路径和标记的键值对象。
+- 说明：验证后原子保存指定键，unset 可删除该键。key 为 storage 时，value 是来源、媒体库路径和标记的键值对象。key 为 automation 时，value 是自动化设置和权限的键值对象，须提交 expected_revision。
 - 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
 
 | 参数 | 类型 | 必填 | 约束 |
@@ -1548,6 +1804,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `value` | `任意` | 否 |  |
 | `unset` | `boolean` | 否 |  |
 | `confirm_redirect` | `object` | 否 |  |
+| `expected_revision` | `string` | 否 |  |
 
 ### `setup_status`
 
@@ -1558,6 +1815,18 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `guide` | `boolean` | 否 |  |
+| `scrape_test` | `boolean` | 否 |  |
+
+### `skip_scrape`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：记录跳过刮削的决定，并从媒体库刷新继续执行。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `job_id` | `string` | 是 |  |
+| `expected_plan_id` | `string` | 否 |  |
 
 ### `start_chat`
 
@@ -1570,7 +1839,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `message` | `string` | 是 |  |
 | `session` | `string` | 否 |  |
 | `files` | `array<object>` | 否 | 结构见下方 |
-| `execution` | `string` | 否 | `{"enum": ["dry_run", "apply"]}` |
+| `execution` | `string` | 否 | `{"enum": ["dry_run", "apply", "follow"]}` |
 | `turn` | `string` | 否 |  |
 
 `files` 的结构：
@@ -1712,6 +1981,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 无参数。
 
+### `task_list_versions`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：检查任务列表和相关记录的更新版本。
+
+无参数。
+
 ### `test_backend`
 
 - 副作用：只读（`read`）
@@ -1733,6 +2010,16 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `kind` | `string` | 是 |  |
 | `name` | `string` | 否 |  |
 
+### `test_tmm_scrape`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：选择一个已整理的视频，让 TMM 刮削其文件夹并核对匹配的 NFO。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `item` | `string` | 否 |  |
+
 ### `tick`
 
 - 副作用：变更（`mutate`）
@@ -1740,6 +2027,21 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 - 说明：执行到期任务的当前步骤。
 
 无参数。
+
+### `update_guide_state`
+
+- 副作用：变更（`mutate`）
+- 受众：`web`
+- 说明：保存首次使用引导进度。核对服务时须回传页面所见的 serviceVersion，完成引导时须回传 serviceVersion 和 automationVersion。同时保存自动化设置时，传入 automation 键值对象和页面读取的 settings_revision。配置变更后须重新核对。「稍后继续」须提交页面读取的进度修订号，进度已变更时保留最新记录。初始化仅在没有记录时导入进度，返回当前记录与是否首次创建。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `values` | `object` | 是 |  |
+| `initialize` | `boolean` | 否 |  |
+| `expected_versions` | `object` | 否 |  |
+| `expected_revision` | `integer` | 否 |  |
+| `automation` | `object` | 否 |  |
+| `settings_revision` | `string` | 否 |  |
 
 ### `usage_summary`
 
@@ -1752,12 +2054,13 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `since` | `string` | 否 |  |
 | `until` | `string` | 否 |  |
 | `group_by` | `string` | 否 | `{"enum": ["day", "model", "purpose"]}` |
+| `price_key` | `string` | 否 |  |
 
 ### `validate_plan`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：核验指定计划的源、目标和已有媒体冲突。
+- 说明：核验指定整理方案的源、目标和已有媒体冲突。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1801,5 +2104,13 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`
 - 说明：读取待处理数量、聊天可用性、引导进度所需的配置状态和配置文件状态。
+
+无参数。
+
+### `worker_busy`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：查看后台是否正在处理任务。
 
 无参数。

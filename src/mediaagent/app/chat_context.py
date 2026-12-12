@@ -9,7 +9,7 @@ from ..errors import AgentError
 @dataclass(frozen=True)
 class OperatorTurn:
     message: str
-    execution: str
+    execution: str | None
     key: str
 
 

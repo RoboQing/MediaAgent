@@ -2,6 +2,10 @@
 
 MediaAgent 把下载完成的电影和剧集识别清楚，经你确认后以链接方式整理进媒体库，再交给 tinyMediaManager（TMM）刮削、让 Plex 入库。
 
+![MediaAgent 设置总览，显示媒体库、自动整理和已连接的服务](docs/images/guide/13-settings.png)
+
+[看图完成第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md)
+
 ```text
 下载完成 → 识别 → 你确认 → 建链 → TMM 刮削 → Plex 入库
 ```
@@ -10,15 +14,15 @@ MediaAgent 把下载完成的电影和剧集识别清楚，经你确认后以链
 - **识别**：用文件名规则和 TMDB 核对作品与季集；规则拿不准时，可以交给你配置的 AI 模型复核整个合集，结果同样要经 TMDB 核验。
 - **你确认**：每个文件放到哪里、和库里已有内容是否冲突、哪些还需要你决定，都在计划里列清楚，由你批准。
 - **建链**：在媒体库中用符号链接或硬链接建出规范的目录结构，下载目录里的文件保持原样，可以继续做种。
-- **TMM 刮削**：按已核实的 TMDB ID 刮削，并检查生成的元数据是否对得上。
+- **TMM 刮削**：按已核实的 TMDB 编号刮削，并检查生成的元数据是否对得上。
 - **Plex 入库**：刷新 Plex，并确认条目已按正确的路径收录。
 
-网页分为「对话」「工作台」「设置」。在对话中提出目标，在工作台按文件审阅计划、处理提案、预览撤回。工作台的「浏览」可以选下载、查库、转换链接、补字幕和检查附件。设置页可验证模型与服务连接、更换凭据并查看用量。网页、CLI 和获准的配置提案共用一份 `config.toml`。[WebUI 与 CLI 对照](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/webui.md#webui-与-cli-对照)
+登录后，「首页」显示服务状态和最近任务，「整理」用于逐文件审阅计划和处理提案。「下载」可以选择已完成的下载并创建整理任务，「媒体库」可以查找作品和转换链接。在「对话」中提出目标，在「设置」中验证模型与服务连接、更换凭据并查看用量。网页、CLI 和获准的配置提案共用一份 `config.toml`。[WebUI 与 CLI 对照](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/webui.md#webui-与-cli-对照)
 
 ## 安全承诺
 
 - **先预演，再写入。** 从 v0.2.0 起，新任务在没有指定执行方式时默认只预演。获准的预演只检查计划，不建链接。所有写入权限默认关闭，默认的 `plan` 模式下写入媒体库要先经你批准。
-- **媒体库文件的覆盖、替换和删除需要人工批准。** 自动整理只新建链接，并在缺少 NFO 的作品目录补写记录标题、年份和 TMDB ID 的种子 NFO，已有 NFO 不会被替换（[详见](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/automation-and-approval.md)）。迁移已有媒体库也需要你批准。暂存附件按保留期自动清理，请另存要长期保留的原件。
+- **媒体库文件的覆盖、替换和删除需要人工批准。** 自动整理只新建链接，并在缺少 NFO 的作品目录补写记录标题、年份和 TMDB 编号的种子 NFO，已有 NFO 不会被替换（[详见](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/automation-and-approval.md)）。迁移已有媒体库也需要你批准。暂存附件按保留期自动清理，请另存要长期保留的原件。
 - **不改动源文件。** 默认（符号链接）部署中，下载目录在容器中只读挂载；改用硬链接时源文件与媒体库须在同一个可写挂载中，但 MediaAgent 仍只在媒体库目录中写入。回滚只撤销 MediaAgent 自己做的改动。
 - **不要把凭据粘贴到聊天中。** 聊天消息原文会写入状态数据库，并发送给模型。在设置页或工作台的私密表单中录入，CLI 用户可用 `credentials set`，配置里只保存引用。模型和 MCP 客户端不能批准任务或提案；自动执行只在你配置的 `managed` 或 `autonomous` 策略下发生。
 
@@ -54,7 +58,7 @@ MediaAgent 把下载完成的电影和剧集识别清楚，经你确认后以链
 
 3. 编辑 `compose.yaml`，将下载源和媒体库挂载到容器，移除用不到的示例绑定。在 `.env` 填写运行 UID/GID。把配置、状态和私密目录交给这个用户，确认媒体库可写。如果使用挂载标记，先在实际存储上创建标记文件。[群晖与 Unraid 部署](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/nas-docker.md)
 
-4. 以下命令使用默认的 UID/GID，请按实际值替换。启动后在 `web` 容器日志中读取首次远程登录的设置码。
+4. 以下命令使用默认的 UID/GID，请按实际值替换。启动后在 `web` 容器日志中读取首次创建管理员所需的设置码。
 
    ```sh
    sudo chown 1000:1000 config config/config.toml state private
@@ -62,9 +66,9 @@ MediaAgent 把下载完成的电影和剧集识别清楚，经你确认后以链
    docker compose logs web
    ```
 
-5. 按 [WebUI 入门](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/webui.md) 通过本机或 SSH 隧道创建管理员。完成四步引导后，先用一个已完成的下载预演，审阅计划和冲突，再决定是否开放写入。在连接下载器前，可先关闭自动同步，只处理你选择的种子。
+5. 按 [WebUI 入门](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/webui.md) 在局域网任一台电脑打开 `http://NAS的IP:8080` 创建管理员。完成四步引导后，先用一个已完成的下载演练，审阅整理方案和冲突，再决定是否开放写入。在连接下载器前，可先关闭自动同步，只处理你选择的种子。
 
-只使用 CLI 时，运行 `docker compose up -d`，在容器内完成[首次配置](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-configuration.md)和[第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md)。交给自己的 AI 工具协助时，让它先阅读部署包的 `AGENTS.md`。
+只使用 CLI 时，运行 `docker compose up -d`，在容器内完成[首次配置](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-configuration.md)和[命令行首次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run-cli.md)。交给自己的 AI 工具协助时，让它先阅读部署包的 `AGENTS.md`。
 
 ## 常用命令
 

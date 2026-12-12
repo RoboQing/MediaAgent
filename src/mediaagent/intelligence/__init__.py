@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
-from ..config.catalog import CHAT_DEFAULTS, MODEL_DEFAULTS, MODEL_PRESETS, MODEL_URLS
+from ..config.catalog import CHAT_DEFAULTS, MODEL_DEFAULTS, MODEL_PRESETS, MODEL_URLS, backend_selection, default_model_url, model_provider
 from ..integrations.http import HTTP, endpoint, secret
 from ..integrations.probe_http import ProbeHTTP
 from ..errors import AgentError
@@ -124,11 +124,11 @@ CONNECTION_MESSAGES = {
 
 
 def model_endpoint(settings):
-    return endpoint(settings, MODEL_URLS[settings.get("provider", "openai")])
+    return endpoint(settings, default_model_url(settings))
 
 
 def keyless_model(settings):
-    return settings.get("provider") == "ollama" and not (settings.get("key_file") or settings.get("key_env"))
+    return model_provider(settings) == "ollama" and not (settings.get("key_file") or settings.get("key_env"))
 
 
 def model_key(settings):
@@ -179,15 +179,30 @@ def parse_tool_reply(reply, anthropic):
         raise AgentError("invalid_response", CONNECTION_MESSAGES["invalid_response"]) from None
 
 
-def connection_code(settings, key=None):
-    provider = settings.get("provider", "openai")
+def auth_message(url, url_env=None):
+    if url_env:
+        return CONNECTION_MESSAGES["auth_failed"]
+    return f"模型服务 {urlsplit(url).hostname} 认证失败，请检查密钥和访问权限。"
+
+
+class ModelAuthenticationError(AgentError):
+    def __init__(self, code, url, url_env=None):
+        super().__init__(code, auth_message(url, url_env))
+
+
+def connection_result(code):
+    return {"code": code, "message": CONNECTION_MESSAGES[code]}
+
+
+def test_connection(settings, key=None):
+    provider = model_provider(settings)
     schema = {"type": "object", "properties": {}, "required": []}
     tool = {"name": "check_connection", "description": "Confirm the connection"}
     try:
         if key is None:
             key = model_key(settings)
     except AgentError:
-        return "auth_failed"
+        return connection_result("auth_failed")
     try:
         model = secret(settings, "model") if "model_env" in settings else settings["model"]
         body = {"model": model, "max_tokens": 64,
@@ -202,30 +217,28 @@ def connection_code(settings, key=None):
         reply = client.json(path, body=body, headers=model_headers(provider, key))
         _, calls, _ = parse_tool_reply(reply, anthropic)
         if time.monotonic() >= client.deadline:
-            return "unreachable"
+            return connection_result("unreachable")
         if not calls:
-            return "no_tool_call"
-        return "ok" if all(name == tool["name"] and args == {} for _, name, args in calls) else "invalid_response"
+            return connection_result("no_tool_call")
+        valid = all(name == tool["name"] and args == {} for _, name, args in calls)
+        return connection_result("ok" if valid else "invalid_response")
     except AgentError as exc:
         status = getattr(exc, "http_status", None)
-        if status in (401, 403) or exc.code == "configuration" and str(exc) == "Invalid HTTP header value":
-            return "auth_failed"
+        if status in (401, 403):
+            return {"code": "auth_failed", "message": auth_message(client.url, settings.get("url_env"))}
+        if exc.code == "configuration" and str(exc) == "Invalid HTTP header value":
+            return connection_result("auth_failed")
         if status == 404:
-            return "model_not_found"
+            return connection_result("model_not_found")
         if getattr(exc, "model_error", None):
-            return exc.model_error
+            return connection_result(exc.model_error)
         if exc.code == "remote_unavailable" or status and status >= 500:
-            return "unreachable"
+            return connection_result("unreachable")
     except OSError:
-        return "unreachable"
+        return connection_result("unreachable")
     except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
         pass
-    return "invalid_response"
-
-
-def test_connection(settings, key=None):
-    code = connection_code(settings, key)
-    return {"code": code, "message": CONNECTION_MESSAGES[code]}
+    return connection_result("invalid_response")
 
 
 def public_model_text(value, key):
@@ -264,7 +277,7 @@ def model_list_item(row, key, openrouter):
 
 
 def listing_provider(settings):
-    interface = settings.get("provider", "openai")
+    interface = model_provider(settings)
     if interface != "openai":
         return interface
     url = model_endpoint(settings).rstrip("/")
@@ -338,7 +351,11 @@ def list_models(settings, key=None):
             if client.response_limit <= 0:
                 raise ValueError
         raise ValueError
-    except (KeyError, AttributeError, ValueError, TypeError, OverflowError, OSError, AgentError, RecursionError):
+    except AgentError as exc:
+        if getattr(exc, "http_status", None) in (401, 403):
+            raise AgentError("remote_error", auth_message(client.url, settings.get("url_env"))) from None
+        raise AgentError("remote_error", "无法获取模型列表，可以手动输入模型名称。") from None
+    except (KeyError, AttributeError, ValueError, TypeError, OverflowError, OSError, RecursionError):
         raise AgentError("remote_error", "无法获取模型列表，可以手动输入模型名称。") from None
 
 
@@ -373,14 +390,14 @@ class Native:
     """Model API backend running the tool loop itself. Tools are registry schemas for one audience."""
 
     def __init__(self, settings, invoke, tools=(), *, name=None, purpose="recognition", record=None):
-        self.settings = {**MODEL_DEFAULTS, **settings}
+        self.settings = {**MODEL_DEFAULTS, **settings, "provider": model_provider(settings)}
         self.name, self.purpose, self.record = name, purpose, record
         self.invoke = invoke
         self.provider = self.settings["provider"]
         self.model = secret(settings, "model") if "model_env" in settings else settings["model"]
         if self.provider not in MODEL_URLS:
             raise AgentError("configuration", "Unknown model API provider")
-        self.http = HTTP(endpoint(settings, MODEL_URLS[self.provider]), self.settings["request_timeout"])
+        self.http = HTTP(model_endpoint(settings), self.settings["request_timeout"])
         self.tools = list(tools)
 
     @contextmanager
@@ -388,7 +405,12 @@ class Native:
         started = time.time()
         response, failed = None, True
         try:
-            response = self.http.json(path, body=body, headers=headers)
+            try:
+                response = self.http.json(path, body=body, headers=headers)
+            except AgentError as exc:
+                if getattr(exc, "http_status", None) in (401, 403):
+                    raise ModelAuthenticationError(exc.code, self.http.url, self.settings.get("url_env")) from None
+                raise
             yield response
             failed = False
         finally:
@@ -425,7 +447,7 @@ class Native:
         tokens = self.settings["max_tokens"]
         until = time.monotonic() + self.settings["deadline"]
         calls = self.settings["max_tool_calls"]
-        for _ in range(self.settings["max_turns"]):
+        for turn in range(self.settings["max_turns"]):
             if time.monotonic() >= until:
                 break
             body = {"model": self.model, "messages": messages, "tools": tools, "max_tokens": tokens}
@@ -433,25 +455,37 @@ class Native:
                 before_request()
             if anthropic:
                 body["system"] = instructions
+            final_decision = instructions == INSTRUCTIONS and (turn + 1 == self.settings["max_turns"] or calls == 0)
+            if final_decision:
+                # Reserve the final recognition turn for a decision based on the evidence already collected.
+                finish = " No more tools are available. Return the requested JSON or mark uncertain files needs_input."
+                if anthropic:
+                    body["system"] += finish
+                else:
+                    messages[0] = {"role": "system", "content": instructions + finish}
+                if tools:
+                    body["tool_choice"] = {"type": "none"} if anthropic else "none"
             with self.request("/messages" if anthropic else "/chat/completions", body, headers) as response:
                 message, uses, content = parse_tool_reply(response, anthropic)
                 if not uses:
                     return parse_response(content)
-                calls -= len(uses)
-                if calls < 0:
+                if final_decision or (instructions != INSTRUCTIONS and len(uses) > calls):
                     break
+                results = [(call_id, self.call(name, args) if i < calls else '{"error":"decision_budget"}')
+                           for i, (call_id, name, args) in enumerate(uses)]
+                calls = max(0, calls - len(uses))
                 if anthropic:
                     messages += [{"role": "assistant", "content": message},
                                  {"role": "user", "content": [
-                                     {"type": "tool_result", "tool_use_id": call_id, "content": self.call(name, args)}
-                                     for call_id, name, args in uses]}]
+                                     {"type": "tool_result", "tool_use_id": call_id, "content": result}
+                                     for call_id, result in results]}]
                 else:
                     assistant = {"role": "assistant", "content": content, "tool_calls": message["tool_calls"]}
                     if message.get("reasoning_content") is not None:
                         assistant["reasoning_content"] = message["reasoning_content"]
                     messages.append(assistant)
-                    for call_id, name, args in uses:
-                        messages.append({"role": "tool", "tool_call_id": call_id, "content": self.call(name, args)})
+                    for call_id, result in results:
+                        messages.append({"role": "tool", "tool_call_id": call_id, "content": result})
         raise AgentError("decision_budget", "Backend exhausted its tool, turn or time budget")
 
 
@@ -465,20 +499,20 @@ class Router:
         return self.config.data.get("intelligence", {})
 
     def available(self, task_type):
-        return bool(self.settings.get("routing", {}).get(task_type, self.settings.get("default")))
+        return bool(backend_selection(self.settings, task_type)["name"])
 
     def review(self, request, task_type):
         reviewer = self.settings.get("reviewer")
         if not reviewer:
             return None
-        primary = self.settings.get("routing", {}).get(task_type, self.settings.get("default"))
+        primary = backend_selection(self.settings, task_type)["name"]
         planner_names = [primary, *self.settings.get("fallback", {}).get(primary, [])]
         if reviewer in planner_names:
             raise AgentError("configuration", "The reviewer must differ from all configured planners")
         return self.solve(request, task_type, explicit_backend=reviewer, purpose="review")
 
     def solve(self, request, task_type, explicit_backend=None, *, purpose="recognition"):
-        primary = explicit_backend or self.settings.get("routing", {}).get(task_type, self.settings.get("default"))
+        primary = explicit_backend or backend_selection(self.settings, task_type)["name"]
         if not primary:
             return DecisionResult("needs_input", [], "")  # the planner states what the operator must review
         names = [primary] if explicit_backend else [primary, *self.settings.get("fallback", {}).get(primary, [])]

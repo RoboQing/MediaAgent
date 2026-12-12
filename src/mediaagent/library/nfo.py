@@ -14,15 +14,19 @@ def normalized(value):
     return re.sub(r"[^\w]+", "", value.casefold()).replace("_", "")
 
 
-def read_nfo(path):
+def parse_nfo(path):
     if not path.is_file() or path.is_symlink():
         return None
     with path.open("rb") as handle:
         data = handle.read(1024 * 1024 + 1)
     if len(data) > 1024 * 1024 or b"<!DOCTYPE" in data.upper():
-        return None
+        raise ElementTree.ParseError("Unsupported NFO content")
+    return ElementTree.fromstring(data)
+
+
+def read_nfo(path):
     try:
-        return ElementTree.fromstring(data)
+        return parse_nfo(path)
     except ElementTree.ParseError:
         return None
 
@@ -73,26 +77,31 @@ def language_mismatches(items, library):
     return result
 
 
+def matching_nfos(item, library):
+    """Paths of scraped sidecars that verify this organized video."""
+    path = library / item["target"]
+    if item.get("type") == "tv":
+        episode_path = path.with_suffix(".nfo")
+        episode = read_nfo(episode_path)
+        if (episode is None or episode.tag != "episodedetails" or episode.findtext("season") != str(item.get("season"))
+                or episode.findtext("episode") not in {str(n) for n in item.get("episodes", [])}):
+            return []
+        candidates = [path.parent.parent / "tvshow.nfo"]
+        tag = "tvshow"
+    else:
+        candidates = [path.with_suffix(".nfo"), path.parent / "movie.nfo"]
+        tag = "movie"
+    matches = []
+    for candidate in candidates:
+        root = scraped_nfo(candidate)
+        if root is not None and root.tag == tag and (not item.get("tmdb_id") or str(item["tmdb_id"]) in {
+                root.findtext("tmdbid"), root.findtext("uniqueid[@type='tmdb']")}):
+            if tag == "tvshow":
+                return [episode_path, candidate]
+            matches.append(candidate)
+    return matches
+
+
 def missing_metadata(items, library):
-    missing = []
-    for item in items:
-        path = library / item["target"]
-        if path.suffix.lower() not in VIDEO:
-            continue
-        if item.get("type") == "tv":
-            episode = read_nfo(path.with_suffix(".nfo"))
-            show = scraped_nfo(path.parent.parent / "tvshow.nfo")
-            if (episode is None or episode.tag != "episodedetails" or show is None
-                    or episode.findtext("season") != str(item.get("season"))
-                    or episode.findtext("episode") not in {str(n) for n in item.get("episodes", [])}):
-                missing.append(item["target"])
-                continue
-            candidates = [show]
-        else:
-            candidates = [scraped_nfo(path.with_suffix(".nfo")), scraped_nfo(path.parent / "movie.nfo")]
-        if not any(root is not None and root.tag == ("tvshow" if item.get("type") == "tv" else "movie")
-                   and (not item.get("tmdb_id") or str(item["tmdb_id"]) in {
-                       root.findtext("tmdbid"), root.findtext("uniqueid[@type='tmdb']")})
-                   for root in candidates):
-            missing.append(item["target"])
-    return missing
+    return [item["target"] for item in items if Path(item["target"]).suffix.lower() in VIDEO
+            and not matching_nfos(item, library)]

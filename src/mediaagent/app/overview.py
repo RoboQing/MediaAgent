@@ -25,14 +25,21 @@ from ..intelligence import MODEL_PRESETS, list_models
 from ..library.files import media_files
 from ..paths.topology import absolute
 from .chat import resolve_chat_backend
+from .configuration import guide_versions, integration_instances
+from .settings import verification_stamp, verified_key
 
 SAMPLE_SCAN_LIMIT = 500  # media files looked at per root when choosing a path sample
 PROBE_TIMEOUT = 3  # seconds each integration gets to answer the home page probe
 PROBED_KINDS = ("qbittorrent", "tmdb", "tmm", "plex", "model")
 OVERVIEW_JOB_STATES = ("NEEDS_APPROVAL", "NEEDS_INPUT", "RUNNING", "FAILED")
+IN_PROGRESS_STATES = ("READY", "RUNNING", "WAITING_EVENT")
 
 
-PENDING_GROUPS = ("jobs", "failed", "proposals", "decisions")
+# Failed tasks come first: they stop until someone acts.
+PENDING_GROUPS = ("failed", "jobs", "proposals", "decisions")
+GUIDE_STATE = "web:setup_guide"
+GUIDE_FLAGS = {"seen", "completed", "skippedServices", "dismissed", "inProgress"}
+GUIDE_VERSIONS = {"serviceVersion", "automationVersion"}
 PRICE_CACHE = "usage:openrouter"
 PRICE_PREFIX = {"openai": "openai", "anthropic": "anthropic", "deepseek": "deepseek", "moonshot": "moonshotai",
                 "dashscope": "qwen", "zhipu": "z-ai"}
@@ -114,6 +121,14 @@ def application_version():
             return tomllib.load(project)["project"]["version"]
 
 
+def guide_download_status(config):
+    if config.mode == "consult":
+        return "consult"
+    if not integration_instances(config, "qbittorrent"):
+        return "no_client"
+    return "auto" if config.automation.sync_downloads else "manual"
+
+
 def common_parent(paths):
     """The deepest shared ancestor of paths of one flavour, or None."""
     if len({type(path) for path in paths}) != 1:
@@ -158,6 +173,17 @@ class OverviewService:
                                  LEFT JOIN memory owner ON owner.scope='plan:job:' || p.id
                                  ORDER BY a.id DESC LIMIT ? OFFSET ?""", (limit, offset))
             return [dict(row) for row in rows]
+
+    def model_has_prices(self, provider, model, cache=None):
+        pricing = self.config.data.get("pricing", {})
+        if cache is None:
+            cache = (self.store.recall(PRICE_CACHE) or {}) if pricing.get("fetch", True) else {}
+        prices = effective_prices(provider, model, cache.get("prices", {}), pricing.get("overrides", {}))
+        if "input" in prices and "output" in prices:
+            return True
+        if pricing.get("fetch", True) and cache.get("updated") is None and price_id(provider, model):
+            return None
+        return False
 
     def cached_model_prices(self, *, force=False):
         if not self.config.data.get("pricing", {}).get("fetch", True):
@@ -207,7 +233,7 @@ class OverviewService:
         return self._model_prices(force=True)
 
     @capability("read", group_by={"enum": ["day", "model", "purpose"]})
-    def usage_summary(self, since: str | None = None, until: str | None = None, group_by: str = "day"):
+    def usage_summary(self, since: str | None = None, until: str | None = None, group_by: str = "day", price_key: str | None = None):
         now = datetime.now(timezone.utc).date()
         month = now.replace(day=1)
         end = usage_date(until, now)
@@ -231,6 +257,7 @@ class OverviewService:
                     groups[key] = {**dict(zip(dimensions, key)), **usage_totals()}
                     if group_by == "model":
                         override = overrides.get("/".join(key), {})
+                        groups[key]["catalog_pending"] = bool(price_id(*key) and cache.get("updated") is None and cache["status"] != "disabled")
                         groups[key]["unit_prices"] = prices
                         groups[key]["price_sources"] = {component: "override" if component in override else
                             "local" if row["provider"] == "ollama" else "catalog" for component in prices}
@@ -238,12 +265,121 @@ class OverviewService:
                 add_usage(overall, row, prices)
         return {"since": start.isoformat(), "until": end.isoformat(), "group_by": group_by, "currency": "USD",
                 "timezone": "UTC", "rows": [groups[key] for key in sorted(groups)], "total": overall,
+                **({"price_key": price_key, "price_available": self.model_has_prices(*price_key.split("/", 1), cache=cache)}
+                   if price_key and "/" in price_key else {}),
                 "today": today, "month": this_month, "prices_status": cache["status"]}
 
     @capability('read')
     def web_shell_status(self):
         """Navigation badge, configuration file state and guide readiness without network or capacity probes."""
         return self._shell_status()
+
+    @capability("read", operator=False)
+    def get_guide_state(self):
+        return self.store.recall(GUIDE_STATE)
+
+    @capability("mutate", operator=False)
+    def update_guide_state(self, values: dict, initialize: bool = False, expected_versions: dict | None = None,
+                           expected_revision: int | None = None, automation: dict | None = None,
+                           settings_revision: str | None = None):
+        if not isinstance(values, dict) or type(initialize) is not bool:
+            raise AgentError("invalid_arguments", "引导进度格式无效。")
+        for key, value in values.items():
+            if key in GUIDE_FLAGS:
+                valid = type(value) is bool
+            else:
+                valid = key == "step" and type(value) is int and 0 <= value < 4
+            if not valid:
+                raise AgentError("invalid_arguments", "引导进度包含未知字段或无效的值。")
+
+        if values.get("inProgress") and not initialize:
+            if type(expected_revision) is not int or expected_revision < 0:
+                raise AgentError("invalid_arguments", "请提交页面读取的引导进度修订号。")
+
+        reviewed = set()
+        if values.get("completed"):
+            reviewed = GUIDE_VERSIONS
+        elif "skippedServices" in values:
+            reviewed = {"serviceVersion"}
+        # Initialization imports an existing browser record only if the transaction creates the row.
+        required = set() if initialize else reviewed
+        expected = {} if expected_versions is None else expected_versions
+        if not isinstance(expected, dict) or expected.keys() != required or any(
+                not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in expected.values()):
+            raise AgentError("invalid_arguments", "请提交此步骤核对过的配置指纹。")
+
+        # A stale tab may still believe setup is unfinished; compare against the current settings.
+        defer = bool(values.get("inProgress")) and values.keys() <= {"inProgress", "dismissed"} and not initialize
+        if automation is not None and (initialize or values != {"completed": True, "dismissed": True, "inProgress": False}):
+            raise AgentError("invalid_arguments", "只能在保存并完成引导时提交自动化设置。")
+        with self.store.lock("setup"):
+            current = {}
+            if initialize or reviewed or defer:
+                writer = self.settings_file
+                writer.refresh_locked()
+                writer.require_current_mount()
+                if writer.error and reviewed and not initialize:
+                    raise AgentError("configuration", "配置加载失败，请检查配置后重新核对。")
+                current = guide_versions(writer.config)
+                if any(current[key] != value for key, value in expected.items()):
+                    raise AgentError("configuration_changed", "配置已更改，请重新核对当前设置。")
+            if automation == {}:
+                if settings_revision != writer.fingerprint[2]:
+                    raise AgentError("configuration_changed", "配置已更改，请重新加载并核对后再保存。")
+                saved = self._save_guide_state(values, initialize, current, expected_revision)
+                return {**saved, "settings_revision": settings_revision, "download_status": guide_download_status(writer.config)}
+            if automation is not None:
+                state = self.get_guide_state() or {}
+                if expected_revision is not None and state.get("revision", 0) != expected_revision:
+                    raise AgentError("invalid_state", "引导进度已更改，请重新加载。")
+
+                def completion(candidate):
+                    versions = guide_versions(candidate)
+                    if versions["serviceVersion"] != expected["serviceVersion"]:
+                        raise AgentError("configuration_changed", "配置已更改，请重新核对当前设置。")
+                    # Journal completion with the file replacement so recovery opens sync for the reviewed policy.
+                    return {GUIDE_STATE: {**state, **values, **versions, "revision": state.get("revision", 0) + 1}}
+
+                saved = self.save_automation(automation, settings_revision, guide_records=completion)
+                return {**self.get_guide_state(), "settings_revision": saved["revision"],
+                        "download_status": guide_download_status(writer.config)}
+            return self._save_guide_state(values, initialize, current, expected_revision)
+
+    def _save_guide_state(self, values, initialize, current, expected_revision):
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM memory WHERE scope=?", (GUIDE_STATE,)).fetchone()
+            state = json.loads(row[0]) if row else {}
+            previous = state.copy()
+            fresh = db.execute("SELECT 1 FROM memory WHERE scope='download-sync:fresh-setup'").fetchone()
+            if fresh and initialize and values.get("completed"):
+                values = {**values, "completed": False, "inProgress": True, "dismissed": False}
+            revision = state.get("revision", 0)
+            if expected_revision is not None and expected_revision != revision:
+                if values.get("inProgress") and values.keys() <= {"inProgress", "dismissed"} and not initialize:
+                    return state
+                raise AgentError("invalid_state", "引导进度已更改，请重新加载。")
+            deferring = values.get("inProgress") and values.keys() <= {"inProgress", "dismissed"} and not initialize
+            if deferring and state.get("completed") and state.get("automationVersion") == current.get("automationVersion"):
+                return state
+            versions = set()
+            if not (initialize and row):
+                state.update(values)
+                if initialize:
+                    state["seen"] = True
+                if "skippedServices" in values:
+                    versions.add("serviceVersion")
+                if values.get("completed"):
+                    versions.add("automationVersion")
+            if values.get("completed") and not initialize:
+                # Completing the guide and opening sync must commit together.
+                db.execute("DELETE FROM memory WHERE scope='download-sync:fresh-setup'")
+            if versions:
+                state.update({key: current[key] for key in versions})
+            if row is None or state != previous:
+                state["revision"] = revision + 1
+                record(db, GUIDE_STATE, state)
+            return {"state": state, "created": row is None} if initialize else state
 
     def _pending_group(self, db, group, limit=None, offset=0):
         if group == "proposals":
@@ -256,8 +392,13 @@ class OverviewService:
         else:
             source = ("FROM jobs WHERE status='FAILED'" if group == "failed" else
                       "FROM jobs WHERE status IN ('NEEDS_APPROVAL','NEEDS_INPUT')")
-            fields = """id, goal, status, step, plan, error, created,
+            fields = """id, goal, status, step, plan, error, error_details, created,
                         json_extract(body,'$.download.name') AS download_name,
+                        json_extract(body,'$.download.instance') AS download_instance,
+                        json_extract(body,'$.files[0].path') AS first_file,
+                        json_extract(body,'$.files[0].root') AS first_root,
+                        json_extract(body,'$.download.category') AS category,
+                        json_extract(body,'$.download.tags') AS tags,
                         json_array_length(body,'$.files') AS file_count,
                         json_extract(body,'$.task_policy') AS policy"""
             order = "created DESC, id"
@@ -269,10 +410,29 @@ class OverviewService:
         if group != "decisions":
             for row in rows:
                 policy = row.pop("policy")
-                row["resolved_policy"] = (TaskPolicy.from_record(json.loads(policy)) if policy else
-                                          self._task_policy("legacy")).record()
+                policy = TaskPolicy.from_record(json.loads(policy)) if policy else self._task_policy("legacy")
+                row["resolved_policy"] = policy.record()
+                tags = row.pop("tags")
+                download = {"category": row.pop("category"), "tags": json.loads(tags) if tags else [],
+                            "instance": row.get("download_instance")}
+                relation = self._mode_relation(policy, download if row["download_name"] else None, row.pop("first_root"))
+                row["mode_changed"] = relation == "changed"
+                row["mode_override"] = relation == "override"
                 row["file_count"] = row["file_count"] or 0
+                details = row.pop("error_details")
+                if details:
+                    row["error_details"] = json.loads(details)
+                row.update(self._job_view(row))
         return {"rows": rows, "total": total}
+
+    @capability("read")
+    def task_list_versions(self):
+        """Change counters for the visible task lists, without loading tasks or checking files."""
+        with self.store.connect() as db:
+            db.execute("BEGIN")
+            revisions = dict(db.execute("SELECT topic, version FROM list_versions"))
+            revisions["audit"] = db.execute("SELECT coalesce(max(id), 0) FROM audit").fetchone()[0]
+        return revisions
 
     @capability("read", group={"enum": list(PENDING_GROUPS)}, limit=PAGE_100, offset=OFFSET)
     def list_pending_items(self, group: str, limit: int = 20, offset: int = 0):
@@ -288,18 +448,20 @@ class OverviewService:
         policy = self._task_policy("manual")
         with self.store.connect() as db:
             db.execute("BEGIN")
-            pending = sum(self._pending_group(db, group) for group in PENDING_GROUPS)
-        return {"version": application_version(), "pending_count": pending,
+            # The badge, the workbench counts and the pending page read the same group queries.
+            groups = {group: self._pending_group(db, group) for group in PENDING_GROUPS}
+        return {"version": application_version(), "pending_count": sum(groups.values()), "pending_groups": groups,
                 "file": self.settings_file.state(), "chat": {"available": reason is None, "reason": reason},
                 "storage_configured": bool(self.config.library or self.config.roots),
-                "services_configured": any(self.config.data.get(kind) for kind in PROBED_KINDS if kind != "model"),
+                "services_configured": any(integration_instances(self.config, kind) for kind in PROBED_KINDS if kind != "model"),
                 "mode": self.config.mode, "approval": policy.approval, "execution": policy.execution}
 
     @capability('read')
     def web_overview(self):
         """Home page summary of policy, chat availability, integrations, jobs and storage."""
         jobs = self.store.job_counts(OVERVIEW_JOB_STATES)
-        return {**self._shell_status(), "jobs": jobs,
+        in_progress = sum(self.store.job_counts(IN_PROGRESS_STATES).values())
+        return {**self._shell_status(), "jobs": jobs, "in_progress": in_progress,
                 "integrations": self._probe_integrations(), "storage": self.storage_status()}
 
     @capability("read")
@@ -317,12 +479,7 @@ class OverviewService:
         """Probe configured integrations in parallel. Failures are reported per integration, never raised."""
         configured, result = [], []
         for kind in PROBED_KINDS:
-            if kind == "model":
-                backends = self.config.data.get("intelligence", {}).get("backends")
-                instances = backends if isinstance(backends, dict) else {}
-            else:
-                settings = self.config.data.get(kind) or {}
-                instances = settings if kind == "qbittorrent" else ({"default": settings} if settings else {})
+            instances = integration_instances(self.config, kind)
             if not instances:
                 result.append({"kind": kind, "name": None, "status": "not_configured"})
             configured += [(kind, name, value) for name, value in instances.items()]
@@ -332,6 +489,10 @@ class OverviewService:
                        for kind, name, _ in configured]
         else:
             result += self._run_probes(probe, configured)
+        for entry in result:
+            if entry["kind"] == "model" and entry["name"] and entry["status"] in {"configured", "reachable"}:
+                if self.store.recall(verified_key("model", entry["name"])) == verification_stamp(self.config, "model", entry["name"]):
+                    entry["verified"] = True
         order = {kind: index for index, kind in enumerate(PROBED_KINDS)}
         return sorted(result, key=lambda entry: (order[entry["kind"]], entry["name"] or ""))
 

@@ -19,7 +19,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent apply`
 
-执行已审阅的整理或链接转换计划。
+执行已审阅的整理或链接转换方案。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -166,7 +166,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent download-files`
 
-列出下载文件并核对已配置的路径映射和大小。
+列出关联任务（最新在前）及其状态与策略。列出下载文件并核对已配置的路径映射和大小。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -230,11 +230,11 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 查看和处理整理任务。
 
-子命令：`approve`、`cancel`、`list`、`pending`、`resume`、`status`。
+子命令：`approve`、`cancel`、`confirm`、`list`、`pending`、`replan`、`resume`、`show`、`skip-scrape`、`status`。
 
 #### `mediaagent jobs approve`
 
-逐个批准 `NEEDS_APPROVAL` 任务。`NEEDS_INPUT` 项返回 `invalid_state`。按任务顺序为每项传入一个 --plan 计划 ID 可绑定所审计划。计划已更新时，该项返回 plan_changed 和当前计划 ID。
+逐个批准 `NEEDS_APPROVAL` 任务。`NEEDS_INPUT` 项返回 `invalid_state`。按任务顺序为每项传入一个 --plan 整理方案 ID 可绑定所审整理方案。整理方案已更新时，该项返回 plan_changed 和当前整理方案 ID。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -248,6 +248,16 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
 | `job_id` | 位置参数 | 是 |  |  |
+
+#### `mediaagent jobs confirm`
+
+直接确认识别结果：把审阅页中尚未确认、已有建议身份的文件按原样提交，与用 `jobs resume --mappings` 重新提交不变的映射相同。--plan 传入 `jobs show` 返回的 review_version，--index 可只确认指定文件（可重复）。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `job_id` | 位置参数 | 是 |  |  |
+| `--plan` | 选项 | 否 |  |  |
+| `--index` | 选项，可重复 | 否 | 整数 |  |
 
 #### `mediaagent jobs list`
 
@@ -268,9 +278,20 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `--limit` | 选项 | 否 | 整数 | `100` |
 | `--offset` | 选项 | 否 | 整数 | `0` |
 
+#### `mediaagent jobs replan`
+
+按当前审批方式为同一任务重新生成整理方案。仅演练生成预览，整理前先审批等待批准，直接整理进入执行队列。对演练任务加 --formal 可为本任务生成待批准的正式方案。全部跳过的任务可用 --restore-index 和 --plan（审阅版本）恢复单个文件。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `job_id` | 位置参数 | 是 |  |  |
+| `--restore-index` | 选项 | 否 | 整数 |  |
+| `--formal` | 开关 | 否 |  |  |
+| `--plan` | 选项 | 否 |  |  |
+
 #### `mediaagent jobs resume`
 
-继续任务，可在任务等待输入或执行前审批时提交映射。修改后须单独批准新计划。--approve 可配合 --plan 传入所审计划 ID。
+继续任务，可在任务等待输入或执行前审批时提交映射。修改后须单独批准新整理方案。--approve 可配合 --plan 传入所审整理方案 ID。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -279,13 +300,85 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `--plan` | 选项 | 否 |  |  |
 | `--approve` | 开关 | 否 |  |  |
 
-#### `mediaagent jobs status`
+#### `mediaagent jobs show`
 
-查看指定任务的状态、步骤、计划 ID 和识别记录。
+查看任务详情、待核对的文件清单及每行的 source_revision。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
 | `job_id` | 位置参数 | 是 |  |  |
+
+#### `mediaagent jobs skip-scrape`
+
+跳过等待中或失败的刮削，继续刷新并核验 Plex。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `job_id` | 位置参数 | 是 |  |  |
+
+#### `mediaagent jobs status`
+
+查看指定任务的状态、步骤、整理方案 ID 和识别记录。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `job_id` | 位置参数 | 是 |  |  |
+
+### `mediaagent library`
+
+管理媒体库。
+
+子命令：`add`、`list`、`remove`、`rename`、`set-default`、`set-folder`。
+
+#### `mediaagent library add`
+
+按名称、内容类型和文件夹添加媒体库。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `name` | 位置参数 | 是 |  |  |
+| `kind` | 位置参数 | 是 | `movie`、`tv` |  |
+| `folder` | 位置参数，可省略 | 否 |  | `` |
+
+#### `mediaagent library list`
+
+列出媒体库、默认媒体库和例外。
+
+无参数。
+
+#### `mediaagent library remove`
+
+移除未被引用的媒体库，保留已有文件。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `name` | 位置参数 | 是 |  |  |
+
+#### `mediaagent library rename`
+
+重命名媒体库，并更新对它的引用。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `name` | 位置参数 | 是 |  |  |
+| `value` | 位置参数 | 是 |  |  |
+
+#### `mediaagent library set-default`
+
+设为该内容类型的默认媒体库。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `name` | 位置参数 | 是 |  |  |
+
+#### `mediaagent library set-folder`
+
+更改未来整理使用的文件夹。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `name` | 位置参数 | 是 |  |  |
+| `value` | 位置参数 | 是 |  |  |
 
 ### `mediaagent list-uploads`
 
@@ -306,7 +399,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent migrate`
 
-为媒体库中已有的链接生成转换计划。
+为媒体库中已有的链接生成转换方案。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -383,7 +476,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent plan`
 
-根据源文件清单、文件名规则和可选的人工映射生成整理计划。
+根据源文件清单、文件名规则和可选的人工映射生成整理方案。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -392,7 +485,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent preview-subtitles`
 
-核对字幕计划的目标状态并返回确认摘要。
+核对字幕整理方案的目标状态并返回确认摘要。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -408,7 +501,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent recognize`
 
-根据源文件清单生成整理计划，用法与 `plan` 相同。
+根据源文件清单生成整理方案，用法与 `plan` 相同。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -417,7 +510,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent refresh`
 
-根据计划刷新 Plex 中对应的媒体库分区。
+根据整理方案刷新 Plex 中对应的媒体库分区。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -425,7 +518,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent rollback`
 
-撤回指定整理或链接转换计划已执行的改动。
+撤回指定整理或链接转换方案已执行的改动。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -444,7 +537,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent scrape`
 
-检查计划中的作品元数据，按需提交 TMM 刮削。
+检查整理方案中的作品元数据，按需提交 TMM 刮削。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -463,7 +556,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 管理服务连接。
 
-子命令：`add`。
+子命令：`add`、`adopt-download-folder`、`confirm-tmm-path`、`detect`、`detect-paths`、`test-scrape`。
 
 #### `mediaagent services add`
 
@@ -475,6 +568,52 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `name` | 位置参数 | 是 |  |  |
 | `--url` | 选项 | 是 |  |  |
 | `--settings` | 选项 | 否 |  | `{}` |
+
+#### `mediaagent services adopt-download-folder`
+
+添加 MediaAgent 可见的待整理文件夹。加 --instance 名称 --remote 下载位置可同时保存 qBittorrent 的路径对应关系。先用 services detect-paths qbittorrent.名称 --folders 查看两个程序看到的位置。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `path` | 位置参数 | 是 |  |  |
+| `--instance` | 选项 | 否 |  |  |
+| `--remote` | 选项 | 否 |  |  |
+
+#### `mediaagent services confirm-tmm-path`
+
+验证已保存的 TMM 路径，或通过 --movie、--tv 指定数据源。--clear 恢复扫描所有数据源。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--movie` | 选项 | 否 |  |  |
+| `--tv` | 选项 | 否 |  |  |
+| `--clear` | 开关 | 否 |  |  |
+
+#### `mediaagent services detect`
+
+检测已配置的服务，并在默认地址查找本地 qBittorrent、TMM 和 Plex。检测不会保存配置。
+
+无参数。
+
+#### `mediaagent services detect-paths`
+
+检测 plex 的媒体库根或 qbittorrent.<实例名> 的路径映射。Plex 按已收录文件的路径和大小核对媒体库根。加 --apply 保存可信且无冲突的建议。替换可疑映射，或用更长的前缀改变已有文件的解析路径，还需 --replace-suspect。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--folders` | 开关 | 否 |  |  |
+| `target` | 位置参数 | 是 |  |  |
+| `--apply` | 开关 | 否 |  |  |
+| `--accept-suggestion` | 开关 | 否 |  |  |
+| `--replace-suspect` | 开关 | 否 |  |  |
+
+#### `mediaagent services test-scrape`
+
+测试 TMM 能否刮削已整理的视频。--item 接受媒体库相对路径。未生成 NFO 或服务不可用时以状态码 1 退出。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--item` | 选项 | 否 |  |  |
 
 ### `mediaagent sessions`
 
@@ -521,7 +660,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent show`
 
-显示计划中的文件、目标路径和核对信息。
+显示整理方案中的文件、目标路径和核对信息。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -531,7 +670,15 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 检查源目录与媒体库的在线状态和剩余空间。
 
-无参数。
+子命令：`browse`。
+
+#### `mediaagent storage browse`
+
+列出可选文件夹，或预览指定文件夹中的子目录和视频。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `path` | 位置参数，可省略 | 否 |  |  |
 
 ### `mediaagent sync`
 
@@ -566,7 +713,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent validate`
 
-核验计划并检查文件冲突，可选择扫描整个媒体库。
+核验整理方案并检查文件冲突，可选择扫描整个媒体库。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -575,7 +722,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent verify`
 
-核对 Plex 是否已收录计划中的路径和对应作品。
+核对 Plex 是否已收录整理方案中的路径和对应作品。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -583,8 +730,34 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent web`
 
-启动 WebUI 服务；加 `reset-password` 时在交互终端中重置管理员密码，并使所有登录会话失效。
+启动 WebUI 服务。
+
+子命令：`allow-host`、`disallow-host`、`hosts`、`reset-password`。
+
+#### `mediaagent web allow-host`
+
+登记访问地址，域名可带端口，保存后立即生效。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
-| `action` | 位置参数，可省略 | 否 | `reset-password` |  |
+| `HOST[:PORT]` | 位置参数 | 是 |  |  |
+
+#### `mediaagent web disallow-host`
+
+移除登记的访问地址。局域网默认地址仍可访问。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `HOST[:PORT]` | 位置参数 | 是 |  |  |
+
+#### `mediaagent web hosts`
+
+列出额外登记的访问地址。可加 --json 供脚本读取。
+
+无参数。
+
+#### `mediaagent web reset-password`
+
+在交互终端中重置管理员密码，所有登录会话随即失效。
+
+无参数。

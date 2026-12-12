@@ -6,7 +6,6 @@ from ConfigurationService and _task_policy() from TaskService.
 
 from dataclasses import replace
 import hashlib
-import os
 import re
 import shutil
 import time
@@ -14,14 +13,17 @@ import stat
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from .explanations import explain, status_text
+from .secrets import public_diagnostic_path
 from .worker import collect_busy
 from ..capabilities import OFFSET, PAGE_100, capability
 from ..config import AgentError
+from ..config.file_service import CALL_AUDIENCE
 from ..config.settings import DOWNLOAD_DEFAULTS
-from ..integrations.downloaders.qbittorrent import completion_snapshot, ready, selected_media
+from ..integrations.downloaders.qbittorrent import completion_snapshot, ready, reported_file_path, selected_media
 from ..integrations.resources import resource_object
 from ..paths.validation import source_relative
-from ..library.files import fingerprint, media_files, reparse
+from ..library.files import fingerprint, media_files, readable_stat, reparse
 from ..domain import VIDEO, DownloadRequest, JobStatus, JobStep, MediaRef, TaskPayload
 from ..jobs.job_steps import Transition
 from ..store.store import encode
@@ -50,6 +52,14 @@ def torrent_summary(raw):
     return {"hash": raw["hash"].lower(), "name": text("name"), "category": text("category"),
             "tags": sorted({tag.strip() for tag in text("tags").split(",") if tag.strip()}),
             "size": count("size"), "completed_on": completed or None}
+
+
+def completed_downloads(records):
+    """Keep display paths out of stored snapshots and their deduplication keys."""
+    for record in records:
+        event = record.copy()
+        reported_paths = event.pop("reported_paths", {})
+        yield event, reported_paths
 
 
 class DownloadService:
@@ -100,6 +110,18 @@ class DownloadService:
         request = DownloadRequest(resource_id, torrent_hash, size, instance, self.config.policy_version)
         return self.store.enqueue("organize_and_scrape", TaskPayload(request=request, policy=task_policy), key, step=JobStep.DOWNLOAD)
 
+    def _reverified_download(self, request):
+        if request.policy_version == self.config.policy_version:
+            return request
+        self.config.require("submit_downloads")
+        policy = {**DOWNLOAD_DEFAULTS, **self.settings("download_policy")}
+        if policy["instance"] != request.instance:
+            raise AgentError("download_changed", "下载器已变化，请核对原下载请求。")
+        torrent_hash, size, _ = self._candidate(request.resource_id, policy)
+        if (torrent_hash, size) != (request.torrent_hash, request.size):
+            raise AgentError("download_changed", "下载资源已变化，请核对原下载请求。")
+        return replace(request, policy_version=self.config.policy_version)
+
     def _download_step(self, job):
         self.config.require("submit_downloads")
         policy = {**DOWNLOAD_DEFAULTS, **self.settings("download_policy")}
@@ -127,7 +149,7 @@ class DownloadService:
             actual_root, actual_path = qbit.map(current["save_path"], "mediaagent-space-check")
             if (actual_root, actual_path) != (root_id, probe):
                 raise AgentError("download_denied", "Existing torrent uses a different storage location")
-            event = next(iter(qbit.completed(torrent_hash)), None)
+            event, _ = next(completed_downloads(qbit.completed(torrent_hash)), (None, None))
             if event:
                 self.store.job_files(job.id, replace(job.task, download=event,
                                                      files=tuple(map(MediaRef.from_record, event["files"]))))
@@ -136,28 +158,34 @@ class DownloadService:
             raise AgentError("download_timeout", "Timed out waiting for the authorized download")
         return Transition(JobStatus.WAITING_EVENT, JobStep.DOWNLOAD_WAIT, None, delay=30)
 
-    def _check_download_file(self, root, relative, size):
+    def _check_download_file(self, root, relative, size, reported_path, instance):
         if type(size) is not int or size < 0:
             raise AgentError("invalid_download_data", "Invalid download file size")
         if not isinstance(root, str) or root not in self.config.roots:
             raise AgentError("unmapped_download", "Unknown download source")
         try:
             path = self.files.file(self.files.root(root), relative)
-            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-            with os.fdopen(os.open(path, flags), "rb") as stream:
-                info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode):
-                    raise AgentError("unsafe_path", "Expected a regular download file")
-                if info.st_size != size:
-                    raise AgentError("size_changed", "Local file size differs from the download")
+            if readable_stat(path).st_size != size:
+                raise AgentError("size_changed", "Local file size differs from the download")
+        except FileNotFoundError as exc:
+            message = "File not found at the mapped qBittorrent path"
+            details = {"message": message, "instance": instance}
+            if path := public_diagnostic_path(self.config.data, reported_path):
+                details["reported_path"] = path
+            raise AgentError("qbittorrent_file_missing", message, details=details) from exc
         except OSError as exc:
             raise AgentError("file_unavailable", "Download file is missing or unreadable") from exc
 
-    def _check_download_files(self, event):
+    def _check_download_files(self, event, reported_paths, *, reviewing=False):
         for entry in event["files"]:
-            self._check_download_file(entry["root"], entry["path"], entry.get("size"))
+            try:
+                self._check_download_file(entry["root"], entry["path"], entry.get("size"),
+                                          reported_paths.get(entry.get("index")), event["instance"])
+            except AgentError as exc:
+                if not reviewing or exc.code not in {"qbittorrent_file_missing", "file_unavailable", "unsafe_path"}:
+                    raise
 
-    def _inspect_download_file(self, adapter, torrent, entry):
+    def _inspect_download_file(self, adapter, torrent, entry, instance):
         name = entry.get("name") if isinstance(entry, dict) else None
         size = entry.get("size") if isinstance(entry, dict) else None
         if not isinstance(name, str) or len(name) > 4096 or type(size) is not int or size < 0:
@@ -167,9 +195,11 @@ class DownloadService:
             source_relative(name.replace("\\", "/"))
             root, relative = adapter.map(torrent.get("save_path"), name)
             row.update(root=root, path=relative)
-            self._check_download_file(root, relative, size)
+            self._check_download_file(root, relative, size, reported_file_path(torrent["save_path"], name), instance)
         except AgentError as exc:
             row["reason"] = exc.code
+            if exc.details and "reported_path" in exc.details:
+                row["reported_path"] = exc.details["reported_path"]
         return row
 
     @capability("read", limit=PAGE_100, offset=OFFSET)
@@ -188,6 +218,7 @@ class DownloadService:
             raise AgentError("invalid_download_data", "Expected torrent files")
         rows = []
         blocked = None
+        missing_path = None
         selected_files = []
         has_video = False
         for index, entry in enumerate(files):
@@ -199,15 +230,16 @@ class DownloadService:
                 blocked = blocked or exc.code
             if not (visible or selected_file):
                 continue
-            row = self._inspect_download_file(adapter, torrent, entry)
+            row = self._inspect_download_file(adapter, torrent, entry, instance)
             if visible:
                 rows.append(row)
             if selected_file:
                 selected_files.append({"index": entry.get("index", index), "size": entry["size"],
                                        "root": row.get("root"), "path": row.get("path")})
                 has_video |= Path(entry["name"]).suffix.lower() in VIDEO
-                if row["reason"] != "reachable":
-                    blocked = blocked or row["reason"]
+                if not blocked and row["reason"] != "reachable":
+                    blocked = row["reason"]
+                    missing_path = row.get("reported_path")
         if len({file["index"] for file in selected_files}) != len(selected_files):
             blocked = blocked or "invalid_download_data"
         if not has_video or not ready(torrent):
@@ -218,16 +250,28 @@ class DownloadService:
         if not blocked:
             event = completion_snapshot(instance, torrent, selected_files)
             existing = self._existing_download(event, self._completion_key(event))
-        return {"items": rows, "total": len(files), "job_id": existing["id"] if existing else None,
-                "blocked_reason": blocked}
+        video_paths = [(f["root"], f["path"]) for f in selected_files
+                       if f["root"] and f["path"] and Path(f["path"]).suffix.lower() in VIDEO]
+        jobs = self.store.download_job_history(instance, selected, video_paths)
+        for job in jobs:
+            job["policy"] = job["policy"] or self._task_policy("legacy").record()
+            job["status_text"] = status_text(job["status"])
+        return {"items": rows, "total": len(files), "jobs": jobs, "latest_job_id": jobs[0]["id"] if jobs else None, "job_id": existing["id"] if existing else None,
+                "blocked_reason": blocked,
+                **({"blocked_explanation": explain(blocked, instance=instance, reported_path=missing_path)} if blocked else {})}
 
     @capability('read', audiences=('mcp', 'chat'))
     def inspect_download(self, instance: str, torrent_hash: str):
+        event, _ = self._find_download(instance, torrent_hash)
+        return event
+
+    def _find_download(self, instance, torrent_hash):
         if not isinstance(torrent_hash, str) or not torrent_hash.isascii() or not all(
                 c in "0123456789abcdefABCDEF" for c in torrent_hash) or len(torrent_hash) not in {40, 64}:
             raise AgentError("invalid_arguments", "Expected a torrent hash")
-        return next((event for event in self.qbit(instance).completed(torrent_hash.lower())
-                     if event.get("hash") == torrent_hash.lower() and event.get("instance") == instance), None)
+        records = self.qbit(instance).completed(torrent_hash.lower())
+        return next(((event, paths) for event, paths in completed_downloads(records)
+                     if event.get("hash") == torrent_hash.lower() and event.get("instance") == instance), (None, {}))
 
     @capability('read', audiences=('mcp', 'chat'), state={"enum": sorted(TORRENT_STATES)}, limit=PAGE_100,
                 offset=OFFSET, description="List torrents in a downloader, newest first, with the job ID that "
@@ -303,12 +347,12 @@ class DownloadService:
             return requested
         return self.store.job_for_event(key)
 
-    def _record_download(self, torrent):
+    def _record_download(self, torrent, reported_paths):
         key = self._completion_key(torrent)
         existing = self._existing_download(torrent, key)
         if existing:
             return existing
-        self._check_download_files(torrent)
+        self._check_download_files(torrent, reported_paths)
         payload = TaskPayload(tuple(map(MediaRef.from_record, torrent["files"])),
                               self._task_policy("download_completed", attributes=torrent), download=torrent)
         return self.store.enqueue("organize_and_scrape", payload, key)
@@ -317,23 +361,40 @@ class DownloadService:
     def notify_download(self, instance: str, torrent_hash: str):
         if self.config.mode == "consult":
             raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
-        event = self.inspect_download(instance, torrent_hash)
+        event, reported_paths = self._find_download(instance, torrent_hash)
         if not event:
             raise AgentError("download_changed", "The torrent is not ready for archive")
-        return self._record_download(event)
+        return self._record_download(event, reported_paths)
 
     @capability('propose', audiences=('mcp',))
     def sync(self):
-        return self._sync(scheduled=False)
+        result = self._sync(scheduled=False)
+        if result.get("waiting") and CALL_AUDIENCE.get() in {"operator", "web"}:
+            raise AgentError("invalid_state", result["waiting"])
+        return result
+
+    def download_sync_wait(self):
+        if not self.store.recall("download-sync:fresh-setup"):
+            return None
+        return ("下载同步正在等待首次配置。请完成首次设置的「审批方式」步骤，"
+                "或运行 mediaagent config set automation.sync_downloads true 开启轮询。")
 
     def _sync(self, *, scheduled):
         jobs, errors = [], []
+        if reason := self.download_sync_wait():
+            return {"jobs": jobs, "errors": errors, "waiting": reason}
         if self.config.mode == "consult" and not scheduled:
             raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
         for instance in self.config.data.get("qbittorrent", {}):
+            # Observe confirmation before acquiring the policy snapshot for this instance.
+            # A guide finishing during admission must not release a pre-confirmation snapshot.
+            if reason := self.download_sync_wait():
+                return {"jobs": jobs, "errors": errors, "waiting": reason}
             with collect_busy(errors, instance=instance), self.work_unit():
                 if self.config.mode == "consult" or scheduled and not self.config.automation.sync_downloads:
                     break
+                if reason := self.download_sync_wait():
+                    return {"jobs": jobs, "errors": errors, "waiting": reason}
                 settings = self.config.data.get("qbittorrent", {}).get(instance)
                 if settings is None:
                     continue
@@ -343,12 +404,12 @@ class DownloadService:
                     adapter = self.qbit(instance)
                     if any(rule.event == "download_added" for rule in self.config.automation.triggers):
                         jobs.extend(self._discover_added(adapter, errors))
-                    for torrent in adapter.completed():
+                    for torrent, reported_paths in completed_downloads(adapter.completed()):
                         if "error" in torrent:
                             errors.append({"instance": instance, "hash": torrent["hash"], "code": torrent["error"]})
                             continue
                         try:
-                            jobs.append(self._record_download(torrent)["id"])
+                            jobs.append(self._record_download(torrent, reported_paths)["id"])
                         except AgentError as exc:
                             errors.append({"instance": instance, "hash": torrent["hash"], "code": exc.code})
                 except (AgentError, OSError, ValueError, KeyError, TypeError) as exc:
@@ -405,10 +466,10 @@ class DownloadService:
                     result.extend(group)
         return result
 
-    def _download_current(self, job):
+    def _download_current(self, job, *, reviewing=False):
         snapshot = job.task.download
         if snapshot:
-            current = self.inspect_download(snapshot["instance"], snapshot["hash"])
+            current, reported_paths = self._find_download(snapshot["instance"], snapshot["hash"])
             if not current or current["files"] != snapshot["files"] or current["added_on"] != snapshot["added_on"]:
                 raise AgentError("download_changed", "Download is incomplete or its location changed")
-            self._check_download_files(snapshot)
+            self._check_download_files(snapshot, reported_paths, reviewing=reviewing)

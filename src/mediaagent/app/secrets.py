@@ -9,10 +9,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from ..config.catalog import entries
 from ..config.document import sync_directory
 from ..config.file_service import ALLOCATION, CLEANUP, PENDING, PRIVATE_PENDING, allocation_record, private_volume
 from ..errors import AgentError
-from ..integrations.http import open_secret, read_secret_file, secret, secret_directory
+from ..integrations.http import contains_secret, open_secret, read_secret_file, secret, secret_directory
 
 __all__ = ["PRIVATE_REFERENCE", "private_reference", "secret", "write_private_value"]
 
@@ -26,6 +27,25 @@ def private_reference(reference):
     if not isinstance(reference, str) or not PRIVATE_REFERENCE.fullmatch(reference):
         raise AgentError("invalid_arguments", "Invalid private input reference")
     return reference
+
+
+def public_diagnostic_path(data, path):
+    """Only publish an intact path if it can be checked against configured credentials."""
+    if not isinstance(path, str) or not path:
+        return None
+    for _, (spec, reference) in entries(data):
+        if not spec.credential or not reference:
+            continue
+        try:
+            value = (read_secret_file(reference)[0] if spec.path[-1].endswith("_file")
+                     else os.environ.get(reference))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, AgentError):
+            return None
+        if value and contains_secret(path, [value]):
+            return None
+    return path
 
 
 def private_value_provided(reference):

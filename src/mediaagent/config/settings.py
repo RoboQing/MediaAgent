@@ -10,12 +10,12 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import NotRequired, TypedDict
-from urllib.parse import urlsplit
 
-
+from .libraries import library_layout, requires_legacy_routing, routing_rules
+from .web_hosts import parse_authority
 from .document import Document
-from .catalog import PERMISSIONS, display, key_parts, lookup, validate_catalog, validate_types, entries
-from .catalog import MODEL_DEFAULTS, MODEL_URLS
+from .catalog import PERMISSIONS, VALIDATION_MESSAGES, display, key_parts, lookup, validate_catalog, validate_types, entries
+from .catalog import MODEL_DEFAULTS, MODEL_PRESETS, MODEL_URLS, SETTINGS_CATALOG, backend_selection
 from ..errors import AgentError, SettingError
 from ..integrations.http import HTTP, secret, secret_path
 from ..paths.topology import absolute
@@ -35,6 +35,8 @@ PROPOSABLE_PERMISSIONS = ("create_links", "copy_subtitles", "scrape_metadata", "
 def checked(location, parse, *args):
     try:
         return parse(*args)
+    except SettingError:
+        raise
     except (AgentError, ValueError, TypeError) as exc:
         message = str(exc) if isinstance(exc, AgentError) else "Invalid configuration value"
         error = AgentError("configuration", message)
@@ -134,6 +136,7 @@ class WebSettings(TypedDict):
     bind: str
     port: int
     allow_insecure_http: bool
+    https_reverse_proxy: bool
     tls_certificate: NotRequired[str]
     tls_key: NotRequired[str]
     allowed_hosts: NotRequired[list[str]]
@@ -159,7 +162,8 @@ def valid_bind_host(host):
 def parse_web(settings) -> WebSettings:
     if not isinstance(settings, dict) or set(settings) - WebSettings.__annotations__.keys():
         raise invalid("Unknown web option")
-    result: WebSettings = {"bind": "127.0.0.1", "port": 8080, "allow_insecure_http": False, **settings}
+    result: WebSettings = {"bind": "127.0.0.1", "port": 8080, "allow_insecure_http": False,
+                           "https_reverse_proxy": False, **settings}
     for field in ("bind", "tls_certificate", "tls_key"):
         if field in result and (not isinstance(result[field], str) or not result[field].strip()):
             raise invalid(f"web.{field} must be a nonempty string")
@@ -169,23 +173,24 @@ def parse_web(settings) -> WebSettings:
         raise invalid("Configure both web.tls_certificate and web.tls_key")
     if type(result["port"]) is not int or not 1 <= result["port"] <= 65535:
         raise invalid("web.port must be an integer in 1–65535")
-    if type(result["allow_insecure_http"]) is not bool:
-        raise invalid("web.allow_insecure_http must be true or false")
+    for field in ("allow_insecure_http", "https_reverse_proxy"):
+        if type(result[field]) is not bool:
+            raise invalid(f"web.{field} must be true or false")
     if "allowed_hosts" in result:
         hosts = strings(result["allowed_hosts"], "web.allowed_hosts")
         for host in hosts:
-            if not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?", host):
-                raise invalid("web.allowed_hosts needs exact hostnames with optional ports")
-            try:
-                urlsplit("//" + host).port
-            except ValueError as exc:
-                raise invalid("Invalid web.allowed_hosts address or port") from exc
-        if not hosts:
-            raise invalid("web.allowed_hosts cannot be empty")
+            if parse_authority(host) is None:
+                raise SettingError("configuration", "web.allowed_hosts", SETTINGS_CATALOG["hostAccess"]["invalid"])
     if "locked" in result:
+        locked = []
         for key in strings(result["locked"], "web.locked"):
-            if not lookup(key_parts(key)):
+            if key in {"plex.sections*", "plex.sections.*"} or key_parts(key)[:2] == ("plex", "sections"):
+                key = "library.libraries"
+            elif not lookup(key_parts(key)):
                 raise invalid("web.locked contains an unknown setting")
+            if key not in locked:
+                locked.append(key)
+        result["locked"] = locked
     return result
 
 
@@ -301,9 +306,27 @@ def parse_destinations(rules):
 
 def public_root(path, value):
     try:
-        absolute(value)
+        return absolute(value)
     except AgentError as exc:
         raise SettingError(exc.code, path, str(exc)) from None
+
+
+def mapping_warnings(mappings):
+    """Describe duplicates in a structurally valid list using the runtime path semantics."""
+    first = {}
+    warnings = []
+    for index, mapping in enumerate(mappings, start=1):
+        prefix = absolute(mapping["remote"])
+        previous = first.setdefault(prefix, index)
+        if previous != index:
+            warnings.append(f"第 {previous} 行和第 {index} 行的远程路径相同，请只保留一行。")
+    return warnings
+
+
+def require_unique_mappings(mappings, key):
+    warnings = mapping_warnings(mappings)
+    if warnings:
+        raise SettingError("invalid_arguments", key, warnings[0])
 
 
 def validate_public(kind, settings, section=None):
@@ -313,21 +336,16 @@ def validate_public(kind, settings, section=None):
         if not isinstance(mappings, list) or len(mappings) > 32:
             raise SettingError("invalid_arguments", section + ".mappings", "Expected source mappings")
         for mapping in mappings:
-            if (not isinstance(mapping, dict) or set(mapping) != {"remote", "source"}
+            if (not isinstance(mapping, dict) or not {"remote", "source"} <= mapping.keys() <= {"remote", "source", "subfolder"}
                     or not isinstance(mapping["source"], str)):
                 raise SettingError("invalid_arguments", section + ".mappings", "Expected remote root and a source identifier")
             public_root(section + ".mappings", mapping["remote"])
+            if "subfolder" in mapping:
+                relative(mapping["subfolder"], portable=False)
         if "category" in settings and not isinstance(settings["category"], str):
             raise SettingError("invalid_arguments", section + ".category", "Expected a category name")
     if "visible_root" in settings:
         public_root(section + ".visible_root", settings["visible_root"])
-    if kind == "plex":
-        sections = settings.get("sections")
-        if not isinstance(sections, dict) or set(sections) != {"tv", "movie"}:
-            raise SettingError("invalid_arguments", "plex.sections", "Supply the Plex section IDs for TV and movies")
-        for key, value in sections.items():
-            if type(value) is not int or value < 1:
-                raise SettingError("invalid_arguments", "plex.sections." + key, "Expected a positive section ID")
 
 
 CONTAINER_CONFIG = Path("/config/settings/config.toml")
@@ -382,6 +400,10 @@ class Config:
                 data[kind] = {**data.get(kind, {}), **settings}
             elif kind == "mounts":
                 data.setdefault("path_evidence", {})["mounts"] = settings["mounts"]
+            elif kind == "libraries":
+                data.setdefault("library", {}).update(settings)
+                if not requires_legacy_routing(data):
+                    data.pop("destinations", None)
             elif kind == "destinations":
                 data[kind] = settings["rules"]
             else:
@@ -423,14 +445,18 @@ class Config:
         for index, path in enumerate(paths):
             if any(path == other or path in other.parents or other in path.parents
                    for other in paths[:index]):
-                raise AgentError("configuration", "Source, library and state roots must be disjoint")
+                raise SettingError("configuration", "library.path", "下载目录、媒体库目录和状态目录不能相同或互相包含。")
         self.uploads = checked("uploads", parse_uploads, data.get("uploads", {}))
         self.web = checked("web", parse_web, data.get("web", {}))
         self.permissions = checked("permissions", parse_permissions, data.get("permissions", {}))
         self.automation = checked("automation", Automation.parse, data.get("automation", {}))
         if any(row.source not in self.roots for row in self.automation.schedules):
             raise AgentError("configuration", "automation.schedules uses an unknown source")
-        self.destinations = checked("destinations", parse_destinations, data.get("destinations", []))
+        legacy_rules = checked("destinations", parse_destinations, data.get("destinations", []))
+        self.layout = library_layout(data)
+        self.destinations = routing_rules(self.layout)
+        if legacy_rules and ("libraries" not in data.get("library", {}) or requires_legacy_routing(data)):
+            self.destinations = [*legacy_rules, *self.destinations]
         self.mode = self.automation.mode
         self.link_mode = self.data.get("library", {}).get("link_mode", "symlink")
         if self.link_mode not in {"symlink", "hardlink"}:
@@ -455,11 +481,19 @@ class Config:
                     self.data.get("qbittorrent", {}), self.data.get("automation", {}),
                     self.data.get("intelligence", {}).get("routing", {}),
                     self.data.get("intelligence", {}).get("reviewer"), self.data.get("destinations", [])]
+        if "libraries" in data.get("library", {}):
+            routes = {**self.layout, "libraries": [{k: v for k, v in row.items() if k != "plex_section"}
+                                                   for row in self.layout["libraries"]]}
+            if routes != library_layout({}):
+                snapshot.append(routes)
         # Appended only when set, so existing deployments keep their policy version.
         for optional in (self.data.get("library", {}).get("language"), self.data.get("recognition")):
             if optional:
                 snapshot.append(optional)
         self.policy_version = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+        if "sections" in data.get("plex", {}):
+            data["plex"] = {k: v for k, v in data["plex"].items() if k != "sections"}
+            data.setdefault("library", {}).update(self.layout)
 
     @property
     def seed_nfo(self):
@@ -471,6 +505,10 @@ class Config:
         data = self.data
         validate_catalog(data)
         for key, (spec, value) in entries(data):
+            if key == "anidb.local_port" and not 1 <= value <= 65535:
+                raise SettingError("configuration", key, VALIDATION_MESSAGES["anidb_port"])
+            if (key in {"tmm.request_timeout", "tmm.timeout", "tmm.pending_wait_minutes"} or spec.path == ("goals", "backends", "*", "timeout")) and value <= 0:
+                raise SettingError("configuration", key, VALIDATION_MESSAGES["positive_timeout"])
             if spec.path[:2] == ("pricing", "overrides"):
                 model_id = key_parts(key)[2]
                 if not all(model_id.partition("/")[::2]) or not 0 <= value <= 1e12:
@@ -488,7 +526,7 @@ class Config:
             checked(section, validate_public, "qbittorrent", settings, section)
         if "tmm" in data:
             checked("tmm", validate_public, "tmm", data["tmm"])
-        if "plex" in data and "sections" in data["plex"]:
+        if "plex" in data:
             checked("plex", validate_public, "plex", data["plex"])
         if "path_evidence" in data:
             checked("path_evidence.mounts", PathSpace.declared, data["path_evidence"].get("mounts", []))
@@ -523,10 +561,10 @@ class Config:
         references.extend(name for name in (default, reviewer) if name is not None)
         if any(name not in backends for name in references):
             raise SettingError("configuration", "intelligence", "路由、备用或复核设置引用了未知后端。")
-        chat = routes.get("chat", default)
+        chat = backend_selection(settings, "chat")["name"]
         if chat is not None and backends[chat].get("type") != "model_api":
             raise AgentError("configuration", "intelligence.routing.chat requires a model_api backend")
-        planners = {routes.get(task, default) for task in ("recognition", "complex_collection")}
+        planners = {backend_selection(settings, task)["name"] for task in ("recognition", "complex_collection")}
         if reviewer and (reviewer in planners or any(reviewer in fallback.get(n, []) for n in planners)):
             raise AgentError("configuration", "intelligence.reviewer must differ from all planners")
         # Model IDs are public usage dimensions and endpoints receive requests.
@@ -537,6 +575,12 @@ class Config:
             raise SettingError("configuration", "intelligence.backends", "模型或地址不能引用凭据环境变量。")
         for name, backend in backends.items():
             location = display(("intelligence", "backends", name))
+            if "preset" in backend:
+                preset = MODEL_PRESETS.get(backend["preset"])
+                if preset is None:
+                    raise SettingError("configuration", location + ".preset", "未知模型预设。")
+                if not (preset.url or backend.get("url") or backend.get("url_env")):
+                    raise SettingError("configuration", location + ".url", "请填写模型服务地址。")
             if backend.get("type") != "model_api" or backend.get("provider", "openai") not in MODEL_URLS:
                 raise AgentError("configuration", f"{location} requires a supported model API backend")
             if not (backend.get("model", "").strip() or backend.get("model_env")):

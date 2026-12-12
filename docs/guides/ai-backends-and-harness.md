@@ -10,7 +10,9 @@ MediaAgent 自己负责识别、路径、策略和执行。模型只在三个地
 
 ## 选预设、取模型列表和测试
 
-在「设置 → 模型」添加后端，可选 OpenAI、Anthropic、DeepSeek、OpenRouter、硅基流动、阿里云百炼、Kimi、智谱、Ollama 或自定义 OpenAI 兼容接口。核对端点，在私密表单输入密钥，获取列表后选服务实际提供的模型。智谱需手填模型 ID。测试会发送带工具定义的小请求，收到有效工具调用才算通过。保存后分别选择对话、识别、合集识别、备用与复核后端。
+「设置 → AI 助手」和引导第一步共用「对话模型」卡片。选择现有后端或「新建…」，核对服务地址、API 密钥和模型名称。预设会提供服务地址，使用 `url_env` 时，服务地址只显示设置状态，变量名在高级设置中查看。缺少环境变量时，在部署的 `.env` 中设置提示的变量并重启服务。密钥只显示状态。如需从环境变量切换为保存的密钥，打开「高级 → 更换密钥」。「常用服务商」可帮你填写地址。支持列举模型的服务可点击「获取模型列表」，也可以直接填写模型名称。
+
+点击「测试并使用」会发送一次工具调用测试。通过后保存设置并切换对话后端。失败时按字段提示或连接错误修正并重试，当前配置保持原样。「高级」提供模型限制、模型单价、各用途路由、备用顺序、凭据更换和移除操作。
 
 ```sh
 mediaagent models presets
@@ -20,9 +22,9 @@ mediaagent models add main --preset deepseek --model MODEL_ID
 mediaagent models test main
 ```
 
-## 用量与费用
+## 模型用量与花费
 
-在「设置 → 用量与费用」按天、模型或用途查看 token 和估算费用，工作台顶部显示今日与本月小计。CLI 例如 `mediaagent usage --since 2026-12-01 --by purpose --json`。按 UTC 统计；harness 的外部用量由执行引擎统计。
+在「设置 → AI 助手」按天、模型或用途查看 token 和估算费用，「首页」顶部显示今日与本月小计。CLI 例如 `mediaagent usage --since 2026-12-01 --by purpose --json`。按 UTC 统计；harness 的外部用量由执行引擎统计。
 
 查看用量或价格时最多每 24 小时自动向 OpenRouter 刷新一次，也可手动刷新或关闭联网拉价。在用量页选报表中的「提供商/模型」填写覆盖单价，单位为美元／百万 token。CLI 例：`mediaagent config set 'pricing.overrides."deepseek/deepseek-chat".input' 0.30`。输入、输出、缓存读取和写入可以分别定价。Ollama 默认计零，价格或用量不全时只累计已知部分。费用用于估算，没有预算或自动停用。
 
@@ -68,8 +70,8 @@ complex_collection = "deepseek"           # 多个视频的合集
 deepseek = ["local"]                      # 主后端不可用时依次尝试
 ```
 
-- 未在 `routing` 中指定的用途使用 `default`。
-- 识别路由只在 `remote_unavailable`、`backend_unavailable` 或 `remote_quota` 时按 `fallback` 顺序尝试备用后端。聊天只调用 `routing.chat` 指定的后端（省略时取 `default`），额度不足等错误会直接返回。
+- 每种用途优先使用 `intelligence.routing.<用途>`，其次使用 `intelligence.default`。两项均省略时，只有一个模型后端就使用它，有多个则需要选择。`mediaagent config show` 显示对话使用的后端和选择依据。
+- 识别路由只在 `remote_unavailable`、`backend_unavailable` 或 `remote_quota` 时按 `fallback` 顺序尝试备用后端。聊天的额度不足等错误会直接返回。
 - `reviewer` 必须与规划用的主后端及其备用后端都不同。配置后，模型提出的映射要先经过独立复核同意；复核有异议时，整个合集停下等待人工确认，并给出复核提出的问题。
 - 识别任务尝试可用的后端后仍遇到 HTTP 402（余额或额度不足），会记录 `remote_quota`，最早在 30 分钟后重试，不消耗重试次数。
 
@@ -122,7 +124,7 @@ tls_key = "/run/secrets/mcp_key"
 
 ### MCP 客户端能做什么
 
-普通 MCP（`stdio`、`http`）提供受众为 `mcp` 的工具，可以查询状态与资料、生成计划和配置提案、提交目标和整理任务、取消任务。管理员在工作台审批任务、目标及配置提案，也可以通过本地 CLI 审批和执行。`goal-http` 则向已认证的 harness 会话提供 `planner` 和 `goal` 两组工具。`mediaagent call` 可按名称选择注册表中的能力，但 `submit_organization`、`queue_harness_goal` 需要正在进行的聊天轮次，`goal_context` 和 `goal_propose_*` 需要有效的目标会话。见[能力与 MCP 工具](../reference/capabilities.md)。
+普通 MCP（`stdio`、`http`）提供受众为 `mcp` 的工具，可以查询状态与资料、生成计划和配置提案、提交目标和整理任务、取消任务。管理员在网页「整理」中审批任务、目标及配置提案，也可以通过本地 CLI 审批和执行。`goal-http` 则向已认证的 harness 会话提供 `planner` 和 `goal` 两组工具。`mediaagent call` 可按名称选择注册表中的能力，但 `submit_organization`、`queue_harness_goal` 需要正在进行的聊天轮次，`goal_context` 和 `goal_propose_*` 需要有效的目标会话。见[能力与 MCP 工具](../reference/capabilities.md)。
 
 ## 限定普通整理目标的文件范围
 

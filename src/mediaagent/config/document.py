@@ -15,7 +15,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import tomlkit
-from tomlkit.items import AoT, String, Whitespace
+from tomlkit.container import OutOfOrderTableProxy
+from tomlkit.items import AoT, Array, InlineTable, String, Whitespace
 
 from ..errors import AgentError
 
@@ -142,9 +143,41 @@ def patch_array(array, target):
     return True
 
 
+def migration_comments(item):
+    if item is None or isinstance(item, Whitespace):
+        return
+    if isinstance(item, OutOfOrderTableProxy):
+        for child in item.values():
+            yield from migration_comments(child)
+        return
+    if comment := item.trivia.comment:
+        yield comment
+    if isinstance(item, dict):
+        for _, child in item.value.body:
+            yield from migration_comments(child)
+    elif isinstance(item, AoT):
+        for child in item:
+            yield from migration_comments(child)
+    elif isinstance(item, Array):
+        for group in item._value:
+            yield from migration_comments(group.value)
+            yield from migration_comments(group.comment)
+
+
 def render(original, data):
     document = tomlkit.parse(original.decode("utf-8"))
+    # Keep annotations from retired destination rules and Plex section IDs
+    # alongside their replacement library settings.
+    comments = []
+    if "libraries" in data.get("library", {}):
+        if "destinations" not in data:
+            comments.extend(migration_comments(document.get("destinations")))
+        if "sections" not in data.get("plex", {}):
+            comments.extend(migration_comments(document.get("plex", {}).get("sections")))
     patch(document, data)
+    notes = document if isinstance(document.get("library"), InlineTable) else document.get("library")
+    for comment in comments:
+        notes.add(tomlkit.comment(comment.removeprefix("#").lstrip()))
     return document.as_string().encode()
 
 

@@ -53,23 +53,23 @@ class GoalService:
     def create_harness_goal(self, objective: str, backend: str | None = None, files: list[dict] | None = None,
                             approval: str | None = None, execution: str = "dry_run"):
         """Queue a high-level objective for a configured harness. Related work is tracked under the goal."""
-        return self._create_harness_goal(objective, backend, files, approval, execution)
+        policy = self._goal_task_policy("goal", approval, execution)
+        return self._create_harness_goal(objective, backend, files, policy)
 
     @capability("propose", audiences=("chat",), files=REFS)
     def queue_harness_goal(self, files: list[dict] | None = None, backend: str | None = None):
         """Delegate this chat message to an isolated harness using the operator's execution choice."""
         turn = active_turn()
         identity = uuid5(NAMESPACE_URL, turn.key).hex
-        approval = "auto" if turn.execution == "dry_run" else "manual"
-        return self._create_harness_goal(turn.message, backend, files, approval, turn.execution, identity)
+        policy = self._chat_policy("goal", turn.execution)
+        return self._create_harness_goal(turn.message, backend, files, policy, identity)
 
-    def _create_harness_goal(self, objective, backend, files, approval, execution, identity=None):
+    def _create_harness_goal(self, objective, backend, files, policy, identity=None):
         if self.config.mode == "consult":
             raise AgentError("permission_denied", "Consult mode cannot enqueue goals")
         if not isinstance(objective, str) or not objective.strip() or len(objective) > 2000:
             raise AgentError("invalid_arguments", "Provide an objective of 1–2000 characters")
         backend, _, _, _ = self._goal_backend(backend)
-        policy = self._goal_task_policy("goal", approval, execution)
         refs = self.refs(files, allow_uploads=True) if files is not None else []
         identifier = self.goals.create(objective.strip(), backend, policy, refs, identity)
         return self.get_harness_goal(identifier)
@@ -106,7 +106,8 @@ class GoalService:
             status = "COMPLETED"
         else:
             status = "RUNNING"
-        return {**goal, "status": status, "children": children, "pending": pending}
+        return {**goal, "policy": TaskPolicy.from_record(goal["policy"]).record(),
+                "status": status, "children": children, "pending": pending}
 
     @capability("read", audiences=("mcp",), limit=PAGE_100, offset=OFFSET,
                 description="List goals, newest first, with their overall status and pending decision count")
@@ -201,7 +202,8 @@ class GoalService:
         if "id" not in plan:
             return plan
         identifier = self.goals.add(goal["id"], plan["id"], "conversion", {"plan": plan["id"], "targets": targets})
-        return {"proposal": identifier, "plan": plan["id"], "status": "NEEDS_APPROVAL"}
+        return {"proposal": identifier, "plan": plan["id"], "status": "NEEDS_APPROVAL",
+                **({"mount_warning": plan["mount_warning"]} if "mount_warning" in plan else {})}
 
     @capability("propose", audiences=("goal",), web=False)
     def goal_propose_download(self, resource_id: str):

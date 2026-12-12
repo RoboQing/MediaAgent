@@ -1,7 +1,7 @@
 import { html, useEffect, useState } from './vendor/htm-preact.module.js';
 import { invoke } from './api.js';
 import { Credential } from './credentials.js';
-import { ConfigGuideLink } from './ui.js';
+import { ConfigGuideLink, TechnicalDetails } from './ui.js';
 import { credentialTitle, label, t } from './strings.js';
 import { describe, ReviewStatus, Rows, useReview } from './review-ui.js';
 
@@ -31,7 +31,8 @@ export function ProposalReview({ id, changed }) {
   const stale = proposal.status === 'NEEDS_RECREATION';
   const fields = waiting ? proposal.credentials.filter(field => !field.in_use && (!field.provided || field.reference === saved)) : [];
   return html`<${ReviewStatus} review=${review} /><section class="panel"><h2>${proposal.key}</h2>
-    <p><code>${id}</code> · ${label('proposalStatus', proposal.status)} <small>${proposal.status}</small></p>
+    <p><code>${id}</code> · ${label('proposalStatus', proposal.status)}</p>
+    <${TechnicalDetails} rows=${[[t('statusCode'), proposal.status]]} />
     <${ConfigGuideLink} kind=${proposal.key.split(':')[0]} />
     ${stale && html`<p role="status"><span>${t('recreateProposal')}</span> <a href="#/chat">${t('recreateChat')}</a></p>`}
     <${Rows} caption=${t('changes')} columns=${['settingKey','before','after']}
@@ -39,6 +40,7 @@ export function ProposalReview({ id, changed }) {
         ...[row.before, row.after].map(value => row.credential ? label('credentialStatus', value) : describe(value))] }))} />
     ${fields.length > 0 && html`<section class="credentials"><h3>${credentialTitle(proposal.after.kind, proposal.after.name)}</h3>
       <p class="credential-hint">${t('credentialHint')}</p>
+      ${proposal.after.kind === 'tmm' && html`<small>${t('scrapeHint')}</small>`}
       ${fields.map(item => html`<${Credential} key=${item.reference} field=${item.field} provided=${item.provided}
         reference=${item.reference} signal=${review.signal} refresh=${refresh} />`)}</section>`}
     <div class="review-actions">

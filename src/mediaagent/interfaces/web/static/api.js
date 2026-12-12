@@ -1,5 +1,5 @@
 import { confirmPassword } from './confirm.js';
-import { label, t } from './strings.js';
+import { label, t, taskError } from './strings.js';
 
 let csrf = '';
 const tokenPaths = new Set(['/api/auth/state', '/api/auth/login', '/api/auth/setup']);
@@ -39,7 +39,7 @@ async function send(path, options, canConfirm) {
     if (response.status === 401 && !tokenPaths.has(path)) {
       window.dispatchEvent(new CustomEvent('signin-required', { detail: message }));
     }
-    throw { code, message, redirect: data?.error?.redirect };
+    throw { code, message, redirect: data?.error?.redirect, explanation: data?.error?.explanation };
   }
   if (data === undefined) throw { code: 'invalid_response', message: t('invalidResponse') };
   if (tokenPaths.has(path)) csrf = response.headers.get('X-CSRF-Token') || '';
@@ -47,6 +47,12 @@ async function send(path, options, canConfirm) {
 }
 
 export function errorText(error) {
+  if (error.code === 'busy') return t('workerBusy');
+  if (error.code === 'tmm_busy') return label('message', error.code);
+  if (error.message?.startsWith('tmm.visible_root: ')) {
+    const reason = error.message.slice('tmm.visible_root: '.length);
+    return /[㐀-鿿]/.test(reason) ? reason : taskError(error.code);
+  }
   return error.code === 'rate_limited' ? t('rateLimited') : label('message', error.message);
 }
 

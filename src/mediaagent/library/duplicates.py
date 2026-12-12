@@ -1,11 +1,14 @@
 """Read-only checks for duplicate videos at different library paths."""
 
+import os
 import re
 from collections import defaultdict
 from functools import lru_cache
 
 from .nfo import normalized, read_nfo
 from .catalog import find_scopes
+from ..paths.directories import open_directory
+from ..paths.validation import relative
 from ..errors import AgentError
 from ..domain import VIDEO
 from .files import media_files, reparse
@@ -26,7 +29,10 @@ def tmdb_id(nfo):
     if nfo is not None:
         value = nfo.findtext("uniqueid[@type='tmdb']") or nfo.findtext("tmdbid") or ""
         if value.strip().isascii() and value.strip().isdigit():
-            return int(value)
+            try:
+                return int(value)
+            except ValueError:  # Untrusted NFO exceeds Python's integer digit limit.
+                return None
     return None
 
 
@@ -61,7 +67,22 @@ def season_number(name):
     return int(match[1] or match[2]) if match else None
 
 
-def existing_work_dirs(library, store, works):
+def existing_show_layout(directory, folders, nfo, *, known=False):
+    """Recognize an identifiable show folder and its existing seasons."""
+    if nfo is not None and nfo.tag != "tvshow":
+        nfo = None
+    identifiable = (TMDB_TAG.search(directory.name) or name_key(directory.name)[1] is not None
+                    or tmdb_id(nfo) is not None)
+    seasons = {}
+    for folder in sorted(folders):
+        if (number := season_number(folder)) is not None:
+            seasons.setdefault(number, folder)
+    if (known or identifiable) and (seasons or nfo is not None):
+        return nfo, seasons
+    return None
+
+
+def existing_work_dirs(library, store, works, storage):
     """Locate the library folder of each TV work so new episodes join it instead of a parallel folder.
 
     A folder belongs to a work when its tvshow.nfo or {tmdb-ID} tag carries the work's id, or,
@@ -92,18 +113,32 @@ def existing_work_dirs(library, store, works):
         return bool(ids & names.keys() if ids else owners(name, None))
 
     found = defaultdict(list)
-    for directory in find_scopes(library, store, matches, SEASON, YEAR):
+    historical = defaultdict(set)
+    for work, target in store.prior_show_targets(storage, names):
+        path = relative(target)
+        if len(path.parts) >= 3 and season_number(path.parent.name) is not None:
+            historical[library / path.parent.parent].add(work)
+
+    directories = find_scopes(library, store, matches, SEASON, YEAR)
+    for directory in directories.keys() | historical.keys():
         if directory == library:
             continue
-        seasons = {}
-        for child in sorted(directory.iterdir()):
-            if child.is_dir() and not child.is_symlink() and (number := season_number(child.name)) is not None:
-                seasons.setdefault(number, child.name)
+        target = directory.relative_to(library).as_posix()
+        try:
+            with open_directory(directory) as handle, os.scandir(handle) as entries:
+                folders = [child.name for child in entries if child.is_dir(follow_symlinks=False)]
+        except (FileNotFoundError, NotADirectoryError):
+            continue
         nfo = read_nfo(directory / "tvshow.nfo")
-        if not seasons and (nfo is None or nfo.tag != "tvshow"):
+        layout = existing_show_layout(directory, folders, nfo, known=directory in historical)
+        if layout is None:
             continue  # not a show folder, for example a movie with the same title
-        for work in owners(directory.name, nfo):
-            found[work].append({"path": directory.relative_to(library).as_posix(), "seasons": seasons})
+        nfo, seasons = layout
+        ids = owners(directory.name, nfo)
+        if tmdb_id(nfo) is None and not TMDB_TAG.search(directory.name):
+            ids = historical.get(directory, ids)
+        for work in ids:
+            found[work].append({"path": target, "seasons": seasons})
     existing = {("tv", work): folders[0] for work, folders in found.items() if len(folders) == 1}
     ambiguous = sorted(folder["path"] for folders in found.values() if len(folders) > 1 for folder in folders)
     return existing, ambiguous

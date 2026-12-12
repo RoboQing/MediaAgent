@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Protocol
 
 from ..domain import MediaIdentity
+from ..errors import AgentError
+from ..paths.validation import relative
 from ..paths.pathspace import PathSpace
 
 
@@ -35,18 +37,40 @@ class ScrapeTarget:
     path: str
     identity: MediaIdentity
 
+    @classmethod
+    def from_record(cls, item):
+        return cls(item["target"], MediaIdentity.from_record(item))
+
+    @property
+    def folder(self):
+        levels = 2 if self.identity.kind == "tv" else 1
+        parts = relative(self.path).parts
+        if len(parts) <= levels:
+            raise AgentError("scrape_failed", "TMM target has no folder below the library root")
+        return "/".join(parts[:-levels])
+
 
 class Scraper(Protocol):
     asynchronous: bool
 
     def busy(self) -> bool: ...
-    def submit(self, kind: str, targets: list[ScrapeTarget], library: Path, retry: bool = False): ...
+    def submit(self, kind: str, targets: list[ScrapeTarget], library: Path, retry: bool = False) -> list[str]: ...
+    def submit_one(self, target: ScrapeTarget, library: Path) -> str: ...
+
+
+@dataclass
+class IndexedFiles:
+    files: list[tuple[str, int]]
+    has_items: bool = False
+    limited: bool = False
+    sensitive: bool = False
 
 
 class MediaServer(Protocol):
-    def libraries(self) -> set[tuple[str, str]]: ...
-    def refresh(self, kinds): ...
-    def verify(self, items, library): ...
+    def libraries(self, *, details=False): ...
+    def indexed_files(self, kind: str, section: int) -> IndexedFiles: ...
+    def refresh(self, section: int): ...
+    def verify(self, section: int, items, library, *, locations=None, folder=None): ...
 
 
 class ResourceSource(Protocol):
@@ -60,7 +84,7 @@ class Integrations(Protocol):
     def downloader(self, name: str, settings: dict, roots: dict, path_space: PathSpace) -> Downloader: ...
     def metadata(self, settings: dict, language: str) -> MetadataProvider: ...
     def scraper(self, settings: dict, path_space: PathSpace) -> Scraper: ...
-    def media_server(self, settings: dict, path_space: PathSpace) -> MediaServer: ...
+    def media_server(self, settings: dict, path_space: PathSpace, *, token: str | None = None) -> MediaServer: ...
     def resources(self, settings: dict) -> ResourceSource: ...
 
     # Optional. Return "reachable", "local" or "configured" (an unprobed model backend), or raise.
@@ -112,10 +136,10 @@ class BuiltinIntegrations:
             return TMMHTTP(settings, path_space)
         return LocalTMM(settings)
 
-    def media_server(self, settings, path_space):
+    def media_server(self, settings, path_space, *, token=None):
         from .media_servers.plex import Plex
 
-        return Plex(settings, path_space)
+        return Plex(settings, path_space, token=token)
 
     def resources(self, settings):
         from .resources import HTTPResourceSource

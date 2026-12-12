@@ -1,20 +1,165 @@
 """Link plans against the library: validation, apply, rollback, migration, scraping and server refresh.
 
 Relies on Service attributes: config, store, files, executor and integrations, plus settings() and bounds()
-from ConfigurationService.
+from ConfigurationService and _job_policy() from TaskService.
 """
 
+import os
+import shutil
+import stat
 import time
 from collections import defaultdict
-from ..domain import MediaIdentity
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import mkdtemp
+
+from ..config.catalog import SETTINGS_CATALOG
+from ..config.libraries import PLEX_TYPES, default_sections, owner_for, requires_legacy_routing
+from .explanations import TASK_MESSAGES, explain
+from .inspection import PLEX_INDEX_MATCH, section_roots
+from ..paths.topology import absolute
+from ..domain import LinkItem, VIDEO
+from ..paths.directories import open_directory
+from ..paths.validation import relative
 from ..integrations import ScrapeTarget
-from ..library.nfo import language_mismatches, missing_metadata
+from ..integrations.http import REQUEST_DEADLINE
+from ..library.execution import seed_location
+from ..library.files import Files, stage_library_folders
+from ..library.nfo import seed_nfo, language_mismatches, matching_nfos, missing_metadata
 from ..capabilities import capability
-from ..config import AgentError
+from ..errors import AgentError, SettingError
 
 
 TMM_SETTLE_SECONDS = 15
 TMM_SUBMISSIONS = 3
+TMM_TEST_SECONDS = 30
+TMM_POLL_SECONDS = 0.5
+TMM_TEST_MESSAGES = SETTINGS_CATALOG["scrapeTestMessages"]
+TMM_PATH_MESSAGE = TASK_MESSAGES["tmmFailure"]
+
+
+@dataclass
+class SectionProbe:
+    matching_roots: list[str]
+    missing: set[str]
+    complete: bool
+
+
+def explain_mount_warning(report):
+    if warning := report.get("mount_warning"):
+        return {**report, "mount_explanation": explain(warning["code"])}
+    return report
+
+
+def raise_walk_error(error):
+    raise error
+
+
+def has_existing_nfo(folder, record, seed_path=None):
+    """Leave sidecars in a work folder alone, including NFOs with missing or nonmatching IDs."""
+    seed = seed_nfo(record["type"], record["tmdb_id"], record["title"], record["year"]) if seed_path is not None else None
+    try:
+        for directory, _, names in os.walk(folder, onerror=raise_walk_error):
+            for name in names:
+                if not name.lower().endswith(".nfo"):
+                    continue
+                path = Path(directory) / name
+                if path != seed_path or path.is_symlink() or not path.is_file():
+                    return True
+                with path.open("rb") as stream:
+                    if stream.read(len(seed) + 1) != seed:
+                        return True
+    except OSError:
+        return True
+    return False
+
+
+def time_left(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AgentError("busy", "测试刮削等待超时。")
+    return remaining
+
+
+def submission_record(record):
+    if isinstance(record, (int, float)):
+        record = {"at": record, "count": 1}
+    if record and "targets" not in record:
+        return {**record, "unknown_targets": True, "targets": [], "folders": []}
+    return record
+
+
+def scrape_failure(submissions, pending, *, videos=(), local=False):
+    """Only diagnose submissions we can account for, including earlier rounds and media kinds."""
+    submitted = {path for record in submissions for path in record.get("targets", ())}
+    result = {"verified": False, "missing": pending}
+    unknown = any("targets" not in record or record.get("unknown_targets") for record in submissions)
+    evidence = set(videos) if unknown else submitted
+    if evidence and evidence.issubset(pending):
+        folders = sorted({folder for record in submissions for folder in record.get("folders", ())})[:5]
+        details = {"hint": "tmm_path", "message": TMM_PATH_MESSAGE}
+        if local:
+            details["message"] += "本地命令模式会扫描整个媒体库。"
+        else:
+            details["folders"] = folders
+        result["details"] = details
+    return result
+
+
+@contextmanager
+def scrape_marker(library, entry, leftovers, moved):
+    with stage_library_folders(library, [entry], temporary=True):
+        folder = Path(mkdtemp(prefix="MediaAgent-", dir=library / entry["folder"]))
+        created = folder.stat()
+        video = None
+        title, year, tmdb_id = ("Breaking Bad", 2008, 1396) if entry["type"] == "tv" else ("Big Buck Bunny", 2008, 10378)
+        try:
+            mode = stat.S_IMODE(folder.parent.stat().st_mode)
+            ignore = folder / ".plexignore"
+            ignore.write_text("*\n*/*\n", encoding="ascii")
+            ignore.chmod(mode & 0o666)
+            if entry["type"] == "tv":
+                (folder / "Season 01").mkdir()
+                (folder / "Season 01").chmod(mode)
+                video = folder / "Season 01/Breaking Bad S01E01.mkv"
+                seed = folder / "tvshow.nfo"
+            else:
+                video = folder / "Big Buck Bunny (2008).mkv"
+                seed = video.with_suffix(".nfo")
+            video.touch(exist_ok=False)
+            with seed.open("xb") as stream:
+                stream.write(seed_nfo(entry["type"], tmdb_id, title, year))
+            # TMM may run as another user. Give it the same directory access as the data source.
+            seed.chmod(mode & 0o666)
+            folder.chmod(mode)
+            yield {"target": video.relative_to(library).as_posix(), "type": entry["type"], "tmdb_id": tmdb_id,
+                   "title": title, "year": year, "season": 1, "episodes": [1]}
+        finally:
+            for attempt in range(3):
+                try:
+                    if not os.path.samestat(created, folder.lstat()):
+                        moved.append(TASK_MESSAGES["markerMoved"].format(title=title, library=folder.parent))
+                        break
+                    if video and video.parent.exists():
+                        with open_directory(video.parent) as parent:
+                            fd = parent if isinstance(parent, int) else None
+                            try:
+                                os.unlink(video.name if fd is not None else video, dir_fd=fd)
+                            except FileNotFoundError:
+                                pass
+                    shutil.rmtree(folder)
+                    break
+                except FileNotFoundError:
+                    if not folder.exists():
+                        moved.append(TASK_MESSAGES["markerMoved"].format(title=title, library=folder.parent))
+                        break
+                except OSError:
+                    pass
+                if attempt < 2:
+                    time.sleep(0.15)
+            else:
+                leftovers.append(str(folder))
 
 
 class LibraryService:
@@ -35,26 +180,32 @@ class LibraryService:
             return {"status": "empty", "items": [], "skipped": skipped}
         body = {"items": [item.record() for item in items], "skipped": skipped, "approval_required": True,
                 "policy": self.config.policy_version, "storage": self.config.storage_version}
-        return self.store.save_plan("migration", body)
+        return self.executor.review_mounts(self.store.save_plan("migration", body))
 
     def _check_plan_policy(self, plan_id):
         self.executor.check_configuration()
-        if self.get_plan(plan_id)["policy"] != self.config.policy_version:
+        if self.store.plan(plan_id)["policy"] != self.config.policy_version:
             raise AgentError("policy_changed", "Plan policy has changed. Generate a plan with the current configuration.")
 
     @capability('read', audiences=('mcp',))
     def validate_plan(self, plan_id: str, full_scan: bool = False, preview: bool = False):
         if type(full_scan) is not bool:
             raise AgentError("invalid_arguments", "Full scan must be true or false")
-        return self.executor.validate(self.store.plan(plan_id), full_scan=full_scan, preview=preview)
+        report = self.executor.validate(self.store.plan(plan_id), full_scan=full_scan, preview=preview)
+        return explain_mount_warning(report)
 
     @capability('read', audiences=('mcp',))
     def get_plan(self, plan_id: str):
-        return self.store.plan(plan_id)
+        return explain_mount_warning(self.executor.review_mounts(self.store.plan(plan_id)))
 
     @capability('mutate')
     def apply_plan(self, plan_id: str):
-        return self.executor.apply(plan_id)
+        # A v0.3.0 plan can be shared by jobs with different execution policies.
+        # Keep their plan references stable through the explicit apply.
+        with self.store.lock("worker"):
+            if any(self._job_policy(job).execution == "dry_run" for job in self.store.jobs_for_plan(plan_id)):
+                raise AgentError("permission_denied", "关联任务要求演练，无法执行建链。")
+            return self.executor.apply(plan_id)
 
     @capability('read', audiences=('mcp',))
     def check_links(self, limit: int = 100, offset: int = 0):
@@ -71,43 +222,362 @@ class LibraryService:
 
     @capability('mutate')
     def scrape_media(self, plan_id: str):
+        return self._scrape_media(plan_id, job_id=None)
+
+    def _scrape_media(self, plan_id, job_id, *, wait_deadline=None):
         self.config.require("scrape_metadata")
         with self.store.lock():
             plan = self._verified_organization(plan_id)
             library = self.files.root("library")
             pending = missing_metadata(plan["items"], library)
             if pending:
-                adapter = self.integrations.scraper(self.settings("tmm"), self.config.path_space)
+                adapter = self.tmm_scraper(self.settings("tmm"))
                 targets_by_kind = defaultdict(list)
                 for item in plan["items"]:
                     if item["target"] in pending:
-                        targets_by_kind[item["type"]].append(ScrapeTarget(item["target"], MediaIdentity.from_record(item)))
-                if adapter.asynchronous:
-                    if adapter.busy():
+                        targets_by_kind[item["type"]].append(ScrapeTarget.from_record(item))
+                records = {}
+                for kind in ("movie", "tv"):
+                    record = submission_record(self.store.recall(f"tmm:{plan_id}:{kind}"))
+                    if record:
+                        records[kind] = record
+                expired = wait_deadline is not None and time.time() >= wait_deadline
+                submitted = [r for r in records.values() if r.get("count") and r.get("owner", plan.get("executing_job")) == job_id]
+                if expired and submitted:
+                    settle_until = max(r["at"] for r in submitted) + TMM_SETTLE_SECONDS
+                    if time.time() < settle_until:
+                        return {"verified": False, "missing": pending, "waiting": True, "settle_until": settle_until}
+                busy = adapter.asynchronous and adapter.busy()
+                if expired and (busy or submitted):
+                    details = {"wait_expired": True, "hint": "tmm_busy"}
+                    if submitted and not busy:
+                        videos = [item["target"] for item in plan["items"] if Path(item["target"]).suffix.lower() in VIDEO]
+                        failure = scrape_failure(submitted, pending, videos=videos)
+                        details.update(failure.get("details", {"hint": "tmm_missing_metadata"}))
+                        if "details" in failure and not self.tmm_path_confirmed():
+                            details.update(hint="tmm_data_source", library_locations=self._scrape_library_locations(pending))
+                    return {"verified": False, "wait_expired": True, "details": details}
+                if busy:
+                    return {"verified": False, "missing": pending, "waiting": True}
+                for kind, targets in sorted(targets_by_kind.items()):
+                    # If time ran out before this job submitted, make one attempt while TMM is idle.
+                    # A receipt from another job is not evidence about this attempt.
+                    record = {} if expired else records.get(kind, {})
+                    count = record.get("count", 0)
+                    if adapter.asynchronous:
+                        if count and time.time() - record["at"] < TMM_SETTLE_SECONDS:
+                            return {"verified": False, "missing": pending, "waiting": True}
+                        if count >= TMM_SUBMISSIONS:
+                            continue
+                        owner = self.store.reserve_scrape(
+                            (str(library / target.folder) for target in targets), time.time(), TMM_SETTLE_SECONDS,
+                            owner=job_id)
+                        if owner is None:
+                            if expired:
+                                return {"verified": False, "wait_expired": True,
+                                        "details": {"wait_expired": True, "hint": "tmm_folder_reserved"}}
+                            return {"verified": False, "missing": pending, "waiting": True, "reserved": True}
+                        try:
+                            folders = adapter.submit(kind, targets, library, retry=count > 0)
+                        finally:
+                            self.store.finish_scrape(owner, TMM_SETTLE_SECONDS)
+                    else:
+                        folders = adapter.submit(kind, targets, library, retry=False)
+                    updated = dict(record)
+                    if adapter.asynchronous:
+                        updated.update(at=time.time(), count=count + 1, owner=job_id)
+                    updated["targets"] = sorted(set(record.get("targets", ())).union(t.path for t in targets))
+                    updated["folders"] = sorted(set(record.get("folders", ())).union(folders or ()))[:5]
+                    self.store.remember(f"tmm:{plan_id}:{kind}", updated)
+                    records[kind] = updated
+                    if adapter.asynchronous:
                         return {"verified": False, "missing": pending, "waiting": True}
-                    for kind, targets in sorted(targets_by_kind.items()):
-                        scope = f"tmm:{plan_id}:{kind}"
-                        record = self.store.recall(scope)
-                        if isinstance(record, (int, float)):  # recorded by earlier versions
-                            record = {"at": record, "count": 1}
-                        if record and time.time() - record["at"] < TMM_SETTLE_SECONDS:
-                            return {"verified": False, "missing": pending, "waiting": True}
-                        if not record or record["count"] < TMM_SUBMISSIONS:
-                            adapter.submit(kind, targets, library, retry=bool(record))
-                            self.store.remember(scope, {"at": time.time(), "count": (record or {}).get("count", 0) + 1})
-                            return {"verified": False, "missing": pending, "waiting": True}
-                    return {"verified": False, "missing": pending, "exhausted": True}
-                for kind, targets in targets_by_kind.items():
-                    adapter.submit(kind, targets, library)
+                videos = [item["target"] for item in plan["items"] if Path(item["target"]).suffix.lower() in VIDEO]
+                if adapter.asynchronous:
+                    failure = scrape_failure(records.values(), pending, videos=videos)
+                    if "details" in failure and not self.tmm_path_confirmed():
+                        failure["details"].update(hint="tmm_data_source", library_locations=self._scrape_library_locations(pending))
+                    return {**failure, "exhausted": True}
                 pending = missing_metadata(plan["items"], library)
+                if pending:
+                    return scrape_failure(records.values(), pending, videos=videos, local=True)
             result = {"verified": not pending, "missing": pending}
             if not pending:
                 result["language_mismatches"] = language_mismatches(plan["items"], library)
             return result
 
+    def _scrape_library_locations(self, pending):
+        libraries = self.config.layout["libraries"]
+        folders = {entry["folder"]: entry for path in pending if (entry := owner_for(path, libraries))}
+        local = [str(self.config.library / folder) for folder in sorted(folders)]
+        locations = {"local": local or [str(self.config.library)], "plex": []}
+        if self.config.data.get("plex"):
+            try:
+                catalog = self.list_plex_sections()
+            except (AgentError, OSError):
+                return locations
+            sections = {str(row["id"]): row["locations"] for row in catalog["sections"]}
+            for entry in folders.values():
+                match = catalog["libraries"].get(entry["name"], {})
+                locations["plex"].extend(sections.get(str(match.get("section")), []))
+        return locations
+
+    def _organized_videos(self, item=None):
+        if item is not None:
+            relative(item)
+        if not self.config.library:
+            return
+        library = self.files.root("library")
+        for record, operation, storage in self.store.organized_items(item):
+            if (Path(record["target"]).suffix.lower() in VIDEO
+                    and self.files.organized_link_matches(library, LinkItem.from_record(operation))):
+                yield record, library, storage
+
+    def _scrape_candidate(self, item, *, entry=None):
+        active_folders = {ScrapeTarget.from_record(planned).folder: owner for owner, planned in self.store.active_organization_items()
+                          if Path(planned["target"]).suffix.lower() in VIDEO}
+        found = False
+        busy = None
+        checked = set()
+        for record, library, storage in self._organized_videos(item):
+            if entry and (record["type"] != entry["type"]
+                          or owner_for(record["target"], self.config.layout["libraries"]) != entry):
+                continue
+            found = True
+            folder = library / ScrapeTarget.from_record(record).folder
+            if folder in checked:
+                continue
+            checked.add(folder)
+            seed = seed_location(record)
+            seed_path = library / seed if seed else None
+            if has_existing_nfo(folder, record, seed_path):
+                continue
+            if seed_path and seed_path.exists() and not self.store.owns_seed(storage, seed.as_posix()):
+                continue
+            if owner := active_folders.get(ScrapeTarget.from_record(record).folder):
+                busy = {"status": "busy", "owner": owner, "item": record["target"]}
+                continue
+            return record, library, None
+        if busy:
+            return None, None, busy
+        if item is not None and not found:
+            raise AgentError("not_found", "媒体库中找不到这个已整理的视频。")
+        return None, None, {"status": "already_scraped" if found else "no_items"}
+
+    def verify_tmm_sources(self, candidate, mappings):
+        """Called under the settings, worker and execution locks before committing a candidate."""
+        try:
+            candidate.require("scrape_metadata")
+        except AgentError as exc:
+            raise SettingError(exc.code, "tmm.visible_root", TASK_MESSAGES["sourcePermission"]) from None
+        settings = candidate.data.get("tmm", {})
+        if not (settings.get("url") or settings.get("url_env")):
+            raise SettingError("configuration", "tmm.visible_root", TMM_TEST_MESSAGES["unsupported"])
+        library = Files(candidate).root("library")
+        moved = []
+        leftovers = []
+        used_marker = False
+        for mapping in mappings:
+            entry = next(row for row in candidate.layout["libraries"] if row["name"] == mapping["library"])
+            record, _, _ = self._scrape_candidate(None, entry=entry)
+            probe_record = nullcontext(record) if record else scrape_marker(library, entry, leftovers, moved)
+            marker = record is None
+            used_marker |= marker
+            with probe_record as record:
+                target = ScrapeTarget.from_record(record)
+                deadline = time.monotonic() + TMM_TEST_SECONDS
+                adapter = self.integrations.scraper({**settings, "request_deadline": deadline, "folder_scope": True}, candidate.path_space)
+                local = library / target.folder
+                remote = candidate.path_space.library_path("tmm", library, target.folder, settings.get("visible_root"))
+                owner = None
+                token = REQUEST_DEADLINE.set(deadline)
+                try:
+                    if not adapter.busy():
+                        owner = self.store.reserve_scrape([str(local)], time.time(), TMM_TEST_SECONDS + TMM_SETTLE_SECONDS)
+                    if owner is None:
+                        raise SettingError("tmm_busy", "tmm.visible_root", TASK_MESSAGES["sourceBusy"])
+                    before = {path: path.stat().st_mtime_ns for path in matching_nfos(record, library)}
+                    adapter.submit_one(target, library)
+                    status = self._await_test_nfo(adapter, record, library, before,
+                                                  time.monotonic() + TMM_SETTLE_SECONDS, deadline)
+                except SettingError as exc:
+                    status = "failed"
+                    failure = exc
+                except (AgentError, TimeoutError):
+                    status = "unavailable"
+                finally:
+                    REQUEST_DEADLINE.reset(token)
+                    if owner is not None:
+                        self.store.finish_scrape(owner, TMM_SETTLE_SECONDS)
+            if status != "ok":
+                message = (TMM_TEST_MESSAGES["unreachable"] if status == "unavailable" else
+                           TASK_MESSAGES["sourceProbe"].format(remote=mapping["source"] if marker else remote,
+                                                               local=library / entry["folder"] if marker else local))
+                if status == "failed":
+                    if not moved and not leftovers:
+                        raise failure
+                    message = str(failure).removeprefix(f"{failure.location}: ")
+                elif status == "still_busy":
+                    message = TMM_TEST_MESSAGES["still_busy"]
+                message += "".join(moved)
+                if leftovers:
+                    message += TASK_MESSAGES["markerCleanup"].format(paths="、".join(leftovers))
+                raise SettingError(failure.code if status == "failed" else "verification_failed", "tmm.visible_root", message)
+        return {"marker_used": used_marker, "cleanup_paths": leftovers, "cleanup_notices": moved}
+
+    @capability("mutate")
+    def test_tmm_scrape(self, item: str | None = None):
+        self.config.require("scrape_metadata")
+        key = "scrape-test:" + (item or "")
+        with self.store.lock("scrape-tests"):
+            stamp = self.tmm_scrape_test_stamp()
+            pending = self.store.recall("queued:" + key)
+            if pending and pending.get("stamp") == stamp:
+                return pending["result"]
+            result = self._scrape_test_result(item)
+            record = {"stamp": stamp, "result": result}
+            records = [(key, record)]
+            if result["status"] == "queued":
+                records.append(("queued:" + key, record))
+            self.store.remember_many(records, forget=["queued:" + key])
+            return result
+
+    def _scrape_test_result(self, item):
+        result = self._test_tmm_scrape(item)
+        if result["status"] == "busy":
+            title = self.get_job_status(result["owner"])["title"] if result.get("owner") else None
+            message = TASK_MESSAGES["queued"].format(title=title) if title else TASK_MESSAGES["queuedExternal"]
+            return {**result, "status": "queued", "message": message}
+        return {**result, "message": TMM_TEST_MESSAGES[result["status"]]}
+
+    @capability("read")
+    def scrape_test_status(self, item: str | None = None):
+        record = self.store.recall("scrape-test:" + (item or ""))
+        if record and record.get("stamp") == self.tmm_scrape_test_stamp():
+            return record["result"]
+
+    def run_queued_scrape_tests(self):
+        for scope, _, _ in self.store.recall_all("queued:scrape-test:"):
+            with self.work_unit(), self.store.lock("scrape-tests", timeout=0):
+                pending = self.store.recall(scope)
+                if not pending:
+                    continue
+                key = scope.removeprefix("queued:")
+                if pending.get("stamp") != self.tmm_scrape_test_stamp():
+                    self.store.remember_many([], forget=[scope, key])
+                    continue
+                try:
+                    self.config.require("scrape_metadata")
+                    result = self._scrape_test_result(pending["result"]["item"])
+                except (AgentError, OSError):
+                    result = {"status": "unavailable", "message": TASK_MESSAGES["testStopped"]}
+                record = {**pending, "result": result}
+                if result["status"] != "queued":
+                    self.store.remember_many([(key, record)], forget=[scope])
+                elif record != pending:
+                    self.store.remember_many([(key, record), (scope, record)])
+
+    def _test_tmm_scrape(self, item):
+        settings = self.config.data.get("tmm", {})
+        if settings.get("executable") and not (settings.get("url") or settings.get("url_env")):
+            return {"status": "unsupported"}
+        deadline = time.monotonic() + TMM_TEST_SECONDS
+        result = {}
+        owner = None
+        settle_until = 0
+        try:
+            with self.store.lock(timeout=time_left(deadline)):
+                record, library, status = self._scrape_candidate(item)
+            if status:
+                return status
+            result["item"] = record["target"]
+            if not settings:
+                return {**result, "status": "unavailable"}
+            adapter = self.tmm_scraper(
+                {**settings, "request_timeout": min(settings.get("request_timeout", 20), 5),
+                 "request_deadline": deadline})
+            if not adapter.asynchronous:
+                return {"status": "unsupported"}
+
+            while True:
+                time_left(deadline)
+                checked_at = time.time()
+                if adapter.busy():
+                    return {**result, "status": "busy", "owner": self.store.scraping_job()}
+                # Hold the worker lock through submission so a retry or replan cannot
+                # acquire the folder after the final ownership check.
+                with (self.store.lock("worker", timeout=time_left(deadline)),
+                      self.store.lock(timeout=time_left(deadline))):
+                    self.executor.check_configuration()
+                    self.config.require("scrape_metadata")
+                    record, library, status = self._scrape_candidate(item)
+                    if status:
+                        return status
+                    target = ScrapeTarget.from_record(record)
+                    result["item"] = target.path
+                    before = {path: path.stat().st_mtime_ns for path in matching_nfos(record, library)}
+                    if item is None and before:
+                        continue
+                    owner = self.store.reserve_scrape([str(library / target.folder)], checked_at,
+                                                      time_left(deadline) + TMM_SETTLE_SECONDS)
+                    if owner is not None:
+                        time_left(deadline)
+                        # Bound the whole request, including a slowly streamed reply, while the
+                        # execution lock is held so a permission change is not delayed.
+                        token = REQUEST_DEADLINE.set(deadline)
+                        try:
+                            result["folder"] = adapter.submit_one(target, library)
+                        except TimeoutError:
+                            settle_until = time.monotonic() + TMM_SETTLE_SECONDS
+                            raise AgentError("busy", "测试刮削等待超时。") from None
+                        except SettingError:
+                            raise  # Translation failed before any request was sent.
+                        except AgentError:
+                            # A lost HTTP reply can still leave a request queued.
+                            settle_until = time.monotonic() + TMM_SETTLE_SECONDS
+                            raise
+                        finally:
+                            REQUEST_DEADLINE.reset(token)
+                        settle_until = time.monotonic() + TMM_SETTLE_SECONDS
+                        break
+                time.sleep(min(TMM_POLL_SECONDS, time_left(deadline)))
+
+            result["status"] = self._await_test_nfo(adapter, record, library, before, settle_until, deadline)
+            return result
+        except SettingError:
+            raise
+        except AgentError as exc:
+            if exc.code not in {"busy", "configuration", "scrape_failed", "remote_error", "remote_unavailable", "remote_quota"}:
+                raise
+            return {**result, "status": "unavailable"}
+        finally:
+            if owner is not None:
+                self.store.finish_scrape(owner, settle_until - time.monotonic())
+
+    @staticmethod
+    def _await_test_nfo(adapter, record, library, before, settle, deadline):
+        saw_busy = False
+        while True:
+            if time.monotonic() >= deadline and saw_busy:
+                return "still_busy"
+            time_left(deadline)
+            busy = adapter.busy()
+            if not busy:
+                after = matching_nfos(record, library)
+                if after and (not before or any(
+                        path.stat().st_mtime_ns > before.get(path, max(before.values())) for path in after)):
+                    return "ok"
+                if saw_busy or time.monotonic() >= settle:
+                    return "inconclusive" if before else "no_nfo"
+            saw_busy |= busy
+            time.sleep(max(0, min(TMM_POLL_SECONDS, deadline - time.monotonic())))
+
     def _reset_scrape(self, plan_id):
         for kind in ("movie", "tv"):
-            self.store.remember(f"tmm:{plan_id}:{kind}", None)
+            key = f"tmm:{plan_id}:{kind}"
+            record = submission_record(self.store.recall(key))
+            if record:
+                self.store.remember(key, {k: v for k, v in record.items() if k not in {"count", "at"}})
 
     def _verified_organization(self, plan_id):
         plan = self.store.plan(plan_id)
@@ -116,16 +586,131 @@ class LibraryService:
         self.executor.validate(plan)
         return plan
 
+    def _plex_plan_items(self, plan_id):
+        items = self._verified_organization(plan_id)["items"]
+        libraries = self.config.layout["libraries"]
+        catalog = self.list_plex_sections()
+        matches = catalog["libraries"]
+        available = {int(row["id"]) for row in catalog["sections"]}
+        # A retained untyped or mixed destination has no single typed library row.
+        legacy = self.config.data.get("destinations", []) if requires_legacy_routing(self.config.data) else []
+        defaults = default_sections(self.config.layout)
+        groups, skipped = defaultdict(list), set()
+        for item in items:
+            row = owner_for(item["target"], libraries)
+            name = row["name"] if row else None
+            match = matches.get(name) or {}
+            section = match.get("section")
+            folder = row["folder"] if row and row["type"] == item["type"] else None
+            manual = bool(match.get("manual"))
+            legacy_folder = next((rule["path"] for rule in legacy if item["target"].startswith(rule["path"] + "/")
+                                  and rule.get("type", item["type"]) == item["type"]), None)
+            if legacy_folder:
+                explicit = row.get("plex_section") if folder else None
+                section = explicit or defaults.get(item["type"])
+                folder = legacy_folder
+                manual = section is not None
+            if section in available:
+                groups[name, folder, item["type"], section, match.get("visible_root"), manual].append(item)
+            elif not catalog["complete"]:
+                raise AgentError("remote_error", TASK_MESSAGES["incompleteSections"])
+            elif any(s["type"] == PLEX_TYPES[item["type"]] for s in catalog["sections"]):
+                groups[name, folder, item["type"], None, None, False].append(item)
+            else:
+                skipped.add(name or item["type"])
+        return catalog, groups, sorted(skipped)
+
     @capability('mutate')
     def refresh_library(self, plan_id: str):
-        self.config.require("refresh_plex")
         with self.store.lock():
-            plan = self._verified_organization(plan_id)
-            self.integrations.media_server(self.settings("plex"), self.config.path_space).refresh({item["type"] for item in plan["items"]})
-        return {"requested": True}
+            catalog, groups, skipped = self._plex_plan_items(plan_id)
+            sections = set()
+            for _, _, kind, section, _, _ in groups:
+                if section is not None:
+                    sections.add(section)
+                else:
+                    sections.update(int(s["id"]) for s in catalog["sections"] if s["type"] == PLEX_TYPES[kind])
+            if sections:
+                self.config.require("refresh_plex")
+                adapter = self.plex_adapter()
+                for section in sorted(sections):
+                    adapter.refresh(section)
+        return {"requested": bool(sections), "skipped": skipped}
+
+    def _verify_section(self, section, items, root):
+        settings = self.config.data["plex"]
+        adapter = self.integrations.media_server({**settings, "visible_root": root} if root else settings,
+                                                 self.config.path_space)
+        return adapter.verify(section, items, self.files.root("library"))
+
+    def _indexed_section_matches(self, section, kind, folder, items):
+        # The local journal already checked each target, including links back into a download directory.
+        # Match complete relative paths and byte sizes, then check the media identities in Plex.
+        wanted = {item["target"]: item["fingerprint"][2] for item in items if Path(item["target"]).suffix.lower() in VIDEO}
+        if not wanted:
+            return SectionProbe([], set(), False)
+        index = self.plex_adapter().indexed_files(kind, int(section["id"]))
+        roots = set()
+        if index.sensitive:
+            return SectionProbe([], set(wanted), False)
+        for value, size in index.files:
+            path = absolute(value)
+            for root in path.parents:
+                target = path.relative_to(root).as_posix()
+                if wanted.get(target) == size:
+                    roots.add(str(root))
+        # An indexed file can supply a prefix even when the section advertises a parent directory.
+        if folder:
+            roots.update(section_roots(section, folder))
+        videos = [{**item, "plex_expected_bytes": wanted[item["target"]]} for item in items if item["target"] in wanted]
+        missing = set(wanted)
+        matching_roots = []
+        for root in sorted(roots):
+            absent = self._verify_section(int(section["id"]), videos, root)
+            missing.intersection_update(absent)
+            if not absent:
+                matching_roots.append(root)
+        return SectionProbe(matching_roots, missing, bool(roots) and not index.limited)
 
     @capability('read', audiences=('mcp',))
     def verify_library(self, plan_id: str):
-        plan = self._verified_organization(plan_id)
-        missing = self.integrations.media_server(self.settings("plex"), self.config.path_space).verify(plan["items"], self.files.root("library"))
-        return {"verified": not missing, "missing": missing}
+        catalog, groups, skipped = self._plex_plan_items(plan_id)
+        missing, confirmed, pending = [], {}, set()
+        sections = {int(row["id"]): row for row in catalog["sections"]}
+        for (name, folder, kind, section, root, manual), group in groups.items():
+            if section is not None:
+                if manual:
+                    locations = sections[section]["locations"]
+                    if not locations:
+                        pending.add(section)
+                        continue
+                    absent = self.plex_adapter().verify(section, group, self.files.root("library"),
+                                                        locations=locations, folder=folder)
+                    if absent and not catalog["complete"]:
+                        pending.add(section)
+                        continue
+                else:
+                    absent = self._verify_section(section, group, root)
+                    if absent and folder:
+                        unchecked = [item for item in group if item["target"] in absent]
+                        probe = self._indexed_section_matches(sections[section], kind, folder, unchecked)
+                        absent = [target for target in absent if target in probe.missing]
+                missing.extend(absent)
+                continue
+            probes = [(row, self._indexed_section_matches(row, kind, folder, group))
+                      for row in sections.values() if row["type"] == PLEX_TYPES[kind]]
+            hits = [(row, probe) for row, probe in probes if not probe.missing]
+            if not hits:
+                missing.extend(item["target"] for item in group if Path(item["target"]).suffix.lower() in VIDEO)
+            elif len(hits) == 1 and name and folder and all(probe.complete for _, probe in probes):
+                row, probe = hits[0]
+                if len(probe.matching_roots) == 1:
+                    confirmed[name] = {"stamp": catalog["stamp"], "match": {"section": int(row["id"]),
+                                       "title": row["title"], "visible_root": probe.matching_roots[0], "indexed": True,
+                                       "manual": False, "mismatch": False}}
+        return {"verified": not (skipped or missing or pending), "missing": missing, "skipped": skipped,
+                **({"pending_sections": sorted(pending)} if pending else {}),
+                **({"confirmed": confirmed} if confirmed else {})}
+
+    def remember_plex_matches(self, matches):
+        self.store.remember_many([(PLEX_INDEX_MATCH + name, proof) for name, proof in matches.items()])

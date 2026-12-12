@@ -14,12 +14,13 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 
+from .libraries import explicit_layout
 from ..integrations.http import secret_directory
 from ..errors import AgentError, SettingError
 from ..store.store import AUDIT_INTERFACE, Store, encode
 from . import document
-from .catalog import CATALOG, DEPLOYMENT, display, key_parts, lookup, visible_entries
-from .settings import LEGACY_CONFIG
+from .catalog import CATALOG, LIBRARY_MESSAGES, DEPLOYMENT, display, key_parts, lookup, visible_entries
+from .settings import LEGACY_CONFIG, require_unique_mappings
 
 CALL_AUDIENCE = ContextVar("settings_audience", default="operator")
 # Supplied only by the authenticated transport. Resolve under the setup lock so a
@@ -45,6 +46,7 @@ def needs_confirmation(keys, *, proposal=False):
 
 MIGRATED = "settings:migrated-v0.2"
 SNAPSHOT = "settings:observed"
+PLEX_PROVISIONAL = "path_detection:plex:provisional"
 HISTORY = "settings:history:"
 PENDING = "settings:pending"
 PRIVATE_PENDING = "settings:private_pending"
@@ -140,16 +142,68 @@ def section_transitions(before, after):
 
 
 def history_entry(source, before, after, before_endpoints, after_endpoints, proposal=None):
-    from .proposals import endpoint_subjects, reference_bindings
+    from .proposals import endpoint_record, endpoint_subjects, integration_path, reference_bindings
+
+    def observed(records, values, subject):
+        value = records.get(subject)
+        if isinstance(value, dict):
+            return value
+        # Older snapshots hold the full tuple and the configuration at observation time.
+        prefix = integration_path(*subject.split(":", 1))
+        return endpoint_record(value, values.get(display((*prefix, "url_env"))))
+
     keys = differences(before, after)
     return {"id": uuid.uuid4().hex, "time": time.time(), "source": source,
             "interface": AUDIT_INTERFACE.get() or source, "keys": keys,
             "instance_guards": instance_guards(keys, after),
             "bindings": reference_bindings(before, keys),
-            "endpoints": {subject: {"before": before_endpoints.get(subject), "after": after_endpoints.get(subject)}
+            "endpoints": {subject: {"before": observed(before_endpoints, before, subject),
+                                    "after": observed(after_endpoints, after, subject)}
                           for subject in endpoint_subjects(keys)},
             "before": {k: before.get(k) for k in keys}, "after": {k: after.get(k) for k in keys},
             **({"proposal_id": proposal} if proposal else {})}
+
+
+def redact_history_urls(entry):
+    from .proposals import endpoint_key, endpoint_origin, endpoint_subjects
+    originals = {}
+    for side in ("before", "after"):
+        for key, value in (entry.get(side) or {}).items():
+            if value and key_parts(key)[-1] == "url" and endpoint_subjects([key]):
+                try:
+                    origin = endpoint_origin(endpoint_key(value))
+                except ValueError:
+                    origin = None
+                if origin != value:
+                    originals.setdefault(side, {})[key] = value
+                    entry[side][key] = origin
+    return originals
+
+
+def history_records(entry):
+    # Keep literal config values needed by undo outside the readable change history.
+    originals = redact_history_urls(entry)
+    records = {HISTORY + entry["id"]: entry}
+    if {"plex.url", "plex.url_env", "plex.token_env", "plex.token_file", "plex.visible_root", "library.libraries",
+        "library.path"}.intersection(entry["keys"]):
+        records[PLEX_PROVISIONAL] = None
+    if originals:
+        records["settings:undo_urls:" + entry["id"]] = originals
+    return records
+
+
+def public_history(entry):
+    from .proposals import integration_path
+    redact_history_urls(entry)
+    for subject, sides in entry.get("endpoints", {}).items():
+        for side, value in sides.items():
+            if isinstance(value, dict):
+                sides[side] = value["display"]
+            else:
+                # Legacy tuples lack provenance when url_env was unchanged.
+                prefix = integration_path(*subject.split(":", 1))
+                sides[side] = entry[side].get(display((*prefix, "url_env")))
+    return entry
 
 
 def file_error(path, exc):
@@ -177,11 +231,25 @@ def setting_errors(paths, reason, code="configuration"):
         raise SettingError(exc.code if isinstance(exc, AgentError) else code, location, reason) from None
 
 
+EDITABLE_WEB_KEYS = frozenset(path[1] for path, spec in CATALOG.items() if path[0] == "web" and not spec.deployment)
+
+
+def deployment_settings(data):
+    """Listener and other startup settings, excluding editable WebUI access settings."""
+    sections = {key: data[key] for key in DEPLOYMENT if key in data}
+    web = dict(sections.pop("web", {}))
+    for key in EDITABLE_WEB_KEYS:
+        web.pop(key, None)
+    if web:
+        sections["web"] = web
+    return sections
+
+
 class SettingsFile:
     def __init__(self, service, config):
         self.config, self.store = config, service.store
         self.path = self.config.filename
-        self.deployment = {k: v for k, v in self.config.base.items() if k in DEPLOYMENT}
+        self.deployment = deployment_settings(self.config.base)
         self.stat_key = self.fingerprint = self.error = self.migration_error = None
         self.legacy = None
         self.restart_required = False
@@ -195,6 +263,30 @@ class SettingsFile:
         if self.store is not None:
             return bool(self.store.recall(MIGRATED))
         return inspected is not None and bool(Store.recall_existing(inspected.state, MIGRATED))
+
+    def inspect_effective_storage(self, candidate):
+        """Resolve the legacy overlay without opening a writable store or migrating settings."""
+        if candidate.link_mode == "hardlink":
+            state = self.config.state if self.store is not None else candidate.state
+            if not Store.recall_existing(state, MIGRATED):
+                legacy = Store.recall_existing(state, "setup:active")
+                if legacy:
+                    return self.config.candidate(candidate.effective_data(legacy))
+        return candidate
+
+    def inspection_config(self):
+        """Read the effective file and legacy overlay without publishing a snapshot."""
+        try:
+            file = document.Document.read(self.path)
+            migrated = Store.recall_existing(self.config.state, MIGRATED)
+            legacy = {} if migrated else Store.recall_existing(self.config.state, "setup:active") or {}
+            parsed = self.parse(file.raw, validate=not legacy)
+            config = self.effective(parsed, legacy)
+            config.fingerprint = file.fingerprint
+            return config
+        except INVALID as exc:
+            detail = file_error(self.path, exc)
+            raise AgentError("configuration", detail["message"]) from None
 
     def require_current_mount(self):
         if self.mixed_layout():
@@ -258,7 +350,7 @@ class SettingsFile:
         for key in keys:
             path = key_parts(key)
             spec = lookup(path)
-            if path[0] in DEPLOYMENT:
+            if spec and spec.deployment:
                 raise AgentError("permission_denied", f"{key} is deployment configuration. Edit the file and restart.")
             if not spec:
                 raise AgentError("invalid_arguments", "Unknown setting")
@@ -272,7 +364,7 @@ class SettingsFile:
             tier = spec.tier_for(CALL_AUDIENCE.get())
             # An administrator may disconnect a whole service using an indirect URL.
             # Only the guarded undo of that same removal may restore the original reference.
-            if removing_service and path[-1] == "url_env":
+            if removing_service and (path[-1] == "url_env" or path[:2] == ("intelligence", "backends") and path[-1] == "model_env"):
                 tier = "confirm"
             if tier == "read_only" or not proposal and tier == "propose_only":
                 raise AgentError("permission_denied", f"{key} is {tier}")
@@ -288,7 +380,10 @@ class SettingsFile:
 
     def effective(self, parsed, legacy):
         data = parsed.effective_data(legacy)
+        web = data.get("web", {})
         data = {**{k: v for k, v in data.items() if k not in DEPLOYMENT}, **self.deployment}
+        if access := {key: web[key] for key in EDITABLE_WEB_KEYS if key in web}:
+            data["web"] = {**data.get("web", {}), **access}
         runtime = self.config.candidate(data)
         return runtime
 
@@ -306,14 +401,14 @@ class SettingsFile:
             previous = {}
         times = previous.get("credential_updates", {}).copy()
         for key in differences(previous.get("values", {}), values):
-            if lookup(key_parts(key)).credential:
+            if (spec := lookup(key_parts(key))) and spec.credential:
                 times[key] = fingerprint[0] / 1e9
-        from .proposals import effective_endpoint, endpoint_subjects
+        from .proposals import recorded_endpoint, endpoint_subjects
         subjects = endpoint_subjects(values)
         # TMDB has an effective endpoint even when its URL is implicit.
         subjects.add("tmdb:default")
         return {"path": str(self.path), "hash": fingerprint[2], "sections": sections,
-                "endpoints": {s: effective_endpoint(runtime.data, s) for s in subjects},
+                "endpoints": {s: recorded_endpoint(runtime.data, s) for s in subjects},
                 "execution": [runtime.policy_version, runtime.seed_nfo],
                 "values": values, "credential_updates": times}
 
@@ -328,7 +423,8 @@ class SettingsFile:
                 entry["sections"] = section_transitions(previous["sections"], observed["sections"])
             entry["interface"] = "file"
             entry["action"] = "settings_hand_edit"
-            record(db, HISTORY + entry["id"], entry)
+            for scope, value in history_records(entry).items():
+                record(db, scope, value)
             self.store._audit(db, entry["id"], "settings_hand_edit")
         record(db, SNAPSHOT, observed)
 
@@ -368,7 +464,7 @@ class SettingsFile:
                 self.reconcile_migration_backups(migrated)
             mixed = self.path == LEGACY_CONFIG and bool(migrated)
             parsed = self.parse(file.raw, validate=bool(migrated) and not mixed)
-            self.restart_required = any(parsed.base.get(k) != self.deployment.get(k) for k in DEPLOYMENT)
+            self.restart_required = deployment_settings(parsed.base) != self.deployment
             if not journal_resolved:
                 # Another mount owns the journal. Report the file without recording a hand edit
                 # or retiring staged credentials ahead of the owner's recovery decision.
@@ -438,9 +534,9 @@ class SettingsFile:
                 os.replace(temp, backup)
                 document.sync_directory(backup.parent)
             expected = parsed.effective_data(legacy)
-            self.publish(file, parsed, expected, "migration", extra={
+            self.publish(file, parsed, explicit_layout(expected), "migration", extra={
                 MIGRATED: {"backup": str(backup), "sha256": file.fingerprint[2]}, "settings:proposal_heads": dict.fromkeys(legacy, "legacy")
-            }, compare=expected)
+            }, migration_base=expected)
             self.legacy = None
         except STORAGE_ERRORS as exc:
             self.migration_error = "Configuration migration stopped: " + file_error(self.path, exc)["message"]
@@ -505,17 +601,50 @@ class SettingsFile:
             temp.unlink()
 
     def publish(self, file, parsed, target, source, *, verify=None, proposal=None, action="settings_write",
-                extra=None, forget=(), compare=None, setting_paths=(), credential_subject=None, confirm_write=None, skip_unchanged=False):
+                extra=None, forget=(), migration_base=None, setting_paths=(), credential_subject=None, credential_subjects=(), confirm_write=None,
+                skip_unchanged=False, removing_service=False):
         """Caller holds setup. Prepare DB changes and the fsynced temp before replacing the file."""
-        if any(parsed.base.get(k) != target.get(k) for k in DEPLOYMENT):
+        if deployment_settings(parsed.base) != deployment_settings(target):
             raise AgentError("permission_denied", "Deployment configuration requires a manual edit and restart")
+        if "sections" in target.get("plex", {}):
+            raise SettingError("invalid_arguments", "library.libraries", LIBRARY_MESSAGES["sectionEdit"])
+        # Materialization has no semantic effect on the user's edit or its undo.
+        # During v0.2 migration the database overlay is part of the old routing policy.
+        previous = parsed.base if migration_base is None else migration_base
+        baseline = explicit_layout(previous)
+        if not skip_unchanged or target != parsed.base:
+            library = target.setdefault("library", {})
+            if "libraries" not in parsed.base.get("library", {}):
+                legacy = {**target, "library": {k: v for k, v in library.items()
+                                                 if k not in {"libraries", "defaults", "exceptions"}}}
+                original = explicit_layout(legacy)["library"]
+                for field in ("libraries", "defaults", "exceptions"):
+                    library.setdefault(field, original[field])
+            elif "libraries" not in library:
+                raise SettingError("configuration", "library.libraries", "请保留电影和剧集的默认媒体库。")
+            if "destinations" in target and target["destinations"] != previous.get("destinations"):
+                raise SettingError("configuration", "library.exceptions", "请按媒体库名称设置例外。")
+            if "destinations" in baseline:
+                if target.get("destinations") != baseline["destinations"]:
+                    raise SettingError("configuration", "library.exceptions", LIBRARY_MESSAGES["legacyReadOnly"])
+            else:
+                target.pop("destinations", None)
         with setting_errors(setting_paths, "Invalid configuration value"):
             self.config.candidate(target).validate_file()
+            for name, settings in target.get("qbittorrent", {}).items():
+                key = display(("qbittorrent", name, "mappings"))
+                if key in setting_paths:
+                    require_unique_mappings(settings.get("mappings", []), key)
             raw = document.render(file.raw, target)
             candidate = self.parse(raw)
-        keys = list(different_paths(target if compare is None else compare, candidate.base))
+        keys = list(different_paths(target, candidate.base))
         if keys:
             raise AgentError("configuration_changed", "Configuration differs at " + ", ".join(keys))
+        values = flattened(candidate.base)
+        before = flattened(baseline if migration_base is None else explicit_layout(parsed.base))
+        if migration_base is None and candidate.base != parsed.base:
+            self.authorize(differences(before, values), proposal=bool(proposal), applying=True,
+                           removing_service=removing_service)
         with setting_errors(setting_paths, "Invalid configuration reference"):
             runtime = self.effective(candidate, {})
             runtime.validate_references()
@@ -527,15 +656,15 @@ class SettingsFile:
         if skip_unchanged and not any(different_paths(parsed.base, candidate.base)):
             document.require_current(self.path, file.fingerprint)
             return None, verification
-        values = flattened(candidate.base)
-        from .proposals import effective_endpoint, endpoint_subjects, section_fingerprints, subject_hash
-        before = flattened(parsed.base)
+        from .proposals import recorded_endpoint, endpoint_subjects, section_fingerprints, subject_hash
         subjects = endpoint_subjects(differences(before, values))
-        entry = history_entry(source, before, values, {s: effective_endpoint(parsed.base, s) for s in subjects},
-                              {s: effective_endpoint(candidate.base, s) for s in subjects}, proposal)
+        entry = history_entry(source, before, values, {s: recorded_endpoint(parsed.base, s) for s in subjects},
+                              {s: recorded_endpoint(candidate.base, s) for s in subjects}, proposal)
         sections = section_fingerprints(candidate.base)
         entry["sections"] = section_transitions(section_fingerprints(parsed.base), sections)
         entry["action"] = action
+        if credential_subjects:
+            entry["credential_subjects"] = credential_subjects
         if credential_subject:
             entry["credential_subject"] = credential_subject
             entry["section_before"] = subject_hash(parsed.base, credential_subject, resolve_endpoint=False)
@@ -552,7 +681,7 @@ class SettingsFile:
                        "temporary": temp.name, "action": action, "confirmation_used": confirmed,
                        "subject": proposal or entry["id"], "interface": entry["interface"],
                        "forget": [*forget, *retired], "records": {
-                           HISTORY + entry["id"]: entry, SNAPSHOT: self.snapshot(values, fingerprint, runtime, sections), **(extra or {})}}
+                           **history_records(entry), SNAPSHOT: self.snapshot(values, fingerprint, runtime, sections), **(extra or {})}}
             if PRIVATE_PENDING in forget:
                 journal = self.store.recall(PRIVATE_PENDING)
                 if not self.matches_volume(journal):
@@ -595,10 +724,13 @@ class SettingsFile:
             if file.fingerprint != self.fingerprint:
                 continue
             parsed = self.parse(file.raw)
+            if "sections" in parsed.base.get("plex", {}):
+                # Resolve the old defaults before applying an edit to the layout or the service.
+                parsed = self.config.candidate(explicit_layout(parsed.base))
             target = deepcopy(parsed.base)
             verify = prepare(target, parsed)
             try:
-                with stage() if stage else nullcontext():
+                with stage(target) if stage else nullcontext():
                     return self.publish(file, parsed, target, source, verify=verify, **options)
             except AgentError as exc:
                 if exc.code != "configuration_changed":

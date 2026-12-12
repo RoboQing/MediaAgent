@@ -20,6 +20,25 @@ def parts(value):
     return source_relative(value).parts
 
 
+def mapped_download_ref(service, saved, relative, roots, mappings):
+    """Resolve a validated sample against (absolute prefix, source, local subfolder) routes."""
+    matches = []
+    for remote, root, subfolder in mappings:
+        if saved.is_relative_to(remote):
+            if root not in roots:
+                raise AgentError("configuration", "Unknown qBittorrent source root")
+            mapped = "/".join((*subfolder, *saved.relative_to(remote).parts, *relative))
+            parts(mapped)
+            matches.append((len(remote.parts), root, mapped))
+    if not matches:
+        raise AgentError("unmapped_download", f"No source mapping for qBittorrent instance: {service.removeprefix('qbit.')}")
+    longest = max(row[0] for row in matches)
+    chosen = [(root, path) for depth, root, path in matches if depth == longest]
+    if len(chosen) != 1:
+        raise AgentError("configuration", "Ambiguous qBittorrent root mapping")
+    return chosen[0]
+
+
 @dataclass(frozen=True)
 class Mount:
     storage: str
@@ -161,23 +180,8 @@ class PathSpace:
                 name, root = matches[0]
                 return name, "/".join(parts(local.relative_to(root).as_posix()))
             raise AgentError("unmapped_download", "Downloader file is outside a configured source root")
-        matches = []
-        for mapping in legacy_mappings:
-            remote = absolute(mapping["remote"])
-            if saved.is_relative_to(remote):
-                root = mapping["source"]
-                if root not in roots:
-                    raise AgentError("configuration", "Unknown qBittorrent source root")
-                mapped = saved.relative_to(remote).joinpath(*relative).as_posix()
-                parts(mapped)
-                matches.append((len(remote.parts), root, mapped))
-        if not matches:
-            raise AgentError("unmapped_download", f"No source mapping for qBittorrent instance: {service.removeprefix('qbit.')}")
-        longest = max(row[0] for row in matches)
-        chosen = [(root, path) for depth, root, path in matches if depth == longest]
-        if len(chosen) != 1:
-            raise AgentError("configuration", "Ambiguous qBittorrent root mapping")
-        return chosen[0]
+        mappings = ((absolute(row["remote"]), row["source"], parts(row.get("subfolder", ""))) for row in legacy_mappings)
+        return mapped_download_ref(service, saved, relative, roots, mappings)
 
     def library_path(self, service, library, target, legacy_root=None):
         local = absolute(str(library)).joinpath(*parts(target))

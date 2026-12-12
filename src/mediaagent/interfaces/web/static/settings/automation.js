@@ -6,6 +6,41 @@ const events = {
   file_changed: '文件变化', scheduled: '定时扫描', goal: '目标任务',
 };
 
+// Use the draft list, including matcher edits that have not been saved yet.
+export function triggerRules(raw) {
+  try {
+    const rules = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (Array.isArray(rules) && rules.every(rule => rule && typeof rule === 'object' && !Array.isArray(rule))) return rules;
+  } catch { /* The advanced editor keeps incomplete JSON for correction. */ }
+  return [];
+}
+
+export function describeOverride(rule, values) {
+  const filters = [];
+  if (rule.instance != null) filters.push('下载器为 ' + rule.instance);
+  if (rule.source != null) filters.push('来源为 ' + rule.source);
+  if (rule.category != null) filters.push(rule.category ? '分类为 ' + rule.category : '没有分类');
+  if (Array.isArray(rule.tags) && rule.tags.length) filters.push('带有标签 ' + rule.tags.join('、'));
+  const event = events[rule.event] || '未指定事件';
+  const subject = filters.length ? filters.join('、') + ' 的任务（' + event + '）' : event + '任务';
+  const approval = rule.approval || values['automation.approval'];
+  const execution = rule.execution || values['automation.execution'];
+  const mode = values['automation.mode'];
+  let result;
+  if (!rule.event) result = '未选择触发事件，这条规则不会生效';
+  else if (mode === 'consult') result = '咨询模式下不会整理';
+  else if (execution === 'dry_run') result = approval === 'manual' ? '等你批准后演练，不动文件' : '直接演练，不动文件';
+  else {
+    result = mode === 'plan' || approval === 'manual' ? '等你批准后整理' : '直接整理，不等你批准';
+    if (!values['permissions.create_links']) result += '（「创建媒体链接」已关闭，无法在媒体库中创建链接）';
+  }
+  return subject + '：' + result;
+}
+
+export function inheritRulePolicy(rules) {
+  return rules.map(({ approval, execution, ...matchers }) => matchers);
+}
+
 function Choice({ label, value, choices, change, optional = false, emptyLabel = '不限 / 使用默认值', labels = {} }) {
   return html`<label class="field">${label}<select aria-label=${label} required=${!optional} value=${value ?? ''}
     onChange=${e => change(e.target.value)}>

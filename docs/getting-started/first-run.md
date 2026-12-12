@@ -1,143 +1,105 @@
 # 第一次整理
 
-建议按“只看计划 → 预演任务 → 小范围实际执行”的顺序完成第一次整理。前两步会保存计划和任务记录，媒体库保持原样。首次启动常驻服务前，在 `[automation]` 中设置 `sync_downloads = false`，这样可以自己挑选试点文件。
+这次用「仅演练」整理一个你已下载的视频。演练完成后，你可以查看每个文件将放在哪里，再决定是否正式整理。只用终端时，请看[命令行首次整理与撤回](first-run-cli.md)。
 
-准备源目录、媒体库、可写的状态目录和 TMDB 读取令牌，先检查配置：
+## 创建管理员
 
-```sh
-mediaagent storage          # 所有根目录 online: true
-mediaagent call setup_status
-```
-
-普通设置在下一次调用时生效。修改部署段后请重启使用该文件的服务。
-
-## 1. 只看计划
-
-列出某个源目录下的媒体文件：
+在部署目录运行以下命令，同时启动处理整理任务的常驻服务和网页服务。
 
 ```sh
-mediaagent scan --source nas1
+docker compose --profile web up -d mediaagent web
 ```
 
-输出是源文件引用列表（含指纹）。挑出要整理的一组，保存为引用清单，例如宿主机上的 `state/files.json`：
+在家庭局域网打开 NAS 的网页地址，设置管理员用户名和密码，并输入网页服务最近一次启动时打印的一次性设置码。图中已遮住设置码；如果看到「登录」，请使用已有管理员账户。[启动命令与设置码位置](webui.md#启动并创建管理员)
 
-```json
-[
-  {"root": "nas1", "path": "Film.2024.1080p/Film.2024.1080p.mkv"},
-  {"root": "nas1", "path": "Film.2024.1080p/Film.2024.1080p.zh-CN.srt"}
-]
-```
+![创建管理员表单，已遮住一次性设置码](../images/guide/01-admin.png)
 
-将示例换成实际文件的引用。没有外置字幕时只保留视频项。生成计划：
+## 首次使用引导
 
-```sh
-mediaagent plan /config/state/files.json
-```
+### 1. 模型
 
-计划列出每个文件的源路径和媒体库中的目标路径。默认布局为：
+添加模型时，填写服务地址、API 密钥和模型名称，然后点「测试并使用」。要改用已配置的模型服务，在「选择模型服务」中选中它，再点「测试并使用」。等这一步显示「已就绪」，再点「下一步」。
 
-- 电影：`Movies/标题 (年份)/标题 (年份).mkv`
-- 剧集：`TV/标题 (年份)/Season 01/标题 (年份) - S01E01.mkv`
+![模型步骤中的三个连接字段和测试按钮](../images/guide/02-model.png)
 
-要一起整理的外置字幕必须列入引用清单，并与视频位于同一源的同一目录、具有匹配的文件名前缀。库中已有该剧的目录时，新剧集放进已有目录并沿用原来的季目录命名。可以用 `[[destinations]]` 改变目标位置（见 [自动化与审批](../guides/automation-and-approval.md)）。
+### 2. 媒体库
 
-`plan` 只使用文件名规则和 TMDB 核验，不调用模型。规则无法确认的文件会列为未决，并给出原因。这时可以准备人工映射：
+选择存放整理结果的父目录，逐项核对「使用此文件夹」、内容类型和名称。图中识别到了已有的电影和剧集；空目录会显示建议新建的文件夹，点「保存并检查」才会创建。
 
-```json
-[{"index": 0, "type": "movie", "tmdb_id": 123}]
-```
+![媒体库步骤列出已有文件夹及检测到的作品数量](../images/guide/03-library.png)
 
-剧集写成 `{"index": 0, "type": "tv", "tmdb_id": 456, "season": 1, "episodes": [1]}`（一个文件最多两集且必须连续），不需要整理的文件写成 `{"index": 0, "ignore": true}`。`index` 是文件在引用清单中的序号。人工映射同样会经 TMDB 核验：
+如果选择「硬链接」后出现叉号，展开「技术详情」，参照示例将下载目录和媒体库的共同上级目录共享给容器。也可以选择「软链接」，并确认 Plex 和 TMM 同样能读到下载源。[路径与挂载](../guides/paths-and-mounts.md)
 
-```sh
-mediaagent plan /config/state/files.json --mappings /config/state/mappings.json
-```
+![硬链接检查发现挂载不同，下方展开了目录布局示例](../images/guide/04-separate-mounts.png)
 
-随时可以查看和核对计划：
+### 3. 连接服务
 
-```sh
-mediaagent show PLAN_ID
-mediaagent validate PLAN_ID
-```
+qBittorrent 显示「需要登录」时，展开这一行，填写下载器的用户名和密码，点「测试并保存」。如果显示「未找到」，先核对这里的服务地址是否能从 MediaAgent 容器访问。
 
-`validate` 检查目标路径冲突和库中已有的同一作品。
+![qBittorrent 需要登录，展开后可填写服务地址和凭据](../images/guide/05-downloader-login.png)
 
-## 2. 预演任务
+连接成功后，核对「qBittorrent 保存到」与「MediaAgent 看到」是否指向同一批文件，再点「设为下载目录」。两边的路径可以不同；没有匹配时，手动选择包含下载文件的目录。[下载器路径排查](../guides/troubleshooting.md#下载器)
 
-使用内置目标 `organize_and_scrape`，让任务先用文件名规则和 TMDB 识别清单中的视频。这个例子无需配置模型，规则无法确认的映射可以手工补充：
+![已登录的下载器显示远端下载位置及对应的本地文件夹](../images/guide/06-download-paths.png)
 
-```sh
-mediaagent goal organize_and_scrape --files /config/state/files.json --approval manual --execution dry_run
-```
+识别影片需要连接 TMDB。首次配置时，展开「TMDB」，从 TMDB 账户的 API 设置复制读取访问令牌，填入「访问令牌」，点「测试并保存」。等 TMDB 显示「已连接」后，核对其他已连接的服务。
 
-记下返回的任务 ID。常驻服务每轮结束后默认等待 30 秒，任务实际何时得到处理取决于轮询间隔、当前轮次的耗时和队列长度。查看处理结果：
+使用 TMM 时无需填写路径，默认扫描所有数据源。如果 Plex 有多个同名文件夹，按分区名称和完整路径选择对应的库并保存，然后点「继续」。
 
-```sh
-mediaagent jobs pending           # 等待批准或需要补充信息的任务
-mediaagent jobs status JOB_ID     # 任务状态、计划 ID 和识别依据
-mediaagent show PLAN_ID
-mediaagent jobs resume JOB_ID --approve --plan PLAN_ID   # 状态为 NEEDS_APPROVAL 时批准
-```
+### 4. 审批方式
 
-预演任务获准后状态变为 `DRY_RUN`，媒体库不变。改用 `--approval auto --execution dry_run` 且自动规划成功时，任务直接记为 `DRY_RUN`，不需要批准。
+第一次试用可选「仅演练」，关闭「下载完成后自动整理」，再点「保存并完成」。准备写入媒体库时，可回到「设置 → 自动整理」选择「整理前先审批」，并核对需要的操作权限。
 
-合集只核实了一部分时，计划可以继续整理已核实的视频。请同时查看 `notes.needs_review` 中留待复核的文件和 `skipped` 中因冲突跳过的条目。
+![审批方式步骤，选择仅演练](../images/guide/07-approval-mode.png)
 
-任务停在 `NEEDS_INPUT` 时，`jobs status` 中的 `error` 或 `decision.question` 说明需要你确认什么。准备好映射后用 `mediaagent jobs resume JOB_ID --mappings mappings.json` 继续。有可整理的视频且冲突检查通过后，任务进入 `NEEDS_APPROVAL`，即使原先选了 `auto` 也要再批准。请先核对计划及 `body.task_policy.execution` 是否为预期的 `dry_run`。通过本地 `jobs resume --mappings` 确认的映射会被记住，相同文件以后规划时直接采用。
+## 审阅第一份整理方案
 
-普通 `goal` 使用自然语言（例如 `整理这部电影`）时会跳过文件名规则，需要配置识别模型、提供人工映射或已有该文件的确认映射。没有映射也没有模型时，任务进入 `NEEDS_INPUT`。
+打开导航中的「下载」，选一个已完成的视频下载，点「创建整理任务（按当前策略）」。等常驻服务处理后，从首页的「最近任务」打开整理结果。需要你确认的任务也可从导航中的「整理」进入。只包含说明文档等非视频内容的下载会被跳过。
 
-## 3. 小范围实际执行
+![「整理」页的待处理任务中列出了需要核对片名的沙丘](../images/guide/08-pending.png)
 
-### 只建链接
+使用「仅演练」时，已完成识别的任务会显示「演练完成」。打开任务后，可以逐行核对源文件、识别结果和目标路径。需要补充识别信息的任务会留在「整理」页的待处理列表中。
 
-只想得到链接时，开启 `[permissions] create_links = true`，确认媒体库可写，然后按新的配置重新生成并核对计划。若只需要链接，可将 `[library] seed_nfo` 设为 `false`。下面的 `apply` 直接执行计划，到建链为止：
+图中的《沙丘》（2021）是一个「需要你确认」的演示任务。遇到需要复核的文件行，对照源文件核对片名和 TMDB 编号。识别正确时点「确认识别」，需要更换影片时点「改为其他影片」。
 
-```sh
-mediaagent plan /config/state/files.json   # 需要人工映射时加 --mappings /config/state/mappings.json
-mediaagent validate PLAN_ID
-mediaagent apply PLAN_ID
-```
+![沙丘文件行中的确认识别和改为其他影片按钮](../images/guide/09-recognition.png)
 
-### 完成刮削和入库
+更换影片时，在「搜索片名」中输入自己文件对应的片名，点「搜索」。本例搜索「沙丘」后有四个结果，按片名、年份和 TMDB 编号核对后选中 2021 年的电影，再点「保存识别结果」。
 
-有文件要整理的实跑任务在建链后依次执行 `scrape → refresh → verify`。只开启 `create_links` 就批准任务，链接会保留，但任务在 `scrape` 以 `permission_denied` 失败。要完成整个任务，请配置能访问该媒体库的 TMM 和 Plex（含对应分区），在 `config/config.toml` 中开启三项权限：
+![搜索沙丘后，文件行下方列出四个带年份的结果](../images/guide/10-movie-search.png)
 
-```toml
-[permissions]
-create_links = true
-scrape_metadata = true
-refresh_plex = true
-```
+复核完成后，页面显示「演练完成：如果正式整理，将会这样放置」。检查目标路径后即可结束演练。要实际写入时，先核对创建媒体链接的权限，再点「按此方案正式整理」，审阅新的整理方案并批准。[任务状态与步骤](../concepts/jobs.md)
 
-对同一份非空清单创建一个独立的实跑任务。记下新的任务 ID，等到 `NEEDS_APPROVAL` 后，查看该任务的计划并批准：
+![任务详情显示演练结果、目标路径和正式整理入口](../images/guide/11-approved.png)
 
-```sh
-mediaagent goal organize_and_scrape --files /config/state/files.json --approval manual --execution apply
-mediaagent jobs status JOB_ID
-mediaagent show PLAN_ID
-mediaagent jobs resume JOB_ID --approve --plan PLAN_ID
-```
+实际整理如果停在刮削步骤，先读「发生了什么」「可能的原因」和「解决方法」。图中已到等待时限，TMM 仍未生成 NFO。核对 TMM 的数据源后点「重试」，也可以点「跳过刮削，继续」。[故障排查](../guides/troubleshooting.md#tmm-与-plex)
 
-批准后立即建链。常驻服务核对 TMM 刮削出的 NFO 后刷新 Plex；未配置 Plex，任务无法完成 `refresh`。只有 `verify` 确认 Plex 收录了对应路径和 TMDB 身份后，这次整理才到达 `COMPLETED`。可用 `mediaagent jobs status JOB_ID` 跟踪。详见[任务状态与步骤](../concepts/jobs.md)。
+![TMM 刮削超时后的问题说明与「跳过刮削，继续」按钮](../images/guide/12-scrape-failure.png)
 
-### 如果预演来自 qBittorrent
+## 稍后在哪里修改
 
-`mediaagent notify nas1 TORRENT_HASH` 按已完成种子的文件清单创建任务，策略取自匹配的触发规则和 `[automation]`。实例、哈希、添加时间和文件清单相同时，重复 `notify` 或 `sync` 会复用原任务。即使修改了默认策略，原来的 `DRY_RUN` 仍是终态。要实际整理同一批文件，从 `mediaagent jobs status 预演任务ID` 的 `body.files` 中取出每项的 `root` 和 `path`，保存为非空的 `state/files.json`，再使用上面的 `goal ... --execution apply` 命令。
+打开导航中的「设置」，每一行都显示当前状态。要调整某项，点对应的整行即可。
 
-## 撤回
+![设置总览中的七个入口和当前状态](../images/guide/13-settings.png)
 
-需要撤回一次整理时，先检查预览中的文件，把摘要填入第二条命令。
+「媒体库」显示从下载目录到媒体库的文件流向，也列出电影库和剧集库。若新作品进错库，在这里核对相应类型的默认库。[整理目的地与例外](../guides/automation-and-approval.md)
 
-```sh
-mediaagent call preview_rollback --args '{"plan_id":"PLAN_ID"}'
-mediaagent rollback PLAN_ID --digest DIGEST
-```
+![媒体库设置中的文件流向和媒体库列表](../images/guide/14-library-settings.png)
 
-回滚删除该计划创建的链接，以及 MediaAgent 写入且未被改动过的种子 NFO。源文件不受影响。
+「自动整理」分别决定如何审批、下载完成后是否自动开始。想先逐个挑选下载时，可关闭自动整理开关并保存。
 
-## 下一步
+![自动整理页面中的审批选项与下载触发开关](../images/guide/15-automation.png)
 
-- 让下载完成后自动开始整理：[自动化与审批](../guides/automation-and-approval.md)
-- 整理已有媒体库：[链接转换与存量迁移](../guides/link-conversion-and-migration.md)
-- 遇到问题：[故障排查](../guides/troubleshooting.md)
+「AI 助手」里的「花费」按累计、本月和今日列出估算金额。这里使用演示用量和单价；若自己的页面提示缺少单价，可在此补填。
+
+![AI 助手设置及花费统计](../images/guide/16-model-cost.png)
+
+「账户与安全」可修改密码，也可在「访问地址」中登记反向代理使用的域名。如果只在家庭局域网使用，可直接用 NAS 的内网地址登录。[局域网与外网访问](webui.md)
+
+![账户与安全页面中的访问地址与 HTTPS 反向代理开关](../images/guide/17-account.png)
+
+想不起来入口时，可以到「对话」直接问，例如「在哪里可以看到模型花了多少钱？」。回答中的「设置 → AI 助手 → 花费」就是页面上的入口，需要查看查询过程时再展开「查看 AI 做了哪些查询」。
+
+![聊天回答指出花费的位置，工具步骤保持折叠](../images/guide/18-chat.png)
+
+需要逐项配置服务、做小范围实际执行或撤回时，请参阅[首次配置](first-configuration.md)、[命令行演练、实际执行与撤回](first-run-cli.md)和 [CLI 参考](../reference/cli.md)。

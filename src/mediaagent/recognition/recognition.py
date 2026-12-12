@@ -2,6 +2,7 @@ import json
 import re
 from pathlib import Path
 
+from ..config.libraries import owner_for
 from ..library.nfo import normalized
 from ..errors import AgentError
 from ..domain import SUBTITLE, VIDEO, ExcludedWork, MediaIdentity, MediaRef
@@ -16,8 +17,18 @@ SUPPLEMENT = re.compile(r"(?:^|[\s._\[\]()#-])(?:NC(?:OP|ED)\d*|(?:PV|CM)(?:\s*#
                         r"(?:event)?spot\d+)(?=$|[\s._\[\]()#\d-])", re.IGNORECASE)
 
 
+EXTRA_FOLDERS = {"sample", "samples", "extra", "extras", "featurettes", "bonus", "bonus features", "样片", "花絮"}
+SAMPLE_MARKER = re.compile(r"(?:^|[\W_])sample(?:[\W_]*[0-9]{1,2})?[\W_]*\Z", re.I)
+
+
+def packaged_extra(path):
+    path = Path(path)
+    # A word inside a film title (e.g. Sample Film) is insufficient evidence.
+    return any(part.casefold() in EXTRA_FOLDERS for part in path.parts[:-1]) or bool(SAMPLE_MARKER.search(path.stem))
+
+
 def obvious_supplement(path):
-    return SUPPLEMENT.search(Path(path).stem) is not None
+    return packaged_extra(path) or SUPPLEMENT.search(Path(path).stem) is not None
 
 
 def media_identity(mapping):
@@ -176,11 +187,11 @@ def rule_risks(tmdb, match, mode):
     return risks
 
 
-def target_for(path, match, existing=None):
+def target_for(path, match, existing=None, folder=None):
     label = f"{match.title} ({match.year})"
     if match.kind == "movie":
         edition = " {edition-" + match.edition + "}" if match.edition else ""
-        return f"Movies/{label}/{label}{edition}{path.suffix.lower()}"
+        return f"{folder or 'Movies'}/{label}/{label}{edition}{path.suffix.lower()}"
     season = match.season
     numbers = "-".join(f"E{number:02d}" for number in match.episodes)
     if existing:
@@ -189,22 +200,40 @@ def target_for(path, match, existing=None):
         label = folder.rsplit("/", 1)[-1]
         season_folder = existing["seasons"].get(season, f"Season {season:02d}")
         return f"{folder}/{season_folder}/{label} - S{season:02d}{numbers}{path.suffix.lower()}"
-    return f"TV/{label}/Season {season:02d}/{label} - S{season:02d}{numbers}{path.suffix.lower()}"
+    return f"{folder or 'TV'}/{label}/Season {season:02d}/{label} - S{season:02d}{numbers}{path.suffix.lower()}"
 
 
-def make_items(files, refs, mapping, mode, destinations=(), existing=None):
+def subtitle_owner(root, path, videos):
+    """Prefer the longest delimited stem, even when its video is excluded."""
+    stem = path.stem
+    ends = [m.start() for m in re.finditer(r"[. _-]", stem)] + [len(stem)]
+    for end in reversed(ends):
+        prefix = stem[:end]
+        candidates = videos.get((root, path.parent, prefix.casefold()))
+        if candidates:
+            matches = [item for name, item in candidates if name == prefix]
+            if not matches:
+                matches = [item for _, item in candidates]
+            return matches[0] if len(matches) == 1 else None, path.name[end:]
+    return None, ""
+
+
+def make_items(files, refs, mapping, mode, destinations=(), existing=None, libraries=()):
     refs = [MediaRef.from_record(ref) for ref in refs]
     videos = {}
     items = []
     for index, ref in enumerate(refs):
         path = Path(ref.path)
-        if path.suffix.lower() not in VIDEO or index not in mapping:
+        if path.suffix.lower() not in VIDEO:
             continue
-        decision = mapping[index]
-        if decision == "ignore":
+        key = (ref.root, path.parent, path.stem.casefold())
+        candidates = videos.setdefault(key, [])
+        decision = mapping.get(index)
+        if decision is None or decision == "ignore":
+            candidates.append((path.stem, None))
             continue
         work = (existing or {}).get((decision.kind, decision.tmdb_id))
-        target = target_for(path, decision, work)
+        folder = None
         location = {"existing_work": work["path"]} if work else {}
         for destination in destinations if not work else ():
             if destination.get("type", decision.kind) != decision.kind:
@@ -213,29 +242,30 @@ def make_items(files, refs, mapping, mode, destinations=(), existing=None):
                 continue
             if "tmdb_id" in destination and destination["tmdb_id"] != decision.tmdb_id:
                 continue
-            target = destination["path"] + "/" + target.split("/", 1)[1]
+            folder = destination["path"]
             location = {"destination": destination.get("name", destination["path"])}
             break
+        target = target_for(path, decision, work, folder)
+        if owner := owner_for(target, libraries):
+            location["library"] = owner["name"]
         item = files.item(ref.root, ref.path, target, mode, **decision.record(), **location)
         if ref.fingerprint is not None and item.fingerprint != ref.fingerprint:
             raise AgentError("source_changed", f"Discovered file changed: {ref.path}")
         if ref.size is not None and item.fingerprint[2] != ref.size:
             raise AgentError("storage_unavailable", f"Download size has not stabilized: {ref.path}")
         items.append(item)
-        videos[(ref.root, path.parent, path.stem)] = item
+        candidates.append((path.stem, item))
     for ref in refs:
         path = Path(ref.path)
         if path.suffix.lower() not in SUBTITLE:
             continue
-        candidates = [(stem, item) for (root, parent, stem), item in videos.items()
-                      if ref.root == root and path.parent == parent
-                      and (path.stem == stem or path.stem.startswith(stem + "."))]
-        if candidates:
-            stem, video = max(candidates, key=lambda candidate: len(candidate[0]))
+        video, suffix = subtitle_owner(ref.root, path, videos)
+        if video is not None:
             target = str(Path(video.target).with_suffix("")).replace("\\", "/")
-            suffix = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", path.name[len(stem):])
+            suffix = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", suffix)
             item = files.item(ref.root, ref.path, target + suffix,
-                              mode, type=video.details["type"], video_target=video.target)
+                              mode, type=video.details["type"], video_target=video.target,
+                              **{k: video.details[k] for k in ("library",) if k in video.details})
             if ref.fingerprint is not None and item.fingerprint != ref.fingerprint:
                 raise AgentError("source_changed", f"Discovered subtitle changed: {ref.path}")
             if ref.size is not None and item.fingerprint[2] != ref.size:

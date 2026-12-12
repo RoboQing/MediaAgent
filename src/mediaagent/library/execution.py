@@ -1,3 +1,4 @@
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -6,7 +7,8 @@ from pathlib import Path
 
 from .nfo import seed_nfo
 from ..config.file_service import SNAPSHOT
-from ..errors import AgentError
+from ..errors import AgentError, HardlinkCrossMount
+from ..paths import topology
 from ..domain import VIDEO, LinkItem, LinkPlan
 from .duplicates import validate_additions
 from .files import fingerprint
@@ -185,13 +187,17 @@ class Executor:
         return LinkPlan.from_record(value)
 
     def operation(self, plan, ordinal, item, create=False):
-        source = self.files.source(item)
-        target = self.files.path(self.files.root("library"), item.target, create=create)
-        desired = Link(source, target, item.mode)
+        try:
+            source = self.files.source(item)
+        except FileNotFoundError as exc:
+            raise AgentError("source_changed", f"下载目录中找不到原方案的源文件：{item.source}") from exc
+        library = self.files.root("library")
+        target = self.files.path(library, item.target, create=create)
+        desired = Link(source, target, item.mode, source_root=self.config.roots[item.root], library=library)
         if plan.kind == "organization":
             return desired
         original_mode = item.details.get("previous_mode", "hardlink")
-        original = Link(source, target, original_mode, item.details.get("previous_link"))
+        original = replace(desired, mode=original_mode, text=item.details.get("previous_link"))
         return ConvertLink(original, desired, f"{plan.id}-{ordinal}")
 
     def inspect(self, plan, ordinal, item):
@@ -205,6 +211,40 @@ class Executor:
         if state == "applied" and not desired:
             raise AgentError("target_changed", f"Applied link changed: {item.target}")
         return operation, desired
+
+    @staticmethod
+    def check_hardlink_mount(operation, desired, mounts):
+        if desired or not mounts:
+            return
+        link = operation.recovery if isinstance(operation, ConvertLink) else operation
+        if link.mode == "hardlink" and topology.different_mounts(link.source, link.target.parent, mounts):
+            # An interrupted conversion can already have a verified temporary hardlink.
+            if isinstance(operation, ConvertLink) and link.verify():
+                return
+            raise HardlinkCrossMount(link.source_root, link.library)
+
+    def review_mounts(self, record):
+        """Attach a live diagnostic without changing the immutable plan or its ID."""
+        if (record.get("status") not in {"ready", "applying", "applied"}
+                or record.get("kind") not in {"organization", "migration"}
+                or not any(item.get("mode") == "hardlink" for item in record["items"])):
+            return record
+        plan = self.link_plan(record)
+        mounts = topology.local_mounts()
+        if not mounts or (plan.storage and plan.storage != self.config.storage_version):
+            return record
+        for ordinal, item in enumerate(plan.items):
+            if item.mode != "hardlink" or item.root not in self.config.roots or plan.operations.get(ordinal) == "applied":
+                continue
+            try:
+                operation, desired = self.inspect(plan, ordinal, item)
+                self.check_hardlink_mount(operation, desired, mounts)
+            except HardlinkCrossMount as exc:
+                return {**record, "mount_warning": {"code": exc.code, "message": str(exc)}}
+            except (AgentError, OSError):
+                # Offline or changed items remain reviewable. Apply validates them again.
+                continue
+        return record
 
     def validate(self, plan, preview=False, full_scan=False):
         plan = self.link_plan(plan)
@@ -223,7 +263,9 @@ class Executor:
         keys = set()
         videos, additions = [], []
         conflicts = {}
+        mount_warning = None
         library = self.files.root("library") if plan.items else None
+        mounts = topology.local_mounts() if any(item.mode == "hardlink" for item in plan.items) else []
         for ordinal, item in enumerate(plan.items):
             key = item.target.casefold()
             if key in keys:
@@ -237,6 +279,12 @@ class Executor:
                     raise
                 conflicts[item.target] = [item.target]
                 continue
+            try:
+                self.check_hardlink_mount(operation, desired, mounts)
+            except HardlinkCrossMount as exc:
+                if not preview:
+                    raise
+                mount_warning = mount_warning or {"code": exc.code, "message": str(exc)}
             if plan.kind == "organization" and target.suffix.lower() in VIDEO:
                 videos.append((item.record(), target))
                 if not desired:
@@ -250,12 +298,21 @@ class Executor:
         if conflicts and not preview:
             target, paths = next(iter(conflicts.items()))
             raise AgentError("duplicate_media", f"{target} conflicts with {', '.join(paths)}")
-        return {"id": plan.id, "valid": not conflicts, "items": len(keys), "conflicts": conflicts}
+        return {"id": plan.id, "valid": not conflicts and mount_warning is None, "items": len(keys),
+                "conflicts": conflicts, **({"mount_warning": mount_warning} if mount_warning else {})}
 
     def apply(self, plan_id, automatic=False, *, job_id=None):
         with self.store.lock():
             record = self.store.plan(plan_id)
+            if record.get("task_policy", {}).get("execution") == "dry_run":
+                raise AgentError("permission_denied", "这是演练整理方案，无法执行建链。")
+            if record.get("blocking_plan"):
+                raise AgentError("plan_changed", "其他整理方案正在处理这些文件，请在原整理方案执行或撤回后重试。")
             plan = self.link_plan(record)
+            owner = record["executing_job"]
+            if job_id and not (plan.status == "ready" and owner is None or
+                               plan.status == "applying" and owner == job_id):
+                raise AgentError("plan_changed", "整理方案的执行状态已变化，请重新核对。")
             self.authorize(plan)
             if automatic and (self.config.mode not in {"managed", "autonomous"}
                               or plan.kind == "migration"):
@@ -282,6 +339,28 @@ class Executor:
             self.seed_identity(record)
             self.store.mark(plan_id, "applied")
         return self.store.plan(plan_id)
+
+    def has_placement(self, record):
+        """Include a link created just before an interrupted operation could record success."""
+        if record.get("blocking_plan"):
+            record = self.store.plan(record["blocking_plan"])
+        return any(self.item_placed(record, ordinal) for ordinal in record["operations"])
+
+    def item_placed(self, record, ordinal):
+        state = record["operations"].get(ordinal)
+        if state != "applying":
+            return state in {"applied", "reverting"}
+        if record.get("storage") and record["storage"] != self.config.storage_version:
+            return True
+        try:
+            target = self.files.path(self.files.root("library"), record["items"][ordinal]["target"])
+            target.lstat()
+        except FileNotFoundError:
+            return False
+        except (AgentError, OSError):
+            # An unavailable mount cannot establish that an interrupted write never happened.
+            return True
+        return True
 
     def _rollback_entry(self, library, link, kind):
         path = link.target.relative_to(library).as_posix()
@@ -320,9 +399,36 @@ class Executor:
             yield None, None, seed
         for ordinal, state in sorted(plan.operations.items(), reverse=True):
             if state in {"applying", "applied", "reverting"}:
-                yield ordinal, state, self.operation(plan, ordinal, plan.items[ordinal])
+                yield ordinal, state, plan.items[ordinal]
 
-    def rollback(self, plan_id, expected_digest=None, *, preview=False, job_id=None):
+    def _inspect_rollback(self, library, plan, ordinal, state, item):
+        if ordinal is None:
+            operation = item  # Seed sidecar.
+        else:
+            if plan.kind == "organization" and state in {"applying", "reverting"}:
+                target = self.files.path(library, item.target)
+                try:
+                    target.lstat()
+                except FileNotFoundError:
+                    # Keep the absence in the snapshot for the final recheck.
+                    return None, []
+            operation = self.operation(plan, ordinal, item)
+        return operation, self._rollback_entries(library, operation, state)
+
+    def _confirmed_rollback_targets(self, plan, work, confirmation):
+        if plan.status == "applying":
+            # Closing a stale apply may finish an empty journal, but cannot remove a target.
+            return {}
+        confirmed = self.store.recall(confirmation)
+        if confirmed is not None:
+            return confirmed
+        # Legacy journals have no preview identities. An applied hardlink can still be
+        # identified by the verified source inode. Other targets require a fresh preview.
+        return {entry["path"]: entry for _, state, _, operation, entries in work
+                if state in {"applied", "reverting"} and isinstance(operation, Link) and operation.mode == "hardlink"
+                for entry in entries}
+
+    def rollback(self, plan_id, expected_digest=None, *, preview=False, job_id=None, resume=False):
         with self.store.lock():
             record = self.store.plan(plan_id)
             plan = self.link_plan(record)
@@ -333,39 +439,48 @@ class Executor:
             library = self.files.root("library")
             changed = AgentError("rollback_changed", "Rollback targets changed. Preview the rollback again.")
             try:
-                work = [(ordinal, state, operation, self._rollback_entries(library, operation, state))
-                        for ordinal, state, operation in self._rollback_work(record, plan)]
+                work = [(ordinal, state, item, *self._inspect_rollback(library, plan, ordinal, state, item))
+                        for ordinal, state, item in self._rollback_work(record, plan)]
             except (AgentError, FileNotFoundError) as exc:
                 if preview:
                     raise
                 raise changed from exc
 
-            targets = [entry for _, _, _, entries in work for entry in entries]
+            targets = [entry for _, _, _, _, entries in work for entry in entries]
             data = json.dumps([plan_id, targets], sort_keys=True, separators=(",", ":"))
             digest = hashlib.sha256(data.encode()).hexdigest()
             if preview:
                 return {"id": plan_id, "status": plan.status, "targets": targets, "digest": digest}
-            if digest != expected_digest:
+            confirmation = f"rollback:confirmed:{plan_id}"
+            if resume:
+                if not job_id or plan.kind != "organization" or plan.status not in {"applying", "rolling_back"}:
+                    raise AgentError("plan_changed", "原整理方案的状态已变化，请重新核对。")
+                confirmed = self._confirmed_rollback_targets(plan, work, confirmation)
+                if any(confirmed.get(entry["path"]) != entry for entry in targets):
+                    raise changed
+            elif digest != expected_digest:
                 raise changed
             if plan.status == "rolled_back":
                 return record
 
-            def check(state, operation, entries):
+            def check(ordinal, state, item, entries):
                 try:
-                    current = self._rollback_entries(library, operation, state)
+                    _, current = self._inspect_rollback(library, plan, ordinal, state, item)
                 except (AgentError, FileNotFoundError) as exc:
                     raise changed from exc
                 if current != entries:
                     raise changed
 
             # Check the whole confirmed list before the first mutation, including absent targets.
-            for _, state, operation, entries in work:
-                check(state, operation, entries)
+            for ordinal, state, item, _, entries in work:
+                check(ordinal, state, item, entries)
+            if record["executing_job"] and plan.kind == "organization":
+                self.store.remember(confirmation, {entry["path"]: entry for entry in targets})
             self.store.mark(plan_id, "rolling_back")
-            for ordinal, state, operation, entries in work:
+            for ordinal, state, item, operation, entries in work:
                 if ordinal is not None:
                     self.store.mark(plan_id, "reverting", ordinal)
-                check(state, operation, entries)
+                check(ordinal, state, item, entries)
                 if entries:
                     # As in v0.2, a separate program can replace a file between the final
                     # identity check and unlink/replace. The store lock serializes MediaAgent.
@@ -380,7 +495,7 @@ class Executor:
                             if not temporary:
                                 raise changed
                             entries = [*entries, temporary]
-                        check(state, operation, entries)
+                        check(ordinal, state, item, entries)
                         os.replace(recovery.target, operation.desired.target)
                         flush_directory(operation.desired.target.parent)
                     else:
@@ -390,4 +505,5 @@ class Executor:
                 if ordinal is not None:
                     self.store.mark(plan_id, "reverted", ordinal)
             self.store.mark(plan_id, "rolled_back")
+            self.store.remember_many([], forget=[confirmation])
         return self.store.plan(plan_id)

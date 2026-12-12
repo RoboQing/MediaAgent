@@ -1,103 +1,445 @@
-import { fieldLabels, settingsCopy } from '../strings.js';
-import { html, useState } from '../vendor/htm-preact.module.js';
+import { useDraftBase } from './draft-base.js';
+import { fieldLabels, libraryCopy, settingsCopy, tmmSourceCopy } from '../strings.js';
+import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
+import { Notice, reveal } from '../ui.js';
 import { invoke, request } from '../api.js';
-import { CredentialEditor, privateFields, SecretInputs } from './secrets.js';
-import { Feedback, Fields, lockedCreation, lockReason, servicePrefix, useAction, useFormDraft } from './fields.js';
+import { useContribution } from './page-draft.js';
+import { Feedback, lockReason, useAction, useLoad } from './fields.js';
 
-const kinds = { qbittorrent: 'qBittorrent', tmdb: 'TMDB', tmm: 'TMM', plex: 'Plex', resource_source: '资源源' };
+const remoteLabel = 'qBittorrent 看到的路径';
+const sourceLabel = 'MediaAgent 下载源';
 
-function AddService({ data, existing, refresh }) {
-  const draft = useFormDraft();
-  const [kind, choose] = useState('qbittorrent');
-  const [name, setName] = useState('');
-  const prefix = servicePrefix(kind, name);
-  const locked = lockedCreation(data, prefix, ['url', ...(kind === 'plex' ? ['sections.movie', 'sections.tv'] : []), ...(kind === 'resource_source' ? [] : privateFields[kind].map(f => f + '_file'))]);
-  const optionalLocked = field => data.locked_paths.includes(prefix + '.' + field);
-  const action = useAction();
-  function submit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    action.run(async signal => {
-      const fields = new FormData(form);
-      const name = kind === 'qbittorrent' ? fields.get('name') : 'default';
-      const values = Object.fromEntries(privateFields[kind].map(k => [k, fields.get(k)]));
-      if (kind === 'resource_source' && !values.token) delete values.token;
-      const settings = { url: fields.get('url') };
-      for (const field of ['category', 'visible_root', 'sections.movie', 'sections.tv', 'language',
-                           'request_timeout', 'timeout', 'mappings', 'include_adult']) {
-        const value = fields.get(field);
-        if (!value) continue;
-        if (field === 'mappings') {
-          try { settings.mappings = JSON.parse(value); }
-          catch { throw { message: prefix + '.mappings：请使用 JSON 数组填写路径映射。' }; }
-        } else if (field === 'include_adult') settings[field] = value === 'true';
-        else if (field.startsWith('sections.') || field.endsWith('timeout')) settings[field] = Number(value);
-        else settings[field] = value;
+export function MappingTable({ rows, roots, edit, disabled }) {
+  const change = (index, field, value) => edit(rows.map((row, i) =>
+    index === i ? { ...row, [field]: value } : row));
+  return html`<fieldset disabled=${disabled}><legend>路径映射</legend>
+    ${rows.length > 0 && html`<table class="review-table" aria-label="路径映射"><thead><tr>
+      <th scope="col">${remoteLabel}</th><th scope="col">${sourceLabel}</th><th scope="col">操作</th>
+    </tr></thead><tbody>${rows.map((row, i) => html`<tr>
+      <td data-label=${remoteLabel}><input required aria-label=${remoteLabel} value=${row.remote}
+        onInput=${e => change(i, 'remote', e.target.value)} /></td>
+      <td data-label=${sourceLabel}><select required aria-label=${sourceLabel} value=${row.source}
+        onChange=${e => change(i, 'source', e.target.value)}><option value="">请选择</option>
+        ${roots.map(id => html`<option key=${id} value=${id}>${id}</option>`)}
+      </select>${row.subfolder && html`<small>子文件夹：${row.subfolder}</small>`}</td>
+      <td data-label="操作"><button type="button" onClick=${() => edit(rows.filter((_, n) => n !== i))}>移除映射</button></td>
+    </tr>`)}</tbody></table>`}
+    ${!roots.length && html`<p>请先在存储设置中添加下载源。</p>`}
+    <button type="button" disabled=${!roots.length || rows.length >= 32}
+      onClick=${() => edit([...rows, { remote: '', source: roots.length === 1 ? roots[0] : '' }])}>添加映射</button>
+  </fieldset>`;
+}
+
+const conflicts = {
+  remote_multiple_sources: '同一路径匹配了多个下载源',
+  file_multiple_locations: '同一文件在多个位置匹配',
+  overlapping_suggestions: '同时采用这些建议会改变部分文件的匹配路径',
+  unverified_roots: '部分下载源无法核对',
+  invalid_resolution: '无法核对样本的解析路径',
+  shadowed_by_current: '更长的现有路径会优先生效',
+};
+
+function groupMappings(rows, keys) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = keys.get(row.remote) ?? 'draft:' + row.remote;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return groups;
+}
+
+function sameRows(left, right) {
+  return left.length === right.length && left.every((row, i) =>
+    row.remote === right[i].remote && row.source === right[i].source && row.subfolder === right[i].subfolder);
+}
+
+function refreshMappingDraft(draft, previous, current, keys) {
+  const old = groupMappings(previous, keys);
+  const latest = groupMappings(current, keys);
+  const edited = groupMappings(draft, keys);
+  const rows = [];
+  const conflicts = [];
+  for (const key of new Set([...edited.keys(), ...old.keys(), ...latest.keys()])) {
+    const before = old.get(key) || [];
+    const after = latest.get(key) || [];
+    const local = edited.get(key) || [];
+    if (sameRows(local, before)) {
+      rows.push(...after);
+    } else {
+      rows.push(...local);
+      if (!sameRows(before, after) && !sameRows(local, after)) {
+        conflicts.push((after[0] || before[0]).remote);
       }
-      await request('/api/services/add', { kind, name, settings, values }, signal);
-      form.reset(); draft.saved(); setName(''); choose('qbittorrent'); refresh(); return settingsCopy.serviceSaved;
+    }
+  }
+  return { rows, conflicts };
+}
+
+function Suggestion({ row, rows, keys, edit, disabled }) {
+  const [previous, setPrevious] = useState(null);
+  const sameRemote = item => keys.get(item.remote) === row.remote_key;
+  const affected = rows.filter(sameRemote);
+  const selected = affected.length === 1 && affected[0].source === row.source && !affected[0].subfolder;
+  const replacing = affected.length > 0 && !selected;
+  const blocked = row.conflicts.length > 0 || (selected && previous === null) || (!affected.length && rows.length >= 32);
+
+  function toggle(checked) {
+    const next = rows.filter(item => !sameRemote(item));
+    if (checked) {
+      const removed = rows.flatMap((item, index) => sameRemote(item) ? [{ index, item }] : []);
+      setPrevious(removed);
+      next.splice(removed[0]?.index ?? next.length, 0, { remote: row.remote, source: row.source });
+    } else {
+      for (const { index, item } of previous) next.splice(index, 0, item);
+      setPrevious(null);
+    }
+    edit(next, row, checked ? rows.filter(sameRemote) : null);
+  }
+  return html`<li><label><input type="checkbox" checked=${selected} disabled=${disabled || blocked}
+    onChange=${e => toggle(e.target.checked)} />
+    ${replacing ? '替换为' : '采用'} ${row.remote} → ${row.source}</label>
+    <div>${row.matched_files} 个文件匹配，其中 ${row.qualifying_files} 个视频计入置信度 · ${row.confidence === 'high' ? '可信' : '低置信度'} ·
+      ${{ missing: '缺少映射', overrides_current: '将改变现有文件的解析路径', matches_current: '与现有映射一致', current_suspect: '现有映射可能有误' }[row.status]}</div>
+    ${replacing && html`<p>勾选后将替换表中此路径的下载源（${affected.map(item => item.source).join('、')}）。</p>`}
+    ${row.conflicts.length > 0 && html`<p>映射冲突：${row.conflicts.map(code => conflicts[code]).join('、')}
+      ${row.shadowing.join('、')}。请核对后手动填写。</p>`}
+    <small>示例：<code>${row.example.qbittorrent}</code> → <code>${row.example.mediaagent}</code></small></li>`;
+}
+
+function MappingDetection({ mapping, rows, keys, edit, disabled, keysReady, report, setReport }) {
+  const action = useAction();
+  const ranInGuide = useRef(false);
+  const detect = () => action.run(async signal => {
+    setReport(null);
+    const result = await invoke('detect_qbit_mappings', { instance: mapping.instance }, signal);
+    if (signal.aborted) return;
+    setReport(result);
+    if (mapping.revision !== result.revision) mapping.refresh();
+  });
+  useEffect(() => {
+    if (mapping.autoDetect && !ranInGuide.current) {
+      ranInGuide.current = true;
+      detect();
+    }
+  }, [mapping.autoDetect]);
+  const stale = report && mapping.revision !== report.revision;
+  return html`<button type="button" disabled=${action.busy} onClick=${detect}>${settingsCopy.detectMappings}</button>
+    ${action.busy && html`<p role="status">正在核对已完成的下载…</p>`}
+    <${Notice} message=${action.error} />
+    ${report && html`<div class="mapping-report" aria-label="路径映射检测结果" role="group">
+      ${stale && html`<p>配置已更改。要继续采用建议，请重新检测。</p>`}
+      ${!report.complete && html`<p>检测结果不完整，仅显示已核对的文件。</p>`}
+      ${report.unverified_roots.length > 0 && html`<p>无法核对的下载源：${report.unverified_roots.join('、')}。</p>`}
+      ${report.mode === 'pathspace' && html`<p>此实例使用 PathSpace 视图，映射表不会生效。</p>`}
+      ${report.reason && html`<p>${{
+        no_completed_torrents: '暂无已完成的种子。请先完成一个下载，或手动填写映射。',
+        unverified_roots: '部分下载源无法核对，暂时无法确定映射。',
+        no_matches: '在下载源中没有找到匹配的文件，可手动填写映射。',
+        time_budget: '检测已超时，可重试或手动填写映射。',
+      }[report.reason]}</p>`}
+      ${report.suggestions.length > 0 && html`${report.mode === 'mappings' && !disabled && !stale &&
+        html`<p>勾选建议填入表格，核对后点击保存。</p>`}
+        <ul>${report.suggestions.map(row => html`<${Suggestion} key=${JSON.stringify([row.remote, row.source])}
+          row=${row} rows=${rows} keys=${keys} edit=${edit} disabled=${disabled || !keysReady || stale || report.mode === 'pathspace'} />`)}</ul>`}
+    </div>`}`;
+}
+
+export function MappingEditor({ mapping, rows, edit, syncRows, disabled, needsReview, setNeedsReview, acceptReview }) {
+  const current = mapping.setting;
+  const [report, setReport] = useState(null);
+  const [accepted, setAccepted] = useState(new Map());
+  function selectSuggestion(next, suggestion, previous) {
+    const updated = new Map(accepted);
+    if (previous) updated.set(suggestion.remote_key, { suggestion, previous, connection: report.connection });
+    else updated.delete(suggestion.remote_key);
+    setAccepted(updated);
+    edit(next);
+  }
+  const applied = (row, { suggestion }) => row.remote === suggestion.remote && row.source === suggestion.source && !row.subfolder;
+  const active = [...accepted.values()].filter(entry => rows.some(row => applied(row, entry)));
+  useContribution(mapping.batch, active.length > 0 && !sameRows(rows, current.value), (_changes, _credentials, options) => {
+    options.mapping_reviews ||= {};
+    options.mapping_reviews[mapping.instance] = active[0].connection;
+    if (active.some(entry => entry.connection !== active[0].connection)) throw { message: settingsCopy.downloaderConnectionEdited };
+  }, () => setAccepted(new Map()));
+  useLayoutEffect(() => {
+    if (!mapping.connectionEdited) return;
+    setReport(null);
+    if (active.length) edit(rows.flatMap(row => {
+      const entry = active.find(entry => applied(row, entry));
+      return entry ? entry.previous : [row];
+    }));
+    setAccepted(new Map());
+  }, [mapping.connectionEdited]);
+  const base = useRef({ setting: current, revision: mapping.revision });
+  const [conflicts, setConflicts] = useState([]);
+  const [resolved, setResolved] = useState({});
+  const [keyError, setKeyError] = useState(false);
+  const [attempt, retry] = useState(0);
+  const keys = new Map(Object.entries({ ...base.current.setting.remote_keys, ...current.remote_keys, ...resolved }));
+  for (const row of report?.suggestions || []) keys.set(row.remote, row.remote_key);
+  keys.set('', null);
+  const missing = [...new Set(rows.map(row => row.remote).filter(remote => !keys.has(remote)))];
+  const pending = base.current.revision !== mapping.revision;
+
+  useEffect(() => {
+    setKeyError(false);
+    if (!missing.length) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const result = await invoke('qbit_mapping_keys', { remotes: missing.slice(0, 32) }, controller.signal);
+        if (!controller.signal.aborted) {
+          const used = new Set(rows.map(row => row.remote));
+          setResolved(old => Object.fromEntries(Object.entries({ ...old, ...result }).filter(([path]) => used.has(path))));
+        }
+      } catch {
+        if (!controller.signal.aborted) setKeyError(true);
+      }
+    }, 150);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [JSON.stringify(missing), attempt]);
+
+  useLayoutEffect(() => {
+    if (!pending || missing.length) return;
+    const previous = base.current.setting.value;
+    base.current = { setting: current, revision: mapping.revision };
+    if (sameRows(rows, previous) || sameRows(rows, current.value)) {
+      syncRows(current.value);
+      setNeedsReview(false);
+      setConflicts([]);
+    } else {
+      if (!sameRows(previous, current.value)) setNeedsReview(true);
+      const merged = refreshMappingDraft(rows, previous, current.value, keys);
+      syncRows(merged.rows);
+      setConflicts(old => [...new Set([...old, ...merged.conflicts])]);
+    }
+  }, [mapping.revision, pending, JSON.stringify(rows), missing.length]);
+
+  function finishReview(discard) {
+    if (discard) {
+      setAccepted(new Map());
+      syncRows(current.value);
+    }
+    acceptReview();
+    setConflicts([]);
+    setNeedsReview(false);
+  }
+  return html`${mapping.connectionEdited ? html`<button type="button" disabled>${settingsCopy.detectMappings}</button>` :
+      html`<${MappingDetection} mapping=${mapping} rows=${rows} keys=${keys} edit=${selectSuggestion}
+      disabled=${disabled} keysReady=${!pending && !missing.length} report=${report} setReport=${setReport} />`}
+    ${keyError && html`<p>暂时无法核对草稿中的远程路径。<button type="button" onClick=${() => retry(attempt + 1)}>重新核对路径</button></p>`}
+    ${needsReview && html`<p>${settingsCopy.draftConflict}</p>
+      ${conflicts.length > 0 && html`<p>${settingsCopy.mappingConflictPaths(conflicts)}</p>`}
+      ${current.value.length ? html`<ul>${current.value.map(item =>
+        html`<li>${item.remote} → ${item.source}${item.subfolder && '/' + item.subfolder}</li>`)}</ul>` : html`<p>${settingsCopy.noSavedMappings}</p>`}
+      <button type="button" disabled=${disabled || pending} onClick=${() => finishReview(false)}>${settingsCopy.keepReviewedDraft}</button>
+      <button type="button" disabled=${disabled || pending} onClick=${() => finishReview(true)}>${settingsCopy.useCurrentSettings}</button>`}
+    <${MappingTable} rows=${rows} roots=${mapping.roots} edit=${edit} disabled=${disabled} />`;
+}
+
+const plexTypes = { movie: '电影', show: '剧集' };
+function sectionLabel(row) {
+  const type = plexTypes[row.type] || row.type;
+  return row.id + ' · ' + (row.title ? row.title + '（' + type + '）' : type);
+}
+const plexMessages = {
+  sensitive_location: '路径未核对。Plex 返回的目录含访问令牌，已排除该路径。',
+  missing_sections: '路径未核对。请选择可访问的 Plex 媒体库。',
+  conflict: '已匹配的文件对应多个 Plex 媒体库根目录，请按示例核对分区挂载。',
+  not_indexed: 'Plex 尚未收录 MediaAgent 整理的文件。请先整理一个条目后重新检测，或手动填写路径。',
+  no_items: '没有找到对应的文件夹。请在「高级」中手动填写 Plex 看到的媒体库文件夹。',
+  limit: '检测结果不完整，路径未核对。可重新检测或手动填写。',
+  no_library: '路径未核对。请先设置 MediaAgent 媒体库。',
+  storage_unavailable: '检测结果不完整。无法读取本地媒体库，路径未核对。',
+  pathspace_incomplete: '路径未核对。PathSpace 的 Plex 视图未覆盖媒体库根目录，请核对挂载配置。',
+  pathspace: 'Plex 路径由 PathSpace 提供，无需设置 visible_root。',
+};
+
+export function PlexPathReview({ data, provisional, suggestion, accepted, onAccept, disabled }) {
+  const action = useAction();
+  const [detected, selectDetected] = useState(null);
+  const useDetected = detected && provisional?.warning && detected.endpoint === provisional.endpoint &&
+    detected.reviewed_path === provisional.detected;
+  const base = useDraftBase(Boolean(useDetected), () => selectDetected(null));
+  useContribution(data.batch, useDetected, (_changes, _credentials, options) => {
+    if (options.plex_review) throw {message: settingsCopy.plexReviewConflict};
+    options.plex_review = detected;
+    return base.guard({}, { keys: ['plex.visible_root'] });
+  }, () => selectDetected(null), false, null, 'plex');
+  const pair = provisional || suggestion;
+  if (!pair) return null;
+  return html`<p ref=${accepted ? reveal : undefined}>${provisional || accepted ? (provisional ? libraryCopy.pathAccepted : data.batch ? libraryCopy.pathSelected : libraryCopy.pathSaving) : libraryCopy.pathProposed} <code>${pair.visible_root}</code> → MediaAgent 看到 <code>${pair.library}</code>${provisional?.warning || provisional?.note ? '' : '（整理后自动复查）'}</p>
+    ${provisional?.note && html`<p role="status">${provisional.note}</p>`}
+    ${provisional?.warning ? html`<p role="status">${provisional.warning}</p>
+      <button type="button" disabled=${disabled || action.busy || !data.file.writable || provisional.revision !== data.revision}
+        onClick=${() => data.batch ? selectDetected({ endpoint: provisional.endpoint, apply_detected: true, reviewed_path: provisional.detected }) : action.run(async signal => {
+          await data.save(expected_revision => invoke('save_plex_libraries', { sections: {}, expected_revision,
+            apply_detected: true, reviewed_path: provisional.detected }, signal), { reviewedRevision: provisional.revision, check: base.guard({}, { keys: ['plex.visible_root'] }), signal });
+          return '已保存检测结果。';
+        })}>改用检测结果</button><${Feedback} action=${action} />` :
+      !provisional && !accepted && html`<button type="button" disabled=${disabled || !data.file.writable} onClick=${onAccept}>${libraryCopy.acceptPath}</button>`}`;
+}
+
+export function PlexSettings({ data, test, provisional, connectionEdited }) {
+  const [attempt, retry] = useState(0);
+  const detect = test > 0 || attempt > 0;
+  // The config revision tracks credential references without exposing them to the page.
+  const connection = JSON.stringify([data.settings['plex.url']?.value, data.revision,
+    data.settings['plex.token_file']?.updated]);
+  const result = useLoad(async signal => ({
+    connection, report: await invoke(detect ? 'detect_plex_paths' : 'list_plex_sections', {}, signal),
+  }), [test, attempt, connection]);
+  const report = !connectionEdited && !result.loading && result.value?.connection === connection && result.value?.report;
+  const key = 'plex.visible_root';
+  const stale = report?.status && report.revision !== data.revision;
+  const changed = report && (report.same_path ? report.current != null : report.current !== report.visible_root);
+  const [review, setReview] = useState(null);
+  useEffect(() => { if (connectionEdited) setReview(null); }, [connectionEdited]);
+  const base = useDraftBase(Boolean(review), () => setReview(null));
+  useContribution(data.batch, !connectionEdited && Boolean(review), (_changes, _credentials, options) => {
+    if (options.plex_review) throw { message: settingsCopy.plexReviewConflict };
+    options.plex_review = { endpoint: review.endpoint, sections: {}, reviewed_path: review.path, accept_suggestion: review.provisional };
+    return base.guard({}, { keys: [key] });
+  }, () => setReview(null));
+  return html`<div role="group" aria-label="Plex 路径检测结果" data-dirty=${Boolean(review)}>
+    <button type="button" disabled=${connectionEdited || result.loading} onClick=${() => retry(attempt + 1)}>检测 Plex 媒体库路径</button>
+    <${Notice} message=${result.error} />
+    <p role="status">${result.loading ? '正在读取 Plex 分区…' :
+      stale ? '配置已更改，请重新检测以核对当前路径。' :
+      report?.status === 'matched' ? `已用 ${report.matched_files} 个 Plex 已收录的文件确认路径对应关系。每次整理任务都会再次核对 Plex 是否已收录本次整理的文件。` :
+      report?.suggestion ? '媒体库还没有已收录的条目。' : plexMessages[report?.reason === 'empty_section' ? 'no_items' : report?.status || report?.reason] || 'Plex 媒体库路径未核对。'}</p>
+    ${!stale && report?.status === 'matched' && html`<p>${report.same_path ? '路径相同，无需设置 visible_root' : '建议的媒体库根目录'}：<code>${report.visible_root}</code></p>`}
+    ${!stale && report?.status === 'conflict' && html`<ul>${report.conflicts.map(row => html`<li>
+      <code>${row.visible_root}</code>（示例：<code>${row.example}</code>）</li>`)}</ul>`}
+    ${report && !report.complete && html`<p>${report.reason === 'timeout' ? libraryCopy.sectionTimeout : libraryCopy.incompleteSections}</p>`}
+    ${Object.entries(report?.libraries || {}).map(([name, match]) => html`<p>${name} → ${match.title}</p>`)}
+    ${(data.settings['library.libraries']?.value || []).filter(row => row.plex_section).map(row => {
+      const section = report?.sections?.find(s => s.id === String(row.plex_section));
+      return html`<p>${row.name} → ${section ? sectionLabel(section) : row.plex_section}</p>`;
+    })}
+    ${!provisional && report?.status === 'matched' && changed && !stale && html`<button type="button"
+      disabled=${Boolean(lockReason(data.settings[key], data.file))}
+      onClick=${() => setReview({ endpoint: report.endpoint, path: report.visible_root, provisional: false })}>${review ? settingsCopy.selectedDetection : settingsCopy.adoptDetection}</button>`}
+    </div>`;
+}
+
+export function TmmSource({ data, connection, connectionEdited }) {
+  const key = 'tmm.visible_root';
+  const { settings, status } = connection;
+  const item = status.integrations.find(service => service.kind === 'tmm');
+  const row = settings[key];
+  const saved = item?.data_sources;
+  const [draft, setDraft] = useState(null);
+  const [cleared, setCleared] = useState(false);
+  const kinds = ['movie', 'tv'];
+  const initialPaths = { movie: '', tv: '', ...saved };
+  const paths = draft ?? initialPaths;
+  function editPath(kind, value) {
+    const next = { ...paths, [kind]: value };
+    setCleared(!next.movie && !next.tv);
+    setDraft(kinds.some(k => next[k] !== initialPaths[k]) ? next : null);
+  }
+  const action = useAction();
+  const sources = Object.fromEntries(Object.entries(paths).filter(([, value]) => value));
+  const inspect = Boolean(paths.movie || paths.tv);
+  const preview = useLoad(signal => inspect
+    ? invoke('inspect_tmm_source', { path: paths.movie, tv_path: paths.tv }, signal)
+    : Promise.resolve(null), [paths.movie, paths.tv, data.revision, inspect]);
+  const mapping = !preview.loading && preview.value?.input === paths.movie && preview.value.tv_input === paths.tv
+    && preview.value.revision === data.revision && preview.value;
+  const locked = connectionEdited || !data.file.writable || row?.locked || (!item?.path_managed && row?.override);
+  const confirmed = item?.path_confirmed && draft === null;
+  const form = useRef(null);
+  useLayoutEffect(() => {
+    if (action.error || action.conflict) form.current?.querySelector('[role="alert"]')?.scrollIntoView({block: 'nearest'});
+  }, [action.error, action.conflict]);
+  function clear() { setDraft(null); setCleared(false); }
+  const base = useDraftBase(draft !== null, clear, settings);
+  const guard = value => base.guard({ [key]: value }, { tables: ['library', 'tmm'] });
+  useContribution(data.batch, draft !== null, (_changes, _credentials, options) => {
+    options.tmm_source = sources;
+    return guard(mapping.root);
+  }, clear, !mapping || locked, form, 'tmm');
+  const storedRoot = row?.value;
+  const useStored = !inspect && draft === null && (storedRoot || item?.path_managed);
+  function confirm(event) {
+    event.preventDefault();
+    if ((!mapping && !useStored && !item?.path_managed) || locked || action.busy) return;
+    action.run(async signal => {
+      const result = await data.save(expected_revision => useStored || item?.path_managed
+        ? invoke('confirm_tmm_path', {expected_revision}, signal)
+        : request('/api/settings/page', {page: 'media', changes: {}, expected_revision, tmm_source: sources}, signal),
+        { check: guard(mapping?.root || storedRoot), signal });
+      clear();
+      return (result.notices || []).join(" ");
     });
   }
-  return html`<form ...${draft.props} onSubmit=${submit}><h3>${settingsCopy.addService}</h3><fieldset disabled=${action.busy || !data.file.writable}>
-    <label class="field">${settingsCopy.serviceType}<select aria-label=${settingsCopy.serviceType} value=${kind} onChange=${e => choose(e.target.value)}>
-      ${Object.entries(kinds).map(([id, title]) => html`<option key=${id} value=${id}
-        disabled=${id !== 'qbittorrent' && existing.some(i => i.kind === id)}>${title}</option>`)}</select></label>
-    <div key=${kind}>
-    ${kind === 'qbittorrent' && html`<label class="field">${settingsCopy.instanceName}<input required name="name" maxlength="32" value=${name} onInput=${e => setName(e.target.value)} /></label>`}
-    ${locked && html`<p class="lock-note">🔒 ${locked} 已被 web.locked 锁定</p>`}
-    <fieldset disabled=${Boolean(locked)}>
-    <label class="field">${settingsCopy.serviceUrl}<input required type="url" name="url" value=${kind === 'tmdb' ? data.settings['tmdb.url']?.value : undefined} /></label>
-    ${kind === 'qbittorrent' && html`<label class="field">${settingsCopy.category}<input name="category" disabled=${optionalLocked('category')} />${optionalLocked('category') && '🔒 已被 web.locked 锁定'}</label>`}
-    ${['tmm', 'plex'].includes(kind) && html`<label class="field">${settingsCopy.visibleRoot}<input name="visible_root" disabled=${optionalLocked('visible_root')} />${optionalLocked('visible_root') && '🔒 已被 web.locked 锁定'}</label>`}
-    ${kind === 'plex' && ['movie', 'tv'].map(k => html`<label class="field">${k === 'tv' ? '剧集分区 ID' : '电影分区 ID'}
-      <input required type="number" min="1" name=${'sections.' + k} /></label>`)}
-    ${['qbittorrent', 'tmdb', 'tmm'].includes(kind) && html`<details><summary>更多公开设置</summary>
-      ${(kind === 'tmm' ? ['request_timeout', 'timeout'] : kind === 'tmdb' ? ['language', 'include_adult'] : ['mappings']).map(field => {
-        const row = data.settings[prefix + '.' + field];
-        const denied = data.locked_paths.includes(prefix + '.' + field);
-        return html`<label class="field">${fieldLabels[field]}${denied && ' · 🔒 已被 web.locked 锁定'}
-          ${field === 'include_adult' ? html`<select aria-label=${fieldLabels[field]} name=${field} disabled=${denied}><option value="">使用默认值</option>
-            <option value="true">开启</option><option value="false">关闭</option></select>` :
-            html`<input name=${field} disabled=${denied} placeholder=${row?.value == null ? '' : '默认值 · ' + row.value} />`}
-        </label>`;
-      })}</details>`}
-    ${kind === 'resource_source' && optionalLocked('token_file') ? html`<p class="lock-note">🔒 凭据已锁定，将匿名连接。</p>` :
-      html`<${SecretInputs} required=${kind !== 'resource_source'} fields=${privateFields[kind]} />`}</fieldset></div>
-    <button class="primary" disabled=${Boolean(locked)}>${settingsCopy.addVerified}</button></fieldset><${Feedback} action=${action} /></form>`;
+  function restoreLibraryWide() {
+    action.run(async signal => {
+      await data.save(expected_revision => invoke('confirm_tmm_path', {clear: true, expected_revision}, signal), { check: guard(null), signal });
+    });
+  }
+
+  return html`<details onToggle=${e => { if (e.currentTarget.open) form.current?.scrollIntoView({block: 'nearest'}); }}>
+    <summary>${tmmSourceCopy.advanced} · ${fieldLabels[key]} ${(storedRoot || item?.path_managed) && html`<span>${Object.values(saved || {}).join('、') || storedRoot || item.path_managed} · ${item?.path_confirmed ? tmmSourceCopy.confirmed : tmmSourceCopy.unverified}</span>`}</summary>
+    <form ref=${form} aria-label=${fieldLabels[key]} onSubmit=${confirm} data-key=${key} data-dirty=${draft !== null} aria-busy=${action.busy}><fieldset><legend>${fieldLabels[key]}</legend>
+    <p>${tmmSourceCopy.help}</p>
+    ${!item?.path_managed && kinds.map(kind => html`<label class="field">${tmmSourceCopy.sourceLabel[kind]}
+      <input value=${paths[kind]} placeholder=${tmmSourceCopy.placeholder[kind]} onInput=${e => editPath(kind, e.currentTarget.value)}
+        disabled=${locked || action.busy || data.batch?.action.busy} /></label>`)}
+    ${item?.cleanup_paths?.map(path => html`<p role="status">${tmmSourceCopy.cleanup(path)}</p>`)}
+    ${mapping && mapping.mappings.map(m => html`<p>${tmmSourceCopy.mapping(m.source,
+      m.library === 'Movies' && m.type === 'movie' ? tmmSourceCopy.movie :
+      m.library === 'TV' && m.type === 'tv' ? tmmSourceCopy.tv : m.library)}</p>`)}
+    <${Notice} message=${cleared && !inspect ? tmmSourceCopy.empty : preview.error || !preview.loading && preview.value?.error} />
+    <small>${tmmSourceCopy.verifyHelp}</small></fieldset>
+    <button type="submit"
+      disabled=${(!mapping && !useStored && !item?.path_managed) || locked || action.busy || data.batch?.action.busy || confirmed || (draft === null && data.batch?.dirty)}>${tmmSourceCopy.confirm}</button>
+    ${(storedRoot || item?.path_confirmed) && html`<button type="button" disabled=${locked || action.busy || draft !== null || data.batch?.dirty}
+      onClick=${restoreLibraryWide}>${tmmSourceCopy.restore}</button>`}
+    <${Feedback} action=${action} /></form></details>`;
 }
 
-function Service({ item, data, refresh }) {
+export function TestScrape({ availability, allowed, draftPending, libraryWide }) {
   const action = useAction();
-  const [removing, setRemoving] = useState(false);
-  const prefix = servicePrefix(item.kind, item.name);
-  const matches = k => k.startsWith(prefix + '.');
-  const row = data.settings[prefix + '.' + privateFields[item.kind][0] + '_file'];
-  const blocked = lockReason(row, data.file);
-  const removalBlocked = !data.file.writable || Object.entries(data.settings).some(([key, r]) => matches(key) && r.locked);
-  if (!row) return html`<p role="status">正在加载…</p>`;
-  return html`<section class="settings-block"><h3>${kinds[item.kind]}${item.kind === 'qbittorrent' && ' · ' + item.name}</h3>
-    <p>${data.settings[prefix + '.url']?.override || data.settings[prefix + '.url']?.value}</p>
-    <button disabled=${action.busy} onClick=${() => action.run(async signal => {
-      const result = await invoke('test_service', { kind: item.kind, name: item.name }, signal);
-      refresh(); return result.status === 'local' ? '本地执行模式' : '连接验证成功';
-    })}>${settingsCopy.testConnection}</button><${Feedback} action=${action} />
-    <${CredentialEditor} integration=${item} disabled=${blocked} refresh=${refresh} />
-    <details><summary>${settingsCopy.connectionSettings}</summary><${Fields} data=${data} refresh=${refresh} matches=${matches} /></details>
-    ${removing ? html`<form data-dirty="true" onSubmit=${e => {
-      e.preventDefault();
-      action.run(async signal => {
-        await invoke('settings_update', { key: prefix, unset: true }, signal);
-        setRemoving(false); refresh(); return '已移除';
-      });
-    }}><p>${settingsCopy.removeQuestion}</p><div class="form-actions">
-      <button type="button" disabled=${action.busy} onClick=${() => setRemoving(false)}>取消</button>
-      <button disabled=${action.busy || removalBlocked}>${settingsCopy.confirmRemove}</button></div></form>` : html`<button disabled=${removalBlocked} onClick=${() => setRemoving(true)}>${settingsCopy.removeService}</button>`}
-  </section>`;
-}
-
-export function Services({ data, status, refresh }) {
-  const existing = status.integrations.filter(item => Object.hasOwn(kinds, item.kind));
-  return html`<p>「来自环境变量」表示凭据由部署提供。更新环境变量并重启后，请点击「测试连接」验证当前凭据。上次的验证结果只适用于当时的值。</p>
-    ${existing.map(item => html`<${Service} key=${servicePrefix(item.kind, item.name)} item=${item} data=${data} refresh=${refresh} />`)}
-    <${AddService} data=${data} existing=${existing} refresh=${refresh} />`;
+  const [confirming, confirm] = useState(false);
+  const [latest, setLatest] = useState(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer;
+    async function refresh() {
+      try {
+        const result = await invoke('scrape_test_status', {}, controller.signal);
+        if (controller.signal.aborted) return;
+        setLatest(result);
+        if (result?.status !== 'queued') return;
+      } catch { if (controller.signal.aborted) return; }
+      timer = setTimeout(refresh, 1000);
+    }
+    refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [latest?.status === 'queued']);
+  const reason = { unsupported: settingsCopy.testScrapeLocal, no_items: settingsCopy.testScrapeEmpty,
+    storage_unavailable: settingsCopy.testScrapeOffline }[availability] || (!allowed && settingsCopy.testScrapePermission);
+  function run() {
+    confirm(false);
+    action.run(async signal => {
+      const result = await invoke('test_tmm_scrape', {}, signal);
+      opened.current = true;
+      setLatest(result);
+    });
+  }
+  return html`<div><button type="button" disabled=${draftPending || action.busy || latest?.status === 'queued' || confirming || !!reason || availability !== 'ready'}
+    onClick=${() => confirm(true)}>${settingsCopy.testScrape}</button>
+    ${reason && html`<p>${reason}</p>`}
+    ${confirming && html`<div ref=${reveal} class="panel" role="group" aria-label=${settingsCopy.confirmTestScrape}>
+      <p>${libraryWide ? settingsCopy.testScrapeWideQuestion : settingsCopy.testScrapeQuestion}</p>
+      <button type="button" disabled=${draftPending || !!reason} onClick=${run}>${settingsCopy.confirmTestScrape}</button>
+      <button type="button" onClick=${() => confirm(false)}>取消</button></div>`}
+    ${latest && html`<p role="status" key=${latest.status} ref=${opened.current ? reveal : undefined}>${latest.message} ${latest.folder}
+      ${latest.status === 'queued' && latest.owner && html`<a href=${'#/workbench/jobs/' + encodeURIComponent(latest.owner)}>${settingsCopy.openQueuedTask}</a>`}</p>`}
+    <${Feedback} action=${action} /></div>`;
 }

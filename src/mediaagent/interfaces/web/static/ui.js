@@ -1,4 +1,4 @@
-import { html, useEffect, useRef } from './vendor/htm-preact.module.js';
+import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { t } from './strings.js';
 
 const paths = {
@@ -24,12 +24,63 @@ export function Icon({ name }) {
     <path d=${paths[name]} /></svg>`;
 }
 
+let nextInfoId = 0;
+
+export function Info({ label, text }) {
+  const [id] = useState(() => 'info-' + ++nextInfoId);
+  const [position, show] = useState('');
+  function open(event) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const side = rect.left > window.innerWidth / 2 ? 'end' : 'start';
+    show(side + (window.innerHeight - rect.bottom < 120 ? ' above' : ''));
+  }
+  return html`<span class=${'inline-info ' + position} onMouseEnter=${open} onMouseLeave=${e => {
+    if (!e.currentTarget.contains(document.activeElement)) show('');
+  }}><button type="button" aria-label=${label} aria-describedby=${id} aria-expanded=${Boolean(position)}
+    onFocus=${open} onBlur=${() => show('')} onClick=${open}
+    onKeyDown=${e => { if (e.key === 'Escape') show(''); }}>ⓘ</button>
+    <span id=${id} role="tooltip" hidden=${!position}>${text}</span></span>`;
+}
+
+export function PlanInfo() {
+  return html`<${Info} label="整理方案说明" text="整理方案：要把哪些文件、以什么名字、放到媒体库的哪里。" />`;
+}
+
 export function Brand() {
-  return html`<span class="brand"><i class="brand-mark" aria-hidden="true"></i>${t('product')}</span>`;
+  return html`<span class="brand"><img width="32" height="32" src="/static/favicon.svg" alt="" />${t('product')}</span>`;
 }
 
 export function Notice({ message }) {
   return message && html`<p class="notice" role="alert">${message}</p>`;
+}
+
+// A stable mount ref for content revealed by the user. Instant scrolling also
+// respects reduced-motion preferences when the site's scroll behavior changes.
+export function reveal(node) {
+  if (!node) return;
+  // Preact can attach a child's ref before it inserts the enclosing table row.
+  queueMicrotask(() => {
+    if (!node.isConnected) return;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  });
+}
+
+export function Disclosure({ title, children, className }) {
+  return html`<details class=${className} onToggle=${event => {
+    if (event.currentTarget.open) reveal(event.currentTarget.lastElementChild);
+  }}><summary>${title}</summary><div tabindex="-1">${children}</div></details>`;
+}
+
+export function TmdbLink({ kind, id }) {
+  if (!['movie', 'tv'].includes(kind) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0) return null;
+  return html`<a href=${'https://www.themoviedb.org/' + kind + '/' + Number(id)} target="_blank" rel="noreferrer">${t('tmdbId')} ${Number(id)}</a>`;
+}
+
+export function StorageLayout() {
+  return html`<${Disclosure} title=${t('storageLayout')}>
+    ${['layoutFolders', 'layoutMount', 'layoutSoft', 'layoutHard'].map(key => html`<p>${t(key)}</p>`)}
+  </${Disclosure}>`;
 }
 
 // showModal makes the background inert and supplies Escape and focus restoration.
@@ -38,6 +89,7 @@ export function useModal() {
   const ref = useRef(null);
   useEffect(() => {
     const dialog = ref.current;
+    if (!dialog) return;
     function cycle(event) {
       if (event.key !== 'Tab') return;
       const controls = dialog.querySelectorAll('button:enabled, input:enabled, a[href]');
@@ -62,8 +114,47 @@ export function useModal() {
 }
 
 export function ConfigGuideLink({ kind = 'storage', children }) {
-  const pages = { model: 'models', storage: 'storage', mounts: 'storage', destinations: 'organization',
-    permissions: 'automation', automation: 'automation' };
-  const page = Object.hasOwn(pages, kind) ? pages[kind] : 'services';
-  return html`<a href=${'#/settings/' + page}>${children || t('configGuide')}</a>`;
+  const pages = { model: 'models', storage: 'storage', mounts: 'storage', destinations: 'storage', libraries: 'storage',
+    permissions: 'automation', automation: 'automation', plex: 'media', tmm: 'media', tmdb: 'media' };
+  const page = Object.hasOwn(pages, kind) ? pages[kind] : 'downloader';
+  const field = { destinations: 'destinations', libraries: 'library.libraries' }[kind];
+  return html`<a href=${settingsHref({page, field})}>${children || t('configGuide')}</a>`;
+}
+
+export function settingsHref({ page, field }) {
+  return '#/settings/' + page + (field ? '?field=' + encodeURIComponent(field) : '');
+}
+
+// The server's plain explanation of a failure or open question: what happened, why, and how to fix it.
+export function Explanation({ explanation, compact = false, label, children }) {
+  if (!explanation) return null;
+  const { what, detail, causes = [], fix, settings, docs } = explanation;
+  const go = settings && html`<a class="button-link" href=${settingsHref(settings)}
+    aria-label=${t('goSettings') + ' · ' + settings.label}>${t('goSettings')}</a>`;
+  const style = explanation.waiting ? "explanation waiting" : "explanation";
+  if (compact) return html`<div class=${style + " compact"}><p>${fix}</p>${go}</div>`;
+  return html`<section class=${style} aria-label=${label || t('problemExplanation')}>
+    <h3>${t('whatHappened')}</h3><p>${what}</p>${detail && html`<p>${detail}</p>`}
+    ${causes.length > 0 && html`<h3>${t('likelyCauses')}</h3><ul>${causes.map(cause => html`<li key=${cause}>${cause}</li>`)}</ul>`}
+    <h3>${t('howToFix')}</h3><p>${fix}</p>
+    ${(go || docs) && html`<div class="explanation-links">${go}
+      ${docs?.panel === 'storage_layout' ? html`<${StorageLayout} />` : docs && html`<a href=${docs.url} target="_blank" rel="noreferrer">${docs.label}</a>`}</div>`}
+    ${children}
+  </section>`;
+}
+
+// Codes and identifiers for support and the CLI, kept out of the main text.
+export function TechnicalDetails({ rows, children }) {
+  const shown = rows.filter(([, value]) => value != null && value !== '');
+  return html`<${Disclosure} className="technical" title=${t('technicalDetails')}>
+    <dl>${shown.map(([name, value]) => html`<div key=${name}><dt>${name}</dt><dd><code>${String(value)}</code></dd></div>`)}</dl>${children}
+  </${Disclosure}>`;
+}
+
+// Whole table rows open their item; controls inside the row keep their own action.
+export function followRow(event, href) {
+  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  if (event.target.closest('a, button, input, select, textarea, label, summary, details, .inline-info, .rollback-preview')) return;
+  if (window.getSelection()?.toString()) return;
+  location.hash = href;
 }

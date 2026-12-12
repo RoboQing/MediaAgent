@@ -16,7 +16,7 @@ class GoalStore:
         with self.store.connect() as db:
             db.execute("INSERT OR IGNORE INTO goals (id, objective, backend, policy, files, phase, created) "
                        "VALUES (?, ?, ?, ?, ?, 'QUEUED', ?)",
-                       (identifier, objective, backend, encode(policy.record()), encode(files), time.time()))
+                       (identifier, objective, backend, encode(policy.stored_record()), encode(files), time.time()))
         return identifier
 
     def get(self, identifier):

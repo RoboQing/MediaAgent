@@ -20,21 +20,95 @@ def absolute(value):
     return path
 
 
+def remote_key(path):
+    """Serialize an absolute pathlib prefix for clients that compare mapping rows."""
+    if isinstance(path, PureWindowsPath):
+        return "windows:" + str(path).lower()
+    return "posix:" + str(path)
+
+
 def local_mounts():
     table = Path("/proc/self/mountinfo")
-    if not table.is_file():
+    try:
+        # mountinfo uses ASCII spaces and newlines as delimiters. Other
+        # whitespace (including nonbreaking spaces) is literal filename data.
+        lines = os.fsdecode(table.read_bytes()).rstrip("\n").split("\n")
+    except OSError:
         return []
-    mounts = []
-    for line in table.read_text().splitlines():
-        fields = line.split()
+    # Walk mountpoint components in order: a later mount can cover an older
+    # submount that is still listed in mountinfo, including a stack at one path.
+    by_path = {}
+    self_parent_root = None
+    for line in lines:
+        if not line:
+            continue
+        fields = line.split(" ")
         mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
-        mounts.append({"id": fields[0], "path": mount, "filesystem": fields[fields.index("-") + 1]})
-    return mounts
+        path = Path(mount)
+        row = {"id": fields[0], "path": mount, "filesystem": fields[fields.index("-") + 1]}
+        stack = by_path.setdefault(path, {})
+        if path == Path("/") and fields[0] == fields[1]:
+            self_parent_root = row
+        else:
+            stack[fields[1]] = row
+    visible = {}
+    for path in sorted(by_path, key=lambda value: len(value.parts)):
+        stack = by_path[path]
+        parent = next((visible[p]["id"] for p in path.parents if p in visible), None)
+        if path == Path("/"):
+            if self_parent_root:
+                visible[path] = self_parent_root
+                parent = self_parent_root["id"]
+            else:
+                # The namespace root's parent can be outside our process root.
+                parents = stack.keys() - {row["id"] for row in stack.values()}
+                if len(parents) != 1:
+                    continue
+                parent = parents.pop()
+        while parent in stack:
+            visible[path] = stack.pop(parent)
+            parent = visible[path]["id"]
+    return list(visible.values())
 
 
-def mount_for(path):
-    mounts = [row for row in local_mounts() if Path(row["path"]) in (path, *path.parents)]
-    return max(mounts, key=lambda mount: len(Path(mount["path"]).parts), default=None)
+def _mount_id(path):
+    # O_PATH identifies the object reached by the kernel without opening its contents.
+    if not hasattr(os, "O_PATH"):
+        return None
+    fd = os.open(path, os.O_PATH)
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
+            for line in info:
+                if line.startswith(b"mnt_id:"):
+                    return line.split(b":", 1)[1].strip().decode("ascii")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def mount_for(path, mounts=None, *, nearest=True):
+    rows = local_mounts() if mounts is None else mounts
+    if not rows:
+        return None
+    path = Path(path)
+    while True:
+        try:
+            mount_id = _mount_id(path)
+        except FileNotFoundError:
+            if nearest and path.parent != path:
+                path = path.parent
+                continue
+            return None
+        except OSError:
+            return None
+        return next((row for row in rows if row["id"] == mount_id), None)
+
+
+def different_mounts(source, directory, mounts):
+    source_mount = mount_for(source, mounts, nearest=False)
+    target_mount = mount_for(directory, mounts)
+    return bool(source_mount and target_mount and source_mount["id"] != target_mount["id"])
 
 
 def translate(path, mounts):

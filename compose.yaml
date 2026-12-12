@@ -86,7 +86,8 @@ services:
     <<: *mediaagent
     profiles: [web]
     command: ["web"]
-    ports: ["127.0.0.1:8080:8080"]
+    # 仅供 NAS 本机访问时，改为 "127.0.0.1:8080:8080"。
+    ports: ["8080:8080"]
 
   mcp:
     <<: *mediaagent

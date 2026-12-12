@@ -11,3 +11,5 @@ These files are served as-is by the WebUI. There is no build step and nothing is
 - `LICENSE-preact.txt` is taken from the preact 10.5.15 npm package (integrity `sha512-5chK29n6QcJc3m1lVrKQSQ+V7K1Gb8HeQY6FViQ5AxCAEGu3DaHffWNDkC9+miZgsLvbvU9rxbV1qinGHMHzqA==`).
 
 To upgrade, replace the file from the new htm release, update this table and the checksum, and run the WebUI tests.
+
+设置页使用 lucide-static 0.468.0 官方 SVG 文件。许可声明见 [LICENSE-lucide.txt](LICENSE-lucide.txt)。

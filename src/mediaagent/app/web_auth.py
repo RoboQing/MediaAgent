@@ -73,6 +73,7 @@ class Attempts:
 
 class WebAuth:
     def __init__(self, service):
+        self.service = service
         self.store = WebStore(service.store, service.settings_file.require_current_mount)
         self.attempts = Attempts()
         self.setup_digest = None
@@ -83,15 +84,14 @@ class WebAuth:
             letters = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
             code = f"{letters[:4]}-{letters[4:]}"
             self.setup_digest = digest(code)
-            logging.getLogger(__name__).warning("WebUI setup code: %s", code)
+            logging.getLogger(__name__).warning("设置码 / WebUI setup code: %s", code)
 
-    def setup(self, peer, loopback, username, password, setup_code):
+    def setup(self, peer, username, password, setup_code):
         if self.store.admin_exists():
             raise AgentError("invalid_state", "An administrator already exists")
         self.attempts.begin(peer)
-        check_code = not loopback or bool(setup_code)
         expected = self.setup_digest
-        if check_code and (expected is None or not hmac.compare_digest(digest(setup_code), expected)):
+        if expected is None or not hmac.compare_digest(digest(setup_code), expected):
             self.store.login_failure()
             raise AgentError("authentication", "Invalid setup code")
         if not username.strip() or len(username) > 128 or not username.isprintable():
@@ -99,7 +99,8 @@ class WebAuth:
         credentials = new_credentials(password)
         token = secrets.token_urlsafe(32)
         now = time.time()
-        self.store.create_admin(username, credentials, digest(token), now + SESSION_SECONDS, now)
+        self.store.create_admin(username, credentials, digest(token), now + SESSION_SECONDS, now, CONFIRM_SECONDS,
+                                wait_for_guide=not self.service.config.data.get("automation"))
         self.setup_digest = None
         self.attempts.clear(peer)
         return token

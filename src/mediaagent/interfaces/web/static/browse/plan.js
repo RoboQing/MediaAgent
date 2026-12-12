@@ -1,3 +1,4 @@
+import { PlanInfo } from '../ui.js';
 import { html } from '../vendor/htm-preact.module.js';
 import { browseReason, t } from '../strings.js';
 import { PlanDecision, ReviewStatus, RollbackAction, route, useReview } from '../review-ui.js';
@@ -27,7 +28,7 @@ export function BrowsePlan({ tab, id, changed }) {
       }
     });
   }
-  return html`<section class="panel"><h2>${t('planReview')}</h2><${ReviewStatus} review=${review} />
+  return html`<section class="panel"><h2>${t('planReview')}<${PlanInfo} /></h2><${ReviewStatus} review=${review} />
     ${plan && html`<h3>${t(subtitles ? 'subtitlePlan' : 'conversionReview')}</h3>
       <p>${t('planId')} <code>${plan.id}</code></p>
       <${PlanDecision} key=${id} plan=${plan} confirmation=${t('checkTargets')} busy=${review.busy} blocked=${conflicts}

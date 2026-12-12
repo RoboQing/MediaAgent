@@ -1,29 +1,42 @@
 import { html, render, useEffect, useMemo, useRef, useState } from './vendor/htm-preact.module.js';
 import { errorText, invoke, request } from './api.js';
-import { AuthPage, PasswordDialog } from './auth.js';
+import { AuthPage, LanHttpNotice, PasswordDialog } from './auth.js';
 import { ChatPage, currentSession } from './chat.js';
-import { needsSetup, readGuide, storeGuide, Workbench } from './overview.js';
+import { needsSetup, initializeGuide, Workbench } from './overview.js';
 import { SettingsPage } from './settings/pages.js';
 import { SetupPage } from './settings/guide.js';
-import { label, navigation, pageTitle, plain, settingsPages, t } from './strings.js';
+import { label, pageTitle, plain, settingsNav, settingsPages, t } from './strings.js';
 import { Browse, browseRoute } from './browse/index.js';
 import { WorkHistory } from './work-history.js';
 import { ProposalReview } from './proposal-review.js';
 import { JobReview } from './job-review.js';
 import { GoalDetail, Pending } from './pending.js';
-import { Brand, Icon, Notice } from './ui.js';
+import { Brand, Icon, Notice, PlanInfo, reveal } from './ui.js';
+
+import { matchesPage, sections } from './settings/policy.js';
 
 function canonicalPath(hash) {
   const [pathname, query] = hash.replace(/^#\/?/, '').split('?');
   const [page, detail, ...rest] = pathname.split('/');
-  if (page === 'settings') return 'settings/' + (Object.hasOwn(settingsPages, detail) ? detail : 'models');
+  if (page === 'settings') {
+    const aliases = { organization: 'storage', usage: 'models', services: 'downloader', about: 'system', engines: 'system', uploads: 'system' };
+    // ?field= names the setting a "去设置" link should reveal on that page.
+    const field = new URLSearchParams(query).get('field') || (detail === 'organization' ? 'recognition.verify' : '');
+    const suffix = field && field.length <= 200 && !/[\u0000-\u001f]/.test(field) ? '?field=' + encodeURIComponent(field) : '';
+    const fallback = Object.hasOwn(aliases, detail) ? aliases[detail] : detail;
+    const target = suffix && !matchesPage(fallback, field)
+      ? Object.keys(sections).find(page => matchesPage(page, field)) || fallback : fallback;
+    return target !== 'overview' && Object.hasOwn(settingsPages, target) ? 'settings/' + target + suffix : 'settings';
+  }
   if (page === 'assistant' || (page === 'chat' && !detail && !rest.length)) return 'chat/' + currentSession();
   if (page === 'chat') return 'chat/' + (/^[0-9a-f]{32}$/.test(detail) && !rest.length ? detail : 'invalid');
   if (page === 'jobs' && ['NEEDS_INPUT', 'NEEDS_APPROVAL'].includes(new URLSearchParams(query).get('status'))) {
     return 'workbench/pending';
   }
   if (['downloads', 'library', 'subtitles', 'attachments'].includes(page)) return browseRoute(page);
-  if (page === 'workbench' && detail === 'browse') return browseRoute(...rest);
+  if (page === 'workbench' && ['browse', 'organize'].includes(detail)) {
+    return browseRoute(rest[0], rest[1], detail === 'organize' || !rest[0]);
+  }
   if (page === 'approvals') return 'workbench/pending';
   if (page === 'jobs' || page === 'goals') return 'workbench/history';
   if (page === 'setup') return 'setup';
@@ -35,19 +48,79 @@ function canonicalPath(hash) {
   return 'workbench';
 }
 
+// Open, scroll to and focus the setting a "去设置" link names once its page has loaded.
+function revealSetting(field) {
+  const aliases = { 'library.defaults.movie': 'library.defaults',
+    'library.defaults.tv': 'library.defaults', 'library.exceptions': 'library.libraries', destinations: 'library.libraries' };
+  const key = Object.hasOwn(aliases, field) ? aliases[field] : field;
+  const target = document.querySelector('[data-key="' + CSS.escape(key) + '"]') || document.getElementById(key)
+    || (key === 'library.libraries' && document.getElementById('library-editor'));
+  if (!target) return false;
+  for (let node = target.closest('details'); node; node = node.parentElement?.closest('details')) node.open = true;
+  target.classList.add('setting-target');
+  target.scrollIntoView({ block: 'center' });
+  const control = target.matches('input, select, textarea') ? target : target.querySelector('input[type=radio]:checked:enabled') || target.querySelector('input:enabled, select:enabled, textarea:enabled');
+  (control || target).focus?.({ preventScroll: true });
+  return true;
+}
+
+function ShellFrame({ section, title, status, entries = [], account, onClick, children }) {
+  return html`<div class="shell" onClick=${onClick}>
+    <header class="topbar">
+      <div class="brand-group">${account ? html`<a href="#/workbench" class="home-link"><${Brand} /></a>` : html`<${Brand} />`}</div>
+      <nav id="navigation" class="top-nav" aria-label=${t('navigation')}>
+        ${settingsNav.map(([target, name, icon]) => html`<a key=${target} role="link" href=${account ? '#/' + target : undefined} aria-disabled=${account ? undefined : 'true'}
+          title=${name} aria-label=${name} aria-current=${target === section ? 'page' : undefined}
+          aria-describedby=${target === 'workbench/pending' && status?.pending_count ? 'pending-count' : undefined}>
+          <img alt="" width="20" height="20" src=${'/static/vendor/lucide/' + icon + '.svg'} /><span>${name}</span>
+          ${target === 'workbench/pending' && status?.pending_count > 0 && html`<b id="pending-count" class="pending-badge">${status.pending_count}</b>`}</a>`)}
+      </nav>
+      <ul class="rail-connections" aria-label=${t('recentConnections')}>
+        ${(entries.length ? entries : ['qbittorrent', 'tmdb', 'tmm', 'plex', 'model'].map(kind => ({kind, status: 'unknown'})))
+          .map(({kind, name, status, verified}) => {
+            if (kind === 'model' && ['configured', 'reachable'].includes(status)) status = verified ? 'reachable' : 'configured';
+            const service = label('kind', kind);
+            const caption = [service, name, account ? label('connection', status) : t('signedOutAccount')].filter(Boolean).join(' · ');
+            return html`<li key=${JSON.stringify([kind, name])} title=${caption} aria-label=${caption}>
+              <i data-kind=${kind} data-status=${status}></i><span>${service}</span></li>`;
+          })}</ul>
+      ${account || html`<small class="signed-out-account">${t('signedOutAccount')}</small>`}
+
+    </header>
+
+    <div class="shell-topline"><span>
+      ${title}</span>
+      ${account && html`<a class="search-library" href="#/workbench/browse/library"><img width="16" height="16" alt="" src="/static/vendor/lucide/search.svg" />${t('titleSearch')}</a>`}
+      <small>${status?.version && 'v' + status.version}</small></div>
+    ${children}
+  </div>`;
+}
+
 function Shell({ auth, path, syncAuth, replaceRoute, leaveGuard, followSetupLink }) {
-  const [page, detail, id, decisionId] = path.split('/');
+  const [route, query] = path.split('?');
+  const [page, routeDetail, id, decisionId] = route.split('/');
+  const organizedBrowse = page === 'workbench' && routeDetail === 'organize';
+  const detail = organizedBrowse ? 'browse' : routeDetail;
+  const settingField = page === 'settings' && query ? new URLSearchParams(query).get('field') : null;
   const [status, setStatus] = useState(null);
   const [pendingRevision, setPendingRevision] = useState(0);
   const [statusError, setStatusError] = useState('');
   const [overview, setOverview] = useState(null);
+  const [connectionVersion, setConnectionVersion] = useState(0);
+  const loadedConnectionVersion = useRef(-1);
+  const connectionsChanged = () => setConnectionVersion(version => version + 1);
   const [jobs, setJobs] = useState(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
+  const [retry, setRetry] = useState(null);
+  const [signingOut, setSigningOut] = useState(false);
   const [accountError, setAccountError] = useState('');
-  const [navOpen, setNavOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
-  const [guide, setGuide] = useState(readGuide);
+  const [completedSync, setCompletedSync] = useState(null);
+  useEffect(() => { if (route !== 'workbench') setCompletedSync(null); }, [route]);
+  const [guide, setGuide] = useState(null);
+  const guideInitialized = useRef(false);
+  const guideQueue = useRef(Promise.resolve());
   const accountMenu = useRef(null);
   const workspace = useRef(null);
   const active = useRef(null);
@@ -55,11 +128,19 @@ function Shell({ auth, path, syncAuth, replaceRoute, leaveGuard, followSetupLink
   const statusRequest = useRef(null);
   if (page === 'chat') lastChat.current = detail || '';
 
-  function updateGuide(values) {
-    setGuide(previous => {
-      const next = { ...previous, ...values };
-      storeGuide(next);
-      return next;
+  // Keep a route refresh behind any guide write started by the previous page.
+  function withGuide(operation) {
+    const result = guideQueue.current.then(operation);
+    guideQueue.current = result.catch(() => {});
+    return result;
+  }
+
+  function updateGuide(values, options = {}) {
+    return withGuide(async () => {
+      const saved = await invoke('update_guide_state', { values, ...options });
+      const { settings_revision, download_status, ...progress } = saved;
+      setGuide(progress);
+      if (settings_revision !== undefined) return { revision: settings_revision, downloadStatus: download_status };
     });
   }
 
@@ -72,12 +153,21 @@ function Shell({ auth, path, syncAuth, replaceRoute, leaveGuard, followSetupLink
       const result = await invoke('web_shell_status', {}, signal);
       if (signal.aborted) return;
       setStatus(result);
-      if (!guide.seen) {
-        updateGuide({ seen: true });
-        if (needsSetup(result)) replaceRoute('setup');
-      }
+      await withGuide(async () => {
+        const { state, firstVisit } = guideInitialized.current
+          ? { state: await invoke('get_guide_state', {}, signal) }
+          : await initializeGuide(signal);
+        if (signal.aborted) return;
+        guideInitialized.current = true;
+        setGuide(state);
+        if (firstVisit && needsSetup(result)) replaceRoute('setup');
+      });
     } catch (failure) {
-      if (!signal.aborted) setStatusError(errorText(failure));
+      if (!signal.aborted) {
+        const message = errorText(failure);
+        setStatusError(message);
+        return message;
+      }
     }
   }
 
@@ -87,40 +177,67 @@ function Shell({ auth, path, syncAuth, replaceRoute, leaveGuard, followSetupLink
   }
 
   async function refresh() {
-    refreshStatus();
+    const shellStatus = refreshStatus();
     active.current?.abort();
     active.current = new AbortController();
     const { signal } = active.current;
     setError('');
     setBusy(true);
     try {
-      if (page === 'workbench' && !detail) {
+      const home = page === 'workbench' && !detail;
+      if (home || loadedConnectionVersion.current !== connectionVersion) {
         const [summary, recent] = await Promise.all([invoke('web_overview', {}, signal),
-          invoke('list_jobs', { limit: 10 }, signal)]);
-        if (!signal.aborted) { setOverview(summary); setJobs(recent); }
+          home ? invoke('list_jobs', { limit: 10 }, signal) : null]);
+        if (!signal.aborted) {
+          loadedConnectionVersion.current = connectionVersion;
+          setOverview(summary);
+          setJobs(recent);
+        }
       }
     } catch (failure) {
-      if (!signal.aborted) setError(errorText(failure));
+      if (!signal.aborted) {
+        const message = errorText(failure);
+        setError(message);
+        return message;
+      }
     } finally {
       if (!signal.aborted) setBusy(false);
     }
+    return shellStatus;
   }
 
   useEffect(() => {
     refresh();
-    return () => { active.current?.abort(); statusRequest.current?.abort(); };
-  }, [page, page === 'workbench' ? path : null]);
+    window.addEventListener('focus', refreshStatus);
+    return () => {
+      window.removeEventListener('focus', refreshStatus);
+      active.current?.abort();
+      statusRequest.current?.abort();
+    };
+  }, [page, page === 'workbench' ? path : null, connectionVersion]);
 
   useEffect(() => {
-    setNavOpen(false);
+    setRetry(null);
     accountMenu.current.open = false;
     const current = workspace.current.querySelector('.route:not([hidden])');
     const heading = current?.querySelector('[data-route-heading]') || current?.querySelector('h1');
     heading?.focus();
   }, [path]);
 
+  useEffect(() => {
+    if (!settingField) return;
+    const observer = new MutationObserver(() => {
+      if (revealSetting(settingField)) observer.disconnect();
+    });
+    if (!revealSetting(settingField)) observer.observe(workspace.current, {childList: true, subtree: true});
+    return () => {
+      observer.disconnect();
+      workspace.current?.querySelector('.setting-target')?.classList.remove('setting-target');
+    };
+  }, [path]);
+
   async function logout() {
-    accountMenu.current.open = false;
+    setSigningOut(true);
     setAccountError('');
     try {
       await request('/api/auth/logout', {});
@@ -128,7 +245,16 @@ function Shell({ auth, path, syncAuth, replaceRoute, leaveGuard, followSetupLink
       syncAuth();
     } catch (failure) {
       setAccountError(errorText(failure));
+      accountMenu.current.open = true;
+    } finally {
+      setSigningOut(false);
     }
+  }
+
+  async function retryShell() {
+    setRetry({ path, pending: true });
+    const error = await refresh();
+    setRetry({ path, error });
   }
 
   function changePassword() {
@@ -136,36 +262,41 @@ function Shell({ auth, path, syncAuth, replaceRoute, leaveGuard, followSetupLink
     setPasswordOpen(true);
   }
 
-  return html`<div class="shell" onClick=${followSetupLink}>
-    <header class="topbar">
-      <div class="brand-group"><button class="nav-toggle" aria-label=${t('menu')} aria-controls="navigation"
-        aria-expanded=${navOpen} onClick=${() => setNavOpen(!navOpen)}><${Icon} name="menu" /></button>
-        <a href="#/workbench" class="home-link"><${Brand} /></a></div>
-      <nav id="navigation" class=${navOpen ? 'top-nav open' : 'top-nav'} aria-label=${t('navigation')}>
-        ${['chat', 'workbench', 'settings'].map(id => html`<a key=${id} href=${id === 'settings' ? '#/settings/models' : '#/' + id}
-          aria-current=${page === id ? 'page' : undefined} onClick=${() => setNavOpen(false)}>
-          ${navigation[id]}${id === 'workbench' && status && html`<b class="pending-badge" aria-label=${t('pending') + ' ' + status.pending_count}>${status.pending_count}</b>`}</a>`)}
-      </nav>
-      <details class="account" ref=${accountMenu}>
+  const retryHere = retry?.path === path && (page !== 'workbench' || detail);
+  const section = page === 'setup' ? 'settings' : page !== 'workbench' ? page :
+    detail === 'browse' && !organizedBrowse ? 'workbench/browse/' + (id === 'downloads' ? id : 'library') :
+    detail ? 'workbench/pending' : 'workbench';
+  const title = organizedBrowse ? t('organize') : page === 'setup' ? t('guide') : page === 'workbench' && detail ?
+    t(({jobs: 'planReview', goals: 'goalDetail', proposals: 'proposalDetail', browse: id})[detail] || detail) :
+    settingsNav.find(([target]) => target === section)[1];
+  const heading = page === 'settings' && detail ?
+    html`<a href="#/settings" aria-label=${settingsPages.overview}>${t('settings')}</a> › ${settingsPages[detail]}` : title;
+  const account = html`<details class="account" ref=${accountMenu} onToggle=${event => {
+        if (event.currentTarget.open) reveal(event.currentTarget.lastElementChild);
+      }}>
         <summary aria-label=${t('account') + ' · ' + plain(auth.username)}>
           <${Icon} name="account" /><span>${plain(auth.username)}</span></summary>
-        <div><button onClick=${changePassword}>${t('changePassword')}</button>
-          <button onClick=${() => { if (!leaveGuard.current || leaveGuard.current({ leave: logout })) logout(); }}>${t('logout')}</button></div>
-      </details>
-    </header>
-
+        <div tabindex="-1"><button onClick=${changePassword}>${t('changePassword')}</button>
+          <button disabled=${signingOut} onClick=${() => { if (!leaveGuard.current || leaveGuard.current({ leave: logout })) logout(); }}>${t(signingOut ? 'signingOut' : 'logout')}</button>
+          ${accountError && html`<p class="notice" tabindex="-1" ref=${reveal} role="alert">${accountError}</p>`}</div>
+      </details>`;
+  return html`<${ShellFrame} section=${section} title=${heading} status=${status} entries=${overview?.integrations} account=${account} onClick=${followSetupLink}>
     <main class="workspace" ref=${workspace}>
-      <${Notice} message=${accountError} /><${Notice} message=${error || statusError} />
-      ${(error || statusError) && html`<button onClick=${refresh} disabled=${busy}>${t('retry')}</button>`}
+      <${Notice} message=${error || statusError} />
+      ${(error || statusError || retryHere && retry.pending) && (page !== 'workbench' || detail) && html`<button
+        onClick=${retryShell} disabled=${busy || retryHere && retry.pending}>${t(retryHere && retry.pending ? 'refreshing' : 'retry')}</button>`}
+      ${retryHere && !retry.pending && html`<p tabindex="-1" ref=${reveal} role=${retry.error ? 'alert' : 'status'}>
+        ${retry.error || t('refreshed')}</p>`}
       ${lastChat.current !== null && html`<div class="route" hidden=${page !== 'chat'}>
-        <${ChatPage} refreshOverview=${pendingChanged} selected=${lastChat.current} available=${status?.chat?.available ?? null} /></div>`}
+        <${ChatPage} refreshOverview=${pendingChanged} selected=${lastChat.current} available=${status?.chat?.available ?? null}
+          defaultExecution=${status?.execution} /></div>`}
       ${page !== 'chat' && html`<div class="route">
-        ${page === 'workbench' && !detail && html`<${Workbench} overview=${overview} jobs=${jobs} busy=${busy} refresh=${refresh}
-          file=${status?.file} banner=${status && (needsSetup(status) || guide.inProgress) && !guide.dismissed}
+        ${page === 'workbench' && !detail && html`<${Workbench} completedSync=${completedSync} overview=${overview} jobs=${jobs} busy=${busy} refresh=${refresh}
+          file=${status?.file} banner=${status && guide && (needsSetup(status) || guide.inProgress) && !guide.dismissed}
           dismiss=${() => updateGuide({ dismissed: true })} />`}
         ${page === 'workbench' && detail && html`<div class="review-page" key=${path}>
           <a href="#/workbench">${t('backWorkbench')}</a>
-          <header class="page-heading"><h1 tabindex="-1" data-route-heading>${t(({ jobs: 'planReview', goals: 'goalDetail', proposals: 'proposalDetail' })[detail] || detail)}</h1></header>
+          <header class="page-heading"><h1 tabindex="-1" data-route-heading>${organizedBrowse ? title : t(({ jobs: 'planReview', goals: 'goalDetail', proposals: 'proposalDetail' })[detail] || detail)}${detail === 'jobs' && html`<${PlanInfo} />`}</h1></header>
           <nav class="review-links" aria-label=${t('workbench')}>${['pending','history','browse'].map(key => html`<a
             href=${'#/workbench/' + key} aria-current=${key === detail ? 'page' : undefined}>${t(key)}</a>`)}</nav>
           ${detail === 'pending' && html`<${Pending} revision=${pendingRevision} changed=${pendingChanged} />`}
@@ -173,16 +304,17 @@ function Shell({ auth, path, syncAuth, replaceRoute, leaveGuard, followSetupLink
           ${detail === 'proposals' && html`<${ProposalReview} id=${id} changed=${pendingChanged} />`}
           ${detail === 'jobs' && html`<${JobReview} id=${id} changed=${pendingChanged} />`}
           ${detail === 'goals' && html`<${GoalDetail} id=${id} decisionId=${decisionId} changed=${pendingChanged} />`}
-          ${detail === 'browse' && html`<${Browse} tab=${id} plan=${decisionId} changed=${pendingChanged} />`}
+          ${detail === 'browse' && html`<${Browse} organized=${organizedBrowse} tab=${id} plan=${decisionId} changed=${pendingChanged} />`}
         </div>`}
-        ${page === 'settings' && html`<${SettingsPage} page=${detail}
-          showGuide=${status && needsSetup(status)} version=${status?.version} changePassword=${changePassword} />`}
-        ${page === 'setup' && html`<${SetupPage} overview=${status} guide=${guide} update=${updateGuide} leaveGuard=${leaveGuard} />`}
+        ${page === 'settings' && detail === 'account' && html`<${LanHttpNotice} />`}
+        ${page === 'settings' && html`<${SettingsPage} key=${detail} page=${detail} connectionsChanged=${connectionsChanged} username=${auth.username} leaveGuard=${leaveGuard}
+          version=${status?.version} changePassword=${changePassword} />`}
+        ${page === 'setup' && guide && html`<${SetupPage} onFinished=${setCompletedSync} connectionsChanged=${connectionsChanged} guide=${guide} update=${updateGuide} leaveGuard=${leaveGuard} />`}
       </div>`}
     </main>
     ${passwordOpen && html`<${PasswordDialog} onClose=${() => setPasswordOpen(false)}
       onSuccess=${() => { replaceRoute('login'); syncAuth(t('passwordChanged')); }} />`}
-  </div>`;
+  <//>`;
 }
 
 function App() {
@@ -191,6 +323,8 @@ function App() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const current = useRef(null);
+  const currentRoute = useRef(hash);
+  currentRoute.current = hash;
   const leaveGuard = useRef(null);
   const historyIndex = useRef(history.state?.routeIndex ?? 0);
 
@@ -216,7 +350,7 @@ function App() {
       const index = history.state?.routeIndex ?? historyIndex.current + 1;
       history.replaceState({ ...history.state, routeIndex: index }, '');
       const delta = index - historyIndex.current;
-      if (delta && canonicalPath(location.hash) !== 'setup' && leaveGuard.current &&
+      if (delta && canonicalPath(location.hash) !== canonicalPath(currentRoute.current) && leaveGuard.current &&
           !leaveGuard.current({ leave: () => history.go(delta) })) {
         // Restore the setup entry without overwriting either side of a back/forward traversal.
         history.go(-delta);
@@ -241,7 +375,7 @@ function App() {
     if (!guard || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
         event.shiftKey || event.altKey) return;
     const link = event.target.closest('a[href^="#/"]');
-    if (!link || link.target || canonicalPath(link.hash) === 'setup') return;
+    if (!link || link.target || canonicalPath(link.hash) === canonicalPath(currentRoute.current)) return;
     event.preventDefault();
     const hash = link.hash;
     const leave = () => {
@@ -260,7 +394,10 @@ function App() {
   const path = useMemo(() => canonicalPath(hash), [hash]);
   const page = signedIn ? path.split('/')[0] : auth?.admin_exists ? 'login' : 'setup';
   useEffect(() => {
-    document.title = auth ? (signedIn && page === 'setup' ? t('guide') : pageTitle(page)) + ' · ' + t('product') : t('product');
+    let title = pageTitle(page);
+    if (signedIn && page === 'setup') title = t('guide');
+    if (signedIn && path.startsWith('workbench/organize/')) title = t('organize');
+    document.title = auth ? title + ' · ' + t('product') : t('product');
     if (signedIn && location.hash === hash && hash !== '#/' + path) replaceRoute(path);
   }, [auth, hash, path]);
 
@@ -269,7 +406,7 @@ function App() {
       : html`<p role="status">${t('loading')}</p>`}
   </div></main>`;
   if (!auth.authenticated || !auth.admin_exists) {
-    return html`<${AuthPage} key=${page} page=${page} auth=${auth} message=${message} onSuccess=${() => syncAuth()} />`;
+    return html`<${ShellFrame} title=${pageTitle(page)}><${AuthPage} key=${page} page=${page} message=${message} onSuccess=${() => syncAuth()} /><//>`;
   }
   return html`<${Shell} auth=${auth} path=${path} syncAuth=${syncAuth} replaceRoute=${replaceRoute} leaveGuard=${leaveGuard} followSetupLink=${followSetupLink} />`;
 }

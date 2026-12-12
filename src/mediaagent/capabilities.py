@@ -40,7 +40,7 @@ SUBTITLE_MAPPINGS = {"items": {
     "type": "object", "properties": {"input": INTEGER, "member": STRING, "video": STRING, "language": STRING},
     "required": ["input", "member", "video", "language"], "additionalProperties": False}}
 SETUP_KINDS = {"description": "Deployment sections require a manual edit and restart.",
-               "enum": ["qbittorrent", "tmm", "plex", "storage", "mounts", "automation", "destinations", "permissions"]}
+               "enum": ["qbittorrent", "tmm", "plex", "storage", "mounts", "automation", "destinations", "libraries", "permissions"]}
 SETUP_SETTINGS = {
     "type": "object",
     "description": "Public fields for the chosen integration. For TMM use url and visible_root. "
@@ -48,9 +48,9 @@ SETUP_SETTINGS = {
     "properties": {
         "url": {"type": "string", "description": "HTTP base URL for qBittorrent, TMM or Plex"},
         "visible_root": {"type": "string", "description": "Absolute path or UNC path as seen by TMM or Plex"},
-        "mappings": {"type": "array", "items": {"type": "object", "properties": {"remote": STRING, "source": STRING},
+        "mappings": {"type": "array", "items": {"type": "object", "properties": {"remote": STRING, "source": STRING, "subfolder": STRING},
                                                    "required": ["remote", "source"], "additionalProperties": False}},
-        "category": STRING, "sections": {"type": "object", "properties": {"movie": INTEGER, "tv": INTEGER}},
+        "category": STRING,
         "sources": {"type": "object", "additionalProperties": STRING}, "library": STRING,
         "mounts": {"type": "array", "items": {"type": "object", "properties": {
             "service": STRING, "storage": STRING, "physical": STRING, "visible": STRING}}},
@@ -59,6 +59,12 @@ SETUP_SETTINGS = {
         "triggers": {"type": "array", "items": {"type": "object", "properties": {
             "event": STRING, "source": STRING, "instance": STRING, "category": STRING,
             "tags": {"type": "array", "items": STRING}, "approval": STRING, "execution": STRING}}},
+        "libraries": {"type": "array", "items": {"type": "object", "properties": {
+            "name": STRING, "type": {"enum": ["movie", "tv"]}, "folder": STRING,
+            "plex_section": {"type": "integer", "minimum": 1}},
+            "required": ["name", "folder", "type"], "additionalProperties": False}},
+        "defaults": {"type": "object", "properties": {"movie": STRING, "tv": STRING}},
+        "exceptions": {"type": "array", "items": {"type": "object"}},
         "rules": {"type": "array", "items": {"type": "object", "properties": {
             "name": STRING, "path": STRING, "type": STRING, "source": STRING, "tmdb_id": INTEGER}}},
         **{permission: BOOLEAN for permission in ("create_links", "copy_subtitles", "scrape_metadata", "refresh_plex",

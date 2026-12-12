@@ -1,13 +1,14 @@
 # 首次部署复制到 config/config.toml。按需取消段名和对应键前的注释。
-# Compose 在宿主机回环地址发布端口。远程访问使用 SSH 隧道或 HTTPS。
-# destinations 是顶层数组，写在第一个表之前；按顺序使用首个匹配项。
+# 网页监听设置用于容器内部。Compose 端口映射决定哪些设备可以连接，默认允许局域网访问。
+# 旧版目标目录规则仅供迁移。新部署在下方媒体库段中配置。
 # destinations = [{ name = "Movies", type = "movie", path = "Movies" }] # 将电影整理到库内的 Movies 目录。
 
 [web]
 bind = "0.0.0.0" # 在容器网络上接收 Compose 转发的连接。
 allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # port = 8080 # 容器内网页端口，与 Compose 端口映射配套。
-# allowed_hosts = ["127.0.0.1:8080", "localhost:8080"] # 填写浏览器实际访问的主机和端口。
+# allowed_hosts = ["media.example.com"] # 额外登记的访问地址，使用非默认端口时要带上端口。
+# https_reverse_proxy = false # 通过 HTTPS 反向代理访问时启用，并登记代理域名。
 # locked = ["permissions.migrate_links"] # 禁止网页和远程提案修改列出的键。
 # tls_certificate = "/run/secrets/web_cert" # 网页直接提供 HTTPS 时使用的证书。
 # tls_key = "/run/secrets/web_key" # 与网页证书配对的私钥。
@@ -19,6 +20,10 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # nas1 = "/srv/storage/nas1/downloads" # 下载源在本容器内的路径，名称自定。
 
 # [library]
+# libraries = [{ name = "电影", folder = "Movies", type = "movie" }, { name = "电视剧", folder = "TV", type = "tv", plex_section = 2 }]
+# defaults.movie = "电影"
+# defaults.tv = "电视剧"
+# exceptions = []
 # path = "/srv/storage/library" # 媒体库在本容器内的路径。
 # language = "zh-CN" # 查询元数据和命名时使用的语言。
 # link_mode = "symlink" # 建库方式，可选 symlink 或 hardlink。
@@ -90,6 +95,7 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # key_file = "tmm_key" # 保存 TMM 密钥的凭据文件引用。
 # visible_root = "/media/library" # TMM 看到的库根，可用单引号填写 UNC 路径。
 # request_timeout = 30 # 单次 HTTP 请求的超时秒数。
+# pending_wait_minutes = 10 # 等待刮削结果的最长分钟数。
 # executable = "/opt/tmm/tinyMediaManager" # 改用本机命令行模式时填写可执行文件路径。
 # timeout = 600 # TMM 命令行进程的超时秒数。
 
@@ -99,9 +105,6 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # token_env = "PLEX_TOKEN" # 提供 Plex 令牌的环境变量。
 # token_file = "plex_token" # 保存 Plex 令牌的凭据文件引用。
 # visible_root = "/media/library" # Plex 看到的媒体库根。
-# [plex.sections]
-# movie = 1 # 电影库分区 ID。
-# tv = 2 # 剧集库分区 ID。
 
 # [resource_source]
 # url = "https://resources.example.invalid" # 已授权的资源服务地址。

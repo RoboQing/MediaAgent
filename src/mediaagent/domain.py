@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
@@ -14,17 +14,20 @@ class MediaRef:
     fingerprint: tuple[int, ...] | None = None
     size: int | None = None
     index: int | None = None
+    source_changed: bool = False
 
     @classmethod
     def from_record(cls, value):
         fingerprint = value.get("fingerprint")
         return cls(value["root"], value["path"], tuple(fingerprint) if fingerprint is not None else None,
-                   value.get("size"), value.get("index"))
+                   value.get("size"), value.get("index"), value.get("source_changed", False))
 
     def record(self):
         value = {"root": self.root, "path": self.path}
         if self.fingerprint is not None:
             value["fingerprint"] = list(self.fingerprint)
+        if self.source_changed:
+            value["source_changed"] = True
         if self.size is not None:
             value["size"] = self.size
         if self.index is not None:
@@ -50,6 +53,7 @@ class JobStep(StrEnum):
     ADDED_WAIT = "added_wait"
     PLAN = "plan"
     APPLY = "apply"
+    ROLLBACK = "rollback"
     SCRAPE = "scrape"
     REFRESH = "refresh"
     VERIFY = "verify"
@@ -61,10 +65,25 @@ class TaskPolicy:
     approval: str
     execution: str
     trigger: str = "legacy"
+    explicit: tuple[str, ...] = field(default=(), compare=False)
+
+    attributes: dict[str, Any] | None = field(default=None, compare=False)
+    settings_mode: str | None = field(default=None, compare=False)
+
+    @property
+    def mode(self):
+        return "dry_run" if self.execution == "dry_run" else self.approval
 
     @classmethod
     def from_record(cls, value):
-        return cls(value["approval"], value["execution"], value.get("trigger", "legacy"))
+        trigger = value.get("trigger", "legacy")
+        return cls(value["approval"], value["execution"], trigger, tuple(value.get("explicit", ())),
+                   value.get("attributes"), value.get("settings_mode"))
+
+    def stored_record(self):
+        return {**self.record(), "explicit": list(self.explicit),
+                **({"attributes": self.attributes} if self.attributes is not None else {}),
+                **({"settings_mode": self.settings_mode} if self.settings_mode else {})}
 
     def record(self):
         return {"approval": self.approval, "execution": self.execution, "trigger": self.trigger}
@@ -96,13 +115,14 @@ class TaskPayload:
     download: dict[str, Any] | None = None
     added: dict[str, Any] | None = None
     request: DownloadRequest | None = None
+    step_notes: dict[str, str] | None = None
 
     @classmethod
     def from_record(cls, value):
         policy = value.get("task_policy")
         return cls(tuple(MediaRef.from_record(file) for file in value.get("files", ())),
                    TaskPolicy.from_record(policy) if policy else None, value.get("download"),
-                   value.get("added"), DownloadRequest.from_record(value))
+                   value.get("added"), DownloadRequest.from_record(value), value.get("step_notes"))
 
     def refs(self):
         return [item.record() for item in self.files]
@@ -110,13 +130,15 @@ class TaskPayload:
     def record(self):
         value = {"files": self.refs()}
         if self.policy is not None:
-            value["task_policy"] = self.policy.record()
+            value["task_policy"] = self.policy.stored_record()
         if self.download is not None:
             value["download"] = self.download
         if self.added is not None:
             value["added"] = self.added
         if self.request is not None:
             value.update(self.request.record())
+        if self.step_notes:
+            value["step_notes"] = self.step_notes
         return value
 
 
@@ -130,11 +152,15 @@ class Job:
     plan_id: str | None
     attempts: int
     created: float
+    scrape_wait_since: float | None = None
 
     @classmethod
     def from_record(cls, value):
+        started = (value.get("error_details") or {}).get("scrape_wait_since")
+        if started is None and value["step"] == JobStep.SCRAPE and value["status"] == JobStatus.WAITING_EVENT:
+            started = value.get("updated") or value["created"]
         return cls(value["id"], value["goal"], TaskPayload.from_record(value["body"]), JobStatus(value["status"]),
-                   JobStep(value["step"]), value["plan"], value["attempts"], value["created"])
+                   JobStep(value["step"]), value["plan"], value["attempts"], value["created"], started)
 
 
 @dataclass(frozen=True)
@@ -206,4 +232,4 @@ class LinkPlan:
         return cls(value["id"], value["kind"], value["status"], value["policy"], value.get("storage"),
                    tuple(map(LinkItem.from_record, value["items"])), value["operations"],
                    tuple(MediaRef.from_record(ref) for ref in value.get("notes", {}).get("skipped_sources", [])
-                         if ref.get("reason") == "operator"))
+                         if ref.get("reason") in {"operator", "packaged_extra"}))

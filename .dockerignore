@@ -15,15 +15,22 @@
 !.github/release_images.py
 !tests/test*.py
 !tests/acceptance_fakes.py
+!tests/mount_fakes.py
+!tests/web_auth_fixture.py
 !tests/browser/test_acceptance.py
+!tests/browser/service_fakes.py
 !docs/plans/2026-12-08-v0.3.0-plan.md
 !tests/evaluation/*.py
 !tests/e2e/mediaagent.toml
 !release/public-files.txt
 !scripts/gen_reference.py
-!docs/reference/cli.md
-!docs/reference/capabilities.md
-!docs/getting-started/webui.md
+!CHANGELOG.md
+!docs/README.md
+!docs/concepts/*.md
+!docs/getting-started/*.md
+!docs/guides/*.md
+!docs/reference/*.md
+!docs/images/guide/*.png
 !docs/agents/AGENTS.md
 !config.example.toml
 

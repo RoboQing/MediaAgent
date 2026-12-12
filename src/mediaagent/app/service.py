@@ -20,6 +20,7 @@ from ..store.goal_store import GoalStore
 from .chat import ChatSessions, ChatWorkers
 from .goals import GoalService
 from .configuration import ConfigurationService
+from .service_discovery import ServiceDiscovery
 from .settings import SettingsCapabilities
 from .inspection import InspectionService
 from .downloads import DownloadService
@@ -52,7 +53,7 @@ class CallConfig:
         return getattr(self.current(), name)
 
 
-class Service(ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService, DownloadService, PlanningService,
+class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService, DownloadService, PlanningService,
               LibraryService, SubtitleService, UploadService, TaskService, WorkerService, GoalService, OverviewService):
     """Shared application entry point for the CLI, MCP, and internal workflows."""
 
@@ -61,6 +62,7 @@ class Service(ChatSessions, SettingsCapabilities, ConfigurationService, Inspecti
         self.store = None if inspection_only else Store(config.state)
         self.settings_file = SettingsFile(self, config)
         self.call_config = CallConfig(self.settings_file)
+        self.files = Files(self.call_config)
         if inspection_only:
             return
         self.goals = GoalStore(self.store)
@@ -71,7 +73,6 @@ class Service(ChatSessions, SettingsCapabilities, ConfigurationService, Inspecti
             error = AgentError("configuration", detail["message"])
             error.location = detail["location"]
             raise error
-        self.files = Files(self.call_config)
         self.executor = Executor(self.call_config, self.store, self.files)
         self.router = Router(self.call_config, lambda name, arguments: self.invoke(name, arguments, "planner"),
                              REGISTRY.schemas("planner"), record=self.store.record_model_usage)
@@ -86,7 +87,7 @@ class Service(ChatSessions, SettingsCapabilities, ConfigurationService, Inspecti
         if inspect == "settings_check":
             return cls(Config(path, load=False), integrations, inspection_only=True)
         try:
-            return cls(Config(path), integrations)
+            return cls(Config(path), integrations, inspection_only=inspect == "detect_plex_paths")
         except INVALID as exc:
             if inspect != "settings_show":
                 if isinstance(exc, AgentError):
@@ -134,7 +135,7 @@ class Service(ChatSessions, SettingsCapabilities, ConfigurationService, Inspecti
             raise AgentError("invalid_arguments", "Unknown calling interface")
         if deferred and audience != "operator":
             raise AgentError("invalid_arguments", "Only operator calls may defer argument checks")
-        if self.store is None and name not in {"settings_check", "settings_show"}:
+        if self.store is None and name not in {"settings_check", "settings_show", "detect_plex_paths"}:
             raise AgentError("configuration", "A valid configuration is required")
         item = REGISTRY.validate(name, arguments, audience, deferred)
         context = AUDIT_INTERFACE.set(interface)
@@ -142,9 +143,12 @@ class Service(ChatSessions, SettingsCapabilities, ConfigurationService, Inspecti
         binding = None
         try:
             if name != "run_worker_once" and (self.call_config.bound.get() is None or audience == "chat"):
-                if self.store is not None and name != "settings_check":
-                    self.reload_setup(read_only=item.effect == "read")
-                binding = self.call_config.bound.set(self.settings_file.config)
+                if name == "detect_plex_paths":
+                    binding = self.call_config.bound.set(self.settings_file.inspection_config())
+                else:
+                    if self.store is not None and name != "settings_check":
+                        self.reload_setup(read_only=item.effect == "read")
+                    binding = self.call_config.bound.set(self.settings_file.config)
             if item.effect != "read":
                 self.settings_file.require_current_mount()
             try:

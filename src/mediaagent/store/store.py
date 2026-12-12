@@ -6,9 +6,10 @@ import uuid
 from contextlib import closing, contextmanager
 from datetime import date
 from contextvars import ContextVar
+from pathlib import Path
 
-from ..domain import JobStep, TaskPayload
-from ..errors import AgentError
+from ..domain import VIDEO, Job, JobStep, TaskPayload
+from ..errors import AgentError, settings_catalog
 
 
 # The interface (cli, mcp, web, chat, planner or goal) whose capability call is running. Audit rows
@@ -142,6 +143,68 @@ def install_chat_index(db):
     db.execute(f"INSERT INTO chat_turns SELECT {columns} FROM memory WHERE scope GLOB 'chat:*'")
 
 
+def migrate_v030_changed_sources(db):
+    marker = "migration:v030-changed-sources"
+    if MemoryReader(db).recall(marker):
+        return
+    # Claim and backfill in one transaction, including when two processes open the store.
+    if not db.execute("INSERT OR IGNORE INTO memory VALUES (?, 'true', ?)", (marker, time.time())).rowcount:
+        return
+    prefix = "Source changed: "
+    rows = db.execute("""SELECT id, error, body FROM jobs
+                         WHERE status='NEEDS_INPUT' AND step='plan' AND error GLOB ?""", (prefix + "*",))
+    for row in rows:
+        body = json.loads(row["body"])
+        paths = row["error"][len(prefix):] + ", "
+        # v0.3.0 joined changed paths in file order with an unescaped ", ". Match the
+        # entire list against recorded paths, including names that contain the delimiter.
+        ends = {0}
+        matches = []
+        for ref in body.get("files", []):
+            path = ref["path"] + ", "
+            spans = [(start, start + len(path)) for start in ends if paths.startswith(path, start)]
+            if spans:
+                ends.update(end for _, end in spans)
+                matches.append((ref, spans))
+        # Only complete matches count. If the old text is ambiguous, review each possible video.
+        ends = {len(paths)}
+        changed = False
+        for ref, spans in reversed(matches):
+            starts = [start for start, end in spans if end in ends]
+            if starts:
+                ends.update(starts)
+                if Path(ref["path"]).suffix.lower() in VIDEO:
+                    ref["source_changed"] = True
+                    changed = True
+        if changed:
+            db.execute("UPDATE jobs SET body=? WHERE id=?", (encode(body), row["id"]))
+
+
+def migrate_chat_follow_policy(db):
+    """Pin choices saved by the first chat follow implementation, including pending replans."""
+    marker = "migration:chat-follow-policy"
+    if MemoryReader(db).recall(marker):
+        return
+    if not db.execute("INSERT OR IGNORE INTO memory VALUES (?, 'true', ?)", (marker, time.time())).rowcount:
+        return
+    # Chat goals have turn-derived UUIDv5 IDs. Ordinary harness goals use UUIDv4.
+    chat_goals = """SELECT id FROM goals WHERE substr(id, 13, 1)='5'
+                    AND json_extract(policy, '$.explicit')=json_array('approval')"""
+    # Old chat admission always paired auto with rehearsal and manual with apply.
+    # Approval survived replan even when replan had already changed execution.
+    db.execute(f"""WITH chat_goals AS ({chat_goals})
+        UPDATE jobs SET body=json_set(body, '$.task_policy.explicit', json_array('approval','execution'),
+            '$.task_policy.execution', CASE json_extract(body, '$.task_policy.approval')
+                                       WHEN 'auto' THEN 'dry_run' ELSE 'apply' END)
+        WHERE status NOT IN ('COMPLETED','CANCELLED')
+          AND json_extract(body, '$.task_policy.explicit')=json_array('approval')
+          AND (event_key GLOB 'chat:*' OR (json_extract(body, '$.task_policy.trigger')='goal' AND
+               ((event_key GLOB 'goal:*:organize:*' AND substr(event_key,6,32) IN chat_goals)
+                OR id IN (SELECT job FROM goal_proposals WHERE goal IN chat_goals AND job IS NOT NULL))))""")
+    db.execute(f"""UPDATE goals SET policy=json_set(policy, '$.explicit', json_array('approval','execution'))
+                   WHERE id IN ({chat_goals})""")
+
+
 class MemoryReader:
     """Read memory records from one SQLite snapshot."""
     def __init__(self, db):
@@ -222,6 +285,9 @@ class Store:
                     COMMIT;
                 """)
 
+            db.execute("""CREATE TABLE IF NOT EXISTS tmm_inflight (
+                folder TEXT PRIMARY KEY, owner TEXT NOT NULL, expires REAL NOT NULL
+            )""")
             db.execute("""CREATE TABLE IF NOT EXISTS model_usage (
                 at REAL NOT NULL, backend TEXT NOT NULL, provider TEXT NOT NULL, interface TEXT NOT NULL,
                 model TEXT NOT NULL, purpose TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER,
@@ -239,6 +305,7 @@ class Store:
 
             # Additive columns without a version bump, so older releases can still open the database.
             for table, column, datatype in (("audit", "interface", "TEXT"), ("jobs", "updated", "REAL"),
+                                            ("jobs", "error_details", "TEXT"),
                                             ("audit", "confirmation_used", "INTEGER NOT NULL DEFAULT 0"),
                                             ("web_sessions", "confirmed_until", "REAL")):
                 if column not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
@@ -256,6 +323,23 @@ class Store:
             db.execute("""CREATE INDEX IF NOT EXISTS pending_goal_decisions ON goal_proposals(goal)
                           WHERE job IS NULL AND state='NEEDS_APPROVAL'""")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status)")
+            # Small transaction-local counters let the WebUI check for changes without
+            # materializing plans or scanning the library and download mounts.
+            db.execute("CREATE TABLE IF NOT EXISTS list_versions (topic TEXT PRIMARY KEY, version INTEGER NOT NULL)")
+            for topic, table, condition in (
+                ("jobs", "jobs", ""), ("failed", "jobs", "{row}.status='FAILED'"),
+                ("pending", "jobs", "{row}.status IN ('NEEDS_INPUT','NEEDS_APPROVAL')"),
+                ("plans", "plans", ""), ("goals", "goals", ""),
+                ("decisions", "goal_proposals", ""),
+                ("settings", "memory", "{row}.scope GLOB 'settings:*' OR {row}.scope GLOB 'setup:*'"),
+                ("owners", "memory", "{row}.scope GLOB 'plan:job:*'"),
+            ):
+                for event in ("insert", "update", "delete"):
+                    rows = {"insert": ["new"], "update": ["old", "new"], "delete": ["old"]}[event]
+                    when = "WHEN " + " OR ".join(condition.format(row=row) for row in rows) if condition else ""
+                    db.execute(f"""CREATE TRIGGER IF NOT EXISTS list_{topic}_{event} AFTER {event} ON {table} {when}
+                                   BEGIN INSERT INTO list_versions VALUES ('{topic}', 1)
+                                   ON CONFLICT(topic) DO UPDATE SET version=version+1; END""")
             install_chat_index(db)
             if not MemoryReader(db).recall("migration:plan-jobs-v3") and db.execute(
                     "INSERT OR IGNORE INTO memory VALUES ('migration:plan-jobs-v3','true',?)",
@@ -284,6 +368,24 @@ class Store:
             db.execute(f"""CREATE INDEX IF NOT EXISTS chat_long_excerpts ON chat_sessions(id)
                            WHERE length(first_message) > {CHAT_TITLE_LIMIT}""")
             compact_chat_excerpts(db)
+            migrate_v030_changed_sources(db)
+            migrate_chat_follow_policy(db)
+            marker = "migration:organizing-modes"
+            if not MemoryReader(db).recall(marker) and db.execute(
+                    "INSERT OR IGNORE INTO memory VALUES (?, 'true', ?)", (marker, time.time())).rowcount:
+                db.execute("""UPDATE jobs SET status='DRY_RUN', step='done', updated=?, error=NULL
+                              WHERE status='NEEDS_APPROVAL' AND step='apply'
+                                AND json_extract(body,'$.task_policy.execution')='dry_run'
+                                AND plan IN (SELECT id FROM plans WHERE kind='organization' AND status='ready')""",
+                           (time.time(),))
+                # Re-check automatically approved plans through the worker and executor. Keep
+                # explicit safety failures and partial filesystem journals with their operator.
+                db.execute("""UPDATE jobs SET status='READY', step='plan', next_run=0, updated=?
+                              WHERE status='NEEDS_APPROVAL' AND step='apply' AND error IS NULL
+                                AND json_extract(body,'$.task_policy.approval')='auto'
+                                AND json_extract(body,'$.task_policy.execution')='apply'
+                                AND plan IN (SELECT id FROM plans WHERE kind='organization' AND status='ready')""",
+                           (time.time(),))
 
     @contextmanager
     def connect(self, *, timeout=30):
@@ -337,7 +439,7 @@ class Store:
             try:
                 lock.execute("BEGIN EXCLUSIVE")
             except sqlite3.OperationalError as exc:
-                raise AgentError("busy", f"{name} is already in progress") from exc
+                raise AgentError("busy", settings_catalog()["taskMessages"]["busy"]) from exc
             yield
         finally:
             lock.close()
@@ -345,7 +447,9 @@ class Store:
     def save_plan(self, kind, body, *, renew_applied=False):
         # Identical plans share an id, except that a rolled-back plan is finished: planning the same
         # work again starts a new generation instead of returning the plan that can no longer apply.
-        finished = {"rolled_back", "applied"} if renew_applied else {"rolled_back"}
+        finished = {"stale", "rolled_back"}
+        if renew_applied:
+            finished.add("applied")
         with self.connect() as db:
             generation = 0
             while True:
@@ -359,12 +463,31 @@ class Store:
                        (plan_id, kind, encode(body), time.time()))
         return self.plan(plan_id)
 
+    def prior_show_targets(self, storage, work_ids):
+        with self.connect() as db:
+            return db.execute("""SELECT DISTINCT json_extract(item.value, '$.tmdb_id'), json_extract(item.value, '$.target')
+                FROM plans, json_each(plans.body, '$.items') AS item
+                WHERE plans.kind = 'organization' AND json_extract(plans.body, '$.storage') = ?
+                  AND json_extract(item.value, '$.type') = 'tv'
+                  AND json_extract(item.value, '$.tmdb_id') IN (SELECT value FROM json_each(?))""",
+                              (storage, encode(list(work_ids)))).fetchall()
+
     def plan(self, plan_id):
         with self.connect() as db:
             row = db.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
             if row is None:
                 raise AgentError("not_found", "Unknown plan")
             metadata = {key: row[key] for key in ("id", "version", "kind", "status", "created")}
+            if row["kind"] == "organization" and row["status"] == "ready":
+                # Approval policies have distinct IDs but share the same filesystem operations.
+                active = db.execute("""SELECT id FROM plans WHERE kind='organization'
+                    AND status IN ('applying','rolling_back')
+                    AND json_extract(body,'$.storage') IS json_extract(?,'$.storage')
+                    AND json_extract(body,'$.items') = json_extract(?,'$.items') LIMIT 1""",
+                                    (row["body"], row["body"])).fetchone()
+                if active:
+                    metadata["blocking_plan"] = active["id"]
+                    metadata["blocking_job"] = MemoryReader(db).recall("plan:job:" + active["id"])
             return {**metadata, **json.loads(row["body"]),
                     "executing_job": MemoryReader(db).recall("plan:job:" + plan_id),
                     "operations": {r[0]: r[1] for r in db.execute(
@@ -408,6 +531,95 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT id FROM jobs WHERE event_key=?", (event_key,)).fetchone()
         return self.job(row[0]) if row else None
+
+    def reserve_scrape(self, folders, checked_at, duration, *, owner=None):
+        """Claim local work folders if no submission has overlapped the idle check."""
+        folders = set(folders)
+        owner = owner or uuid.uuid4().hex
+        expires = time.time() + duration
+        with self.connect() as db:
+            # Older versions can leave a reservation attached to a job that has already stopped.
+            # A standalone test has no job row and keeps its bounded settle interval.
+            db.execute("""DELETE FROM tmm_inflight WHERE expires <= ? OR EXISTS (
+                          SELECT 1 FROM jobs WHERE jobs.id=tmm_inflight.owner
+                          AND (step!='scrape' OR status NOT IN ('READY','RUNNING','WAITING_EVENT')))""",
+                       (checked_at,))
+            other_claims = db.execute("SELECT folder FROM tmm_inflight WHERE owner != ?", (owner,))
+            if not folders.isdisjoint(row[0] for row in other_claims):
+                return None
+            db.executemany("INSERT OR REPLACE INTO tmm_inflight VALUES (?, ?, ?)",
+                           ((folder, owner, expires) for folder in folders))
+        return owner
+
+    def finish_scrape(self, owner, settle):
+        with self.connect() as db:
+            if settle > 0:
+                db.execute("UPDATE tmm_inflight SET expires=? WHERE owner=?", (time.time() + settle, owner))
+            else:
+                db.execute("DELETE FROM tmm_inflight WHERE owner=?", (owner,))
+
+    def scraping_job(self):
+        """Identify the job holding the newest live submission when TMM reports busy."""
+        with self.connect() as db:
+            row = db.execute("""SELECT jobs.id FROM tmm_inflight JOIN jobs ON jobs.id=tmm_inflight.owner
+                                WHERE jobs.step='scrape' AND jobs.status IN ('READY','RUNNING','WAITING_EVENT')
+                                AND expires > ? ORDER BY expires DESC LIMIT 1""", (time.time(),)).fetchone()
+            if row:
+                return row[0]
+            # A submitted request can outlive its short folder reservation. Only name
+            # waiting jobs with a recorded submission, since others may just be in line.
+            row = db.execute("""SELECT jobs.id, CASE json_type(memory.value)
+                                    WHEN 'object' THEN json_extract(memory.value, '$.at')
+                                    ELSE json_extract(memory.value, '$')
+                                END AS submitted_at FROM jobs JOIN memory
+                                ON memory.scope IN ('tmm:' || jobs.plan || ':movie', 'tmm:' || jobs.plan || ':tv')
+                                WHERE jobs.step='scrape' AND jobs.status='WAITING_EVENT' AND jobs.error='tmm_pending'
+                                  AND typeof(submitted_at) IN ('integer', 'real')
+                                ORDER BY submitted_at DESC, jobs.id LIMIT 1""").fetchone()
+            return row[0] if row else None
+
+    def active_organization_items(self):
+        """Keep folders occupied until their organizer has finished or been cancelled."""
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT jobs.id, plans.body FROM jobs JOIN plans ON jobs.plan=plans.id
+                WHERE plans.kind='organization' AND jobs.status NOT IN ('COMPLETED','CANCELLED')
+                  AND NOT (jobs.step='scrape' AND jobs.status IN ('NEEDS_INPUT','FAILED'))
+                  AND NOT (jobs.step IN ('refresh','verify') AND json_extract(jobs.body, '$.step_notes.scrape') IS NOT NULL)
+                ORDER BY jobs.created""")
+            for job_id, body in rows:
+                for item in json.loads(body)["items"]:
+                    yield job_id, item
+
+    def owns_seed(self, storage, path):
+        """An earlier episode in the same show may own the shared tvshow.nfo."""
+        with self.connect() as db:
+            return db.execute("""SELECT 1 FROM plans p JOIN memory m ON m.scope='seed:' || p.id || ':' || ?
+                                 WHERE p.kind='organization' AND p.status='applied' AND m.value='true'
+                                   AND json_extract(p.body, '$.storage')=? LIMIT 1""", (path, storage)).fetchone() is not None
+
+    def organized_items(self, target=None):
+        """Pair each organized item with the latest applied link operation for its path."""
+        condition = "AND json_extract(item, '$.target')=?" if target is not None else ""
+        with self.connect() as db:
+            rows = db.execute(f"""
+                SELECT p.kind, json_extract(p.body, '$.storage'), json_extract(p.body, '$.items[' || o.ordinal || ']') AS item
+                FROM operations o JOIN plans p ON p.id=o.plan
+                WHERE p.kind IN ('organization','migration') AND p.status='applied'
+                  AND o.state IN ('applied','preexisting') {condition}
+                ORDER BY o.rowid DESC""", (target,) if target is not None else ())
+            latest = {}
+            organized = set()
+            for kind, storage, item in rows:
+                record = json.loads(item)
+                name = record["target"]
+                if name in organized:
+                    continue
+                operation = latest.setdefault(name, record)
+                if kind == "organization":
+                    organized.add(name)
+                    if record["fingerprint"] == operation["fingerprint"]:
+                        yield record, operation, storage
 
     def managed_links(self, storage):
         """Latest recorded operation for each link on the current storage layout."""
@@ -465,6 +677,25 @@ class Store:
                 """, (cutoff,)):
                 yield json.loads(row[0]), True
 
+    _download_jobs_sql = """SELECT id, rowid AS sequence, status, created, body, event_key,
+                               lower(coalesce(json_extract(body, '$.download.hash'), json_extract(body, '$.added.hash'),
+                                              json_extract(body, '$.hash'))) AS torrent,
+                               coalesce(json_extract(body, '$.download.instance'), json_extract(body, '$.added.instance'),
+                                        json_extract(body, '$.instance')) AS instance
+                            FROM jobs"""
+
+    def download_job_history(self, instance, torrent_hash, paths):
+        with self.connect() as db:
+            rows = db.execute(f"""
+                SELECT id, status, created, json_extract(body, '$.task_policy') AS policy
+                FROM ({self._download_jobs_sql})
+                WHERE (instance=? AND torrent=?) OR (event_key GLOB 'chat:*' AND EXISTS (
+                    SELECT 1 FROM json_each(body, '$.files') AS file
+                    WHERE (json_extract(file.value, '$.root'), json_extract(file.value, '$.path')) IN
+                        (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))))
+                ORDER BY created DESC, sequence DESC""", (instance, torrent_hash, encode(paths)))
+            return [{**dict(row), "policy": json.loads(row["policy"]) if row["policy"] else None} for row in rows]
+
     def download_jobs(self, instance, hashes):
         """Map torrent hashes of one downloader instance to their newest job, whatever event created it."""
         hashes = sorted({value.lower() for value in hashes})
@@ -472,14 +703,8 @@ class Store:
             return {}
         with self.connect() as db:
             rows = db.execute(f"""
-                SELECT id, status, torrent FROM (
-                    SELECT id, status, created,
-                           lower(coalesce(json_extract(body, '$.download.hash'), json_extract(body, '$.added.hash'),
-                                          json_extract(body, '$.hash'))) AS torrent,
-                           coalesce(json_extract(body, '$.download.instance'), json_extract(body, '$.added.instance'),
-                                    json_extract(body, '$.instance')) AS instance
-                    FROM jobs)
-                WHERE instance=? AND torrent IN ({",".join("?" * len(hashes))}) ORDER BY created""",
+                SELECT id, status, torrent FROM ({self._download_jobs_sql})
+                WHERE instance=? AND torrent IN ({",".join("?" * len(hashes))}) ORDER BY created, sequence""",
                               (instance, *hashes)).fetchall()
         return {row["torrent"]: {"id": row["id"], "status": row["status"]} for row in rows}
 
@@ -487,13 +712,36 @@ class Store:
         with self.connect() as db:
             db.execute("UPDATE jobs SET body=? WHERE id=?", (encode(body.record()), job_id))
 
+    @staticmethod
+    def _job_record(row):
+        job = {**dict(row), "body": json.loads(row["body"]),
+               "updated": row["created"] if row["updated"] is None else row["updated"]}
+        if details := job.pop("error_details"):
+            job["error_details"] = json.loads(details)
+        return job
+
     def job(self, job_id):
         with self.connect() as db:
             row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if row is None:
-            raise AgentError("not_found", "Unknown job")
-        return {**dict(row), "body": json.loads(row["body"]),
-                "updated": row["created"] if row["updated"] is None else row["updated"]}
+            if row is None:
+                raise AgentError("not_found", "Unknown job")
+            job = self._job_record(row)
+            if (job["step"] == "scrape" and job["status"] == "WAITING_EVENT"
+                    and "scrape_wait_since" not in job.get("error_details", {})):
+                # Older workers only recorded individual polls. Recover the first wait
+                # since this scrape was queued, so upgrading cannot restart the timer.
+                first = db.execute("""
+                    SELECT MIN(at) FROM audit WHERE subject=? AND action='WAITING_EVENT:scrape'
+                      AND id > (SELECT COALESCE(MAX(id), 0) FROM audit WHERE subject=? AND action='READY:scrape')
+                    """, (job_id, job_id)).fetchone()[0]
+                if first is not None:
+                    job.setdefault("error_details", {})["scrape_wait_since"] = first
+        return job
+
+    def jobs_for_plan(self, plan_id):
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM jobs WHERE plan=?", (plan_id,))
+            return [Job.from_record(self._job_record(row)) for row in rows]
 
     def jobs(self, pending=False, limit=100, offset=0, status=None):
         where = "WHERE status IN ('NEEDS_APPROVAL','NEEDS_INPUT')" if pending else ""
@@ -518,14 +766,19 @@ class Store:
                 SELECT id, coalesce(updated, created) FROM jobs WHERE status IN ('READY','RUNNING','WAITING_EVENT')
                 AND next_run<=? ORDER BY created LIMIT 100""", (time.time(),))]
 
-    def job_update(self, job_id, status, step, plan, error=None, delay=0, attempts=0, *, body=None):
+    def job_update(self, job_id, status, step, plan, error=None, delay=0, attempts=0, *, body=None, error_details=None, audit_event=None):
         with self.connect() as db:
             now = time.time()
-            db.execute("""UPDATE jobs SET status=?, step=?, plan=?, error=?, next_run=?, attempts=?, updated=?
-                       WHERE id=?""", (status, step, plan, error, now + delay, attempts, now, job_id))
+            db.execute("""UPDATE jobs SET status=?, step=?, plan=?, error=?, error_details=?, next_run=?, attempts=?, updated=?
+                       WHERE id=?""", (status, step, plan, error, encode(error_details) if error_details else None,
+                                       now + delay, attempts, now, job_id))
             if body is not None:
                 db.execute("UPDATE jobs SET body=? WHERE id=?", (encode(body.record()), job_id))
+            if step != "scrape" or status not in {"READY", "RUNNING", "WAITING_EVENT"}:
+                db.execute("DELETE FROM tmm_inflight WHERE owner=?", (job_id,))
             self._audit(db, job_id, f"{status}:{step}")
+            if audit_event:
+                self._audit(db, job_id, audit_event)
 
     def remember(self, scope, value):
         self.remember_many([(scope, value)])

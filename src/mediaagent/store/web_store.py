@@ -63,20 +63,23 @@ class WebStore:
         with self.write() as db:
             self.store._audit(db, "web_admin", "login_failure")
 
-    def _save_session(self, db, digest, expires, now):
+    def _save_session(self, db, digest, expires, now, confirmed_until=None):
         db.execute("DELETE FROM web_sessions WHERE expires<=?", (now,))
-        db.execute("INSERT INTO web_sessions (digest, expires) VALUES (?, ?)", (digest, expires))
+        db.execute("INSERT INTO web_sessions (digest, expires, confirmed_until) VALUES (?, ?, ?)",
+                   (digest, expires, confirmed_until))
         self.store._audit(db, "web_admin", "login_success")
 
-    def create_admin(self, username, credentials, digest, expires, now):
+    def create_admin(self, username, credentials, digest, expires, now, confirmation_seconds, *, wait_for_guide=False):
         with self.write() as db:
             created = db.execute("""INSERT INTO web_admin (id, username, salt, scrypt_hash, n, r, p)
                                     VALUES (1, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
                                  (username, *credentials)).rowcount
             if not created:
                 raise AgentError("invalid_state", "An administrator already exists")
+            if wait_for_guide and not db.execute("SELECT 1 FROM jobs LIMIT 1").fetchone():
+                db.execute("INSERT OR IGNORE INTO memory VALUES ('download-sync:fresh-setup', 'true', ?)", (now,))
             self.store._audit(db, "web_admin", "admin_created")
-            self._save_session(db, digest, expires, now)
+            self._save_session(db, digest, expires, now, min(expires, now + confirmation_seconds))
 
     def login(self, expected_hash, digest, expires, now):
         with self.write() as db:

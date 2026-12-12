@@ -16,9 +16,11 @@ from ..intelligence import model_endpoint, test_connection
 from ..errors import SettingError
 from ..integrations.http import HTTP, endpoint, secret, secret_directory
 from ..integrations.resources import resource_object
-from .catalog import DEPLOYMENT, display, key_parts, lookup
+from ..integrations.scrapers.tmm import probe_tmm, tmm_probe_timeout
+from .libraries import explicit_layout, library_layout, plex_assignments
+from .catalog import DEPLOYMENT, LIBRARY_MESSAGES, display, key_parts, lookup
 from .file_service import CALL_AUDIENCE, MIGRATED, assign, differences, flattened, setting_errors
-from .settings import PROPOSABLE_PERMISSIONS, AgentError, Automation, Config, parse_destinations, parse_permissions, validate_public
+from .settings import PROPOSABLE_PERMISSIONS, AgentError, Automation, Config, parse_destinations, parse_permissions, require_unique_mappings, validate_public
 from ..library.files import Files
 from ..store.store import MemoryReader, encode
 from ..paths.topology import absolute, translate
@@ -27,7 +29,7 @@ from ..paths.topology import absolute, translate
 CREDENTIALS = {"qbittorrent": ("username", "password"), "tmm": ("key",), "plex": ("token",),
                "tmdb": ("token",), "resource_source": ("token",), "model": ("key",)}
 
-PUBLIC_OPTIONS = {"qbittorrent": {"mappings", "category"}, "tmm": {"visible_root"}, "plex": {"visible_root", "sections"}}
+PUBLIC_OPTIONS = {"qbittorrent": {"mappings", "category"}, "tmm": {"visible_root"}, "plex": {"visible_root"}}
 
 
 def validate_storage_root(path, value):
@@ -45,6 +47,10 @@ def validate_storage_root(path, value):
 def normalize(kind, name, settings, *, rotation=False):
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", name) or not isinstance(settings, dict):
         raise AgentError("invalid_arguments", "Provide an integration name and settings object")
+    if kind == "libraries":
+        if set(settings) != {"libraries", "defaults", "exceptions"}:
+            raise SettingError("invalid_arguments", "library", LIBRARY_MESSAGES["requiredLayout"])
+        return library_layout({"library": settings})
     if kind == "storage":
         if set(settings) != {"sources", "library"} or not isinstance(settings["sources"], dict):
             raise SettingError("invalid_arguments", "sources, library.path", "Provide sources and library mount paths")
@@ -99,6 +105,8 @@ def normalize(kind, name, settings, *, rotation=False):
     elif not (rotation and isinstance(settings.get("url_env"), str) and settings["url_env"]):
         raise SettingError("invalid_arguments", location, "Expected an HTTP service URL")
     validate_public(kind, settings, section)
+    if kind == "qbittorrent" and "mappings" in settings and not rotation:
+        require_unique_mappings(settings["mappings"], section + ".mappings")
     return settings
 
 
@@ -212,12 +220,15 @@ def proposal_heads(store, heads=None):
 
 def live_data(store, config):
     legacy = {} if store.recall(MIGRATED) else store.recall("setup:active") or {}
-    return config.effective_data(legacy, from_disk=True)
+    data = config.effective_data(legacy, from_disk=True)
+    return explicit_layout(data) if "sections" in data.get("plex", {}) else data
 
 
 def proposal_paths(kind, integration, settings):
     if kind == "storage":
         return ["library.path", *(display(("sources", k)) for k in settings["sources"])]
+    if kind == "libraries":
+        return ["library.libraries", "library.defaults.movie", "library.defaults.tv", "library.exceptions"]
     if kind == "mounts":
         return ["path_evidence.mounts"]
     if kind == "destinations":
@@ -242,6 +253,8 @@ def propose(store, config, kind, name, settings, guard):
     def guard_change(proposed):
         change = {"kind": kind, "name": integration, "settings": proposed}
         target = config.overlay(deepcopy(effective), {key: change})
+        if kind == "libraries":
+            config.candidate(target).validate_references()
         guard(differences(flattened(effective), flattened(target)))
 
     if kind in PUBLIC_OPTIONS:
@@ -340,7 +353,7 @@ def reference_bindings(values, keys):
     bindings = {}
     for key in keys:
         ref = values.get(key)
-        if ref and lookup(key_parts(key)).credential:
+        if ref and (spec := lookup(key_parts(key))) and spec.credential:
             bindings[key] = {"reference": ref, "owners": sorted(reference_owners(values, key, ref))}
     return bindings
 
@@ -370,7 +383,11 @@ def check_reference_ownership(current, change, *, owned=None, bindings=None):
                 raise AgentError("permission_denied", "Credential reference belongs to a different integration")
 
 
-def verify(config, change, integrations, *, require_credentials=True):
+def downloader_uses_login(settings):
+    return any(settings.get(field + suffix) for field in CREDENTIALS["qbittorrent"] for suffix in ("_env", "_file"))
+
+
+def verify(config, change, integrations, *, require_credentials=True, details=None, retained_sections=None):
     """Check a proposed change against the candidate configuration.
 
     External clients come from the injected integrations, and their replies are untrusted.
@@ -382,6 +399,8 @@ def verify(config, change, integrations, *, require_credentials=True):
             raise SettingError(result["code"], display(integration_path(kind, change["name"])), result["message"])
         return result
     for field in CREDENTIALS.get(kind, ()):
+        if kind == "qbittorrent" and not downloader_uses_login(settings):
+            continue
         if kind == "resource_source" and not (settings.get("token_file") or settings.get("token_env")):
             continue
         if require_credentials and not secret(settings, field):
@@ -403,18 +422,38 @@ def verify(config, change, integrations, *, require_credentials=True):
             raise AgentError("authentication", "Unable to verify qBittorrent API access")
         return "authenticated_api"
     if kind == "tmm":
-        integrations.scraper(settings, config.path_space).busy()
+        scraper = integrations.scraper(settings, config.path_space)
+        probe_tmm(scraper, tmm_probe_timeout(settings))
         return "authenticated_api_remote_path_unverified"
     if kind == "plex":
-        sections = integrations.media_server(settings, config.path_space).libraries()  # untrusted
-        wanted = {("movie", str(int(settings["sections"]["movie"]))), ("show", str(int(settings["sections"]["tv"])))}
-        if not isinstance(sections, (set, frozenset)) or not wanted <= sections:
+        validate_public(kind, settings)
+        server = integrations.media_server(settings, config.path_space)
+        sections = server.libraries()  # untrusted
+        choices = plex_assignments(config.layout)
+        # A previously selected section can disappear from this token's view during an unrelated edit.
+        retained = retained_sections or {}
+        required = {section for name, section in choices.items() if retained.get(name) != section}
+        if not isinstance(sections, (set, frozenset)) or not required <= sections:
             raise AgentError("configuration", "Provided Plex libraries are unavailable")
+        if details is not None:
+            # A manual choice may use a section of another content type; match the number only.
+            numbers = {row[1] for row in sections if isinstance(row, tuple) and len(row) == 2}
+            missing = [name for name, (_, section) in choices.items() if section not in numbers]
+            if missing:
+                if any(not isinstance(row, tuple) or len(row) != 2 or not isinstance(row[0], str)
+                       or not isinstance(row[1], str) or not re.fullmatch(r"[1-9][0-9]*", row[1]) for row in sections):
+                    raise AgentError("verification_failed", "Plex 返回的分区编号无效。")
+                # Clear a stored choice only when the server listed every section.
+                listing = server.libraries(details=True)
+                if isinstance(listing, dict) and listing.get("complete") is True:
+                    details["unavailable_retained"] = missing
+            details["libraries"] = sum(isinstance(row, tuple) and len(row) == 2 and row[0] in {"movie", "show"}
+                                       for row in sections)
         return "authenticated_sections_remote_path_unverified"
     if kind == "storage":
         Files(config).verify_roots()
         return "local_roots_accessible"
-    if kind in {"permissions", "automation", "destinations"}:
+    if kind in {"permissions", "automation", "destinations", "libraries"}:
         return "policy_validated"
     return "mount_evidence_recorded"
 
@@ -546,9 +585,9 @@ def endpoint_subjects(keys):
     for key in keys:
         path = key_parts(key)
         if path[:2] == ("intelligence", "backends") and path[-1] in {
-                "provider", "url", "url_env", "model", "model_env", "key_file", "key_env"}:
+                "provider", "preset", "url", "url_env", "model", "model_env", "key_file", "key_env"}:
             subjects.add(f"model:{path[2]}")
-        elif path[0] in CREDENTIALS and (path[-1] in {"url", "url_env"} or lookup(path).credential):
+        elif path[0] in CREDENTIALS and (path[-1] in {"url", "url_env"} or (spec := lookup(path)) and spec.credential):
             subjects.add(f"{path[0]}:{path[1] if path[0] == 'qbittorrent' else 'default'}")
     return subjects
 
@@ -571,10 +610,38 @@ def effective_endpoint(data, subject):
         return None
 
 
+def endpoint_origin(key):
+    if key is None:
+        return None
+    scheme, host, port, _ = key
+    if ":" in host:
+        host = f"[{host}]"
+    suffix = "" if port == (443 if scheme == "https" else 80) else f":{port}"
+    return f"{scheme}://{host}{suffix}"
+
+
+def endpoint_record(key, url_env=None):
+    return {"display": url_env or endpoint_origin(key),
+            "fingerprint": hashlib.sha256(encode(key).encode()).hexdigest()}
+
+
+def recorded_endpoint(data, subject):
+    section = integration_settings(data, *subject.split(":", 1))
+    return endpoint_record(effective_endpoint(data, subject), section.get("url_env"))
+
+
 def endpoints_match(current, restored, guards):
-    return all(effective_endpoint(current, subject) == sides["after"]
-               and effective_endpoint(restored, subject) == sides["before"]
-               for subject, sides in guards.items())
+    for subject, sides in guards.items():
+        for side, data in (("after", current), ("before", restored)):
+            stored = sides[side]
+            key = effective_endpoint(data, subject)
+            # Older history and proposal undo records contain the normalized URL tuple.
+            if isinstance(stored, dict):
+                if stored["fingerprint"] != endpoint_record(key)["fingerprint"]:
+                    return False
+            elif stored != key:
+                return False
+    return True
 
 
 def section_fingerprints(data):
@@ -587,9 +654,14 @@ def section_fingerprints(data):
 def subject_hash(data, subject, *, resolve_endpoint=True):
     kind, name = subject.split(":", 1)
     if kind == "storage":
-        section = {k: data[k] for k in ("sources", "library") if k in data}
+        normalized = explicit_layout(data)
+        section = {k: normalized[k] for k in ("sources", "library") if k in normalized}
     elif kind == "qbittorrent":
         section = data.get(kind, {}).get(name)
+    elif kind == "plex" and kind in data:
+        section = {k: v for k, v in data[kind].items() if k != "sections"}
+    elif kind == "libraries":
+        section = library_layout(data)
     elif kind == "model":
         section = data.get("intelligence", {}).get("backends", {}).get(name)
     else:
@@ -609,7 +681,7 @@ def undo_patch(before, after, subject, *, resolve_endpoint=True):
     keys = differences(old, new)
     return {"subject_hash": subject_hash(after, subject, resolve_endpoint=resolve_endpoint),
             "bindings": reference_bindings(old, keys),
-            "endpoints": {s: {"before": effective_endpoint(before, s), "after": effective_endpoint(after, s)}
+            "endpoints": {s: {"before": recorded_endpoint(before, s), "after": recorded_endpoint(after, s)}
                           for s in endpoint_subjects(keys)},
             "values": {k: old.get(k) for k in keys},
             "tables": sorted(set(table_paths(after)) - set(table_paths(before)), key=len, reverse=True)}
@@ -735,7 +807,12 @@ def change(service, identifier, rollback=False):
                     raise AgentError("configuration_changed", "Setup changed since this proposal was prepared")
                 applied = proposed_change(draft)
                 target.update(parsed.effective_data({subject: applied}))
-                extra["settings:undo:" + identifier] = undo_patch(parsed.base, target, subject, resolve_endpoint="subject_hash" in draft)
+                before = explicit_layout(parsed.base) if applied["kind"] == "libraries" else parsed.base
+                if applied["kind"] == "libraries" and "destinations" not in before:
+                    target.pop("destinations", None)
+                if applied["kind"] in {"libraries", "storage"}:
+                    service.recheck_library_sections(parsed, target)
+                extra["settings:undo:" + identifier] = undo_patch(before, target, subject, resolve_endpoint="subject_hash" in draft)
             paths[:] = differences(flattened(parsed.base), flattened(target))
             writer.authorize(paths, proposal=True, applying=True)
             if not paths:

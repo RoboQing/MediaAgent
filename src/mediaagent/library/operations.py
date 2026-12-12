@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -6,7 +6,7 @@ import errno
 import os
 import stat
 
-from ..errors import AgentError, ErrorCode
+from ..errors import AgentError, ErrorCode, HardlinkCrossMount
 
 
 class Safety(StrEnum):
@@ -49,6 +49,8 @@ class Link:
     target: Path
     mode: str
     text: str | None = None
+    source_root: Path | None = None
+    library: Path | None = None
 
     safety = Safety.CREATE
 
@@ -74,7 +76,13 @@ class Link:
         if self.mode == "symlink":
             self.target.symlink_to(link_text(self.source, self.target, self.text))
         else:
-            os.link(self.source, self.target)
+            try:
+                os.link(self.source, self.target)
+            except OSError as exc:
+                if exc.errno == errno.EXDEV:
+                    raise HardlinkCrossMount(self.source_root or self.source.parent,
+                                             self.library or self.target.parent, exdev=True) from exc
+                raise
         flush_directory(self.target.parent)
 
     def rollback(self):
@@ -117,8 +125,7 @@ class ConvertLink:
 
     @property
     def recovery(self):
-        return Link(self.desired.source, self.desired.target.with_name(f".mediaagent-{self.token}.tmp"),
-                    self.desired.mode, self.desired.text)
+        return replace(self.desired, target=self.desired.target.with_name(f".mediaagent-{self.token}.tmp"))
 
     def preview(self):
         return {**self.desired.preview(), "safety": self.safety, "previous_mode": self.original.mode}

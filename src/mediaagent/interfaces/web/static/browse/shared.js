@@ -3,12 +3,15 @@ import { invoke, request } from '../api.js';
 import { browseReason, t } from '../strings.js';
 
 export const pageSize = 25;
-export const browsePath = tab => '#/workbench/browse/' + tab;
-export const planPath = (tab, id) => browsePath(tab) + '/' + encodeURIComponent(id);
+export const browsePath = (tab, organized) => (organized ? 'workbench/organize/' : 'workbench/browse/') + tab;
+export const planPath = (tab, id) => '#/' + browsePath(tab, location.hash.startsWith('#/workbench/organize/')) + '/' + encodeURIComponent(id);
 
 async function localized(promise) {
   try { return await promise; }
-  catch (failure) { throw { code: failure.code, message: browseReason(failure.code) }; }
+  catch (failure) {
+    if (failure.explanation) throw failure;
+    throw { code: failure.code, message: browseReason(failure.code) };
+  }
 }
 export const call = (name, args, signal) => localized(invoke(name, args, signal));
 
@@ -20,10 +23,10 @@ export function size(bytes) {
   return Number((bytes / 1024 ** order).toFixed(2)) + ' ' + units[order - 1];
 }
 
-export function Pager({ page, move, more, busy }) {
-  if (!page && !more) return null;
-  return html`<div class="review-actions"><button disabled=${busy || !page} onClick=${() => move(page - 1)}>${t('newer')}</button>
-    <button disabled=${busy || !more} onClick=${() => move(page + 1)}>${t('older')}</button></div>`;
+export function Pager({ page, move, more, busy, pending }) {
+  if (!page && !more && pending !== 'newer') return null;
+  return html`<div class="review-actions"><button disabled=${busy || !page} onClick=${() => move(page - 1)}>${t(pending === 'newer' ? 'loading' : 'newer')}</button>
+    <button disabled=${busy || !more} onClick=${() => move(page + 1)}>${t(pending === 'older' ? 'loading' : 'older')}</button></div>`;
 }
 
 export function UploadForm({ review, limit, accept, onUploadStart }) {

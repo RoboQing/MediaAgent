@@ -1,15 +1,17 @@
 """Starlette transport for WebUI authentication and registered application capabilities."""
 
 import hashlib
+import html
 import hmac
-import ipaddress
 import json
 import logging
 import re
 import secrets
 import time
 from contextlib import asynccontextmanager
+from email.message import Message
 from pathlib import Path
+from urllib.request import parse_http_list
 
 import uvicorn
 from anyio import from_thread, sleep, to_thread
@@ -17,10 +19,12 @@ from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from ...app.explanations import HOST_ACCESS, PAGE_MESSAGES, failure_explanation
+from ...app.configuration import lan_host, parse_authority
 from ...app.uploads import stage_upload
 from ...app.web_auth import REMEMBER_SECONDS, WebAuth
 from ...errors import AgentError, RedirectConfirmation
@@ -42,7 +46,7 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
-STATUS = {"confirmation_required": 403, "authentication": 401, "invalid_password": 403, "permission_denied": 403, "not_found": 404, "busy": 409, "invalid_state": 409,
+STATUS = {"confirmation_required": 403, "authentication": 401, "invalid_password": 403, "permission_denied": 403, "not_found": 404, "busy": 409, "tmm_busy": 409, "invalid_state": 409,
           "upload_too_large": 413, "rate_limited": 429, "remote_unavailable": 502, "backend_unavailable": 503, "remote_error": 502}
 
 
@@ -72,27 +76,59 @@ def csrf_cookie(request):
     return cookie if hmac.compare_digest(cookie, expected) else ""
 
 
-def loopback(peer):
-    try:
-        return ipaddress.ip_address(peer).is_loopback
-    except ValueError:
+def html_navigation(request):
+    path = request.scope["path"]
+    if request.method != "GET" or path == "/healthz" or path.startswith("/api/"):
         return False
+    modes = request.headers.getlist("sec-fetch-mode")
+    if modes and modes != ["navigate"]:
+        return False
+
+    # Without Fetch Metadata, require an explicit preference for HTML.
+    accept = request.headers.getlist("accept")
+    if not accept:
+        return bool(modes)
+    weights = {}
+    for item in parse_http_list(",".join(accept)):
+        media_type = item.partition(";")[0].strip().lower()
+        params = Message()
+        params["Content-Type"] = item
+        q = params.get_param("q", "1")
+        weight = float(q) if isinstance(q, str) and re.fullmatch(r"0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?", q) else 0
+        weights[media_type] = max(weight, weights.get(media_type, 0))
+
+    wildcard = weights.get("*/*", 0)
+    html_weight = weights.get("text/html", weights.get("text/*", wildcard) if modes else 0)
+    json_weight = weights.get("application/json", weights.get("application/*", wildcard))
+    return html_weight > 0 and html_weight >= json_weight
+
+
+def refused_host(request, authority):
+    if not html_navigation(request):
+        return error(403, "host", "Host is not allowed")
+    title = HOST_ACCESS["invalidTitle"]
+    command = ""
+    if parse_authority(authority) is not None:
+        title = HOST_ACCESS["refusedTitle"].format(host=authority)
+        command = (f'<p>{HOST_ACCESS["command"]}</p>'
+                   f'<pre><code>docker compose exec web mediaagent web allow-host {html.escape(authority)}</code></pre>')
+    return HTMLResponse(
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<title>{html.escape(title)}</title><main><h1>{html.escape(title)}</h1>'
+        f'<p>{HOST_ACCESS["reason"]}</p><p>{html.escape(HOST_ACCESS["fix"])}</p>{command}</main></html>',
+        status_code=403,
+    )
 
 
 class BrowserSecurity(BaseHTTPMiddleware):
-    def __init__(self, app, allowed_hosts):
-        super().__init__(app)
-        self.hosts = {host.lower() for host in allowed_hosts}
-        self.secure_origins = {f"https://{host}" for host in self.hosts}
-        self.origins = self.secure_origins | {f"http://{host}" for host in self.hosts}
-
     async def dispatch(self, request, call_next):
         try:
             response = await self.checked_response(request, call_next)
         except RedirectConfirmation as exc:
             response = error(403, exc.code, str(exc), redirect=exc.acknowledgement)
         except AgentError as exc:
-            response = error(STATUS.get(exc.code, 400), exc.code, str(exc))
+            response = error(STATUS.get(exc.code, 400), exc.code, str(exc), **failure_explanation(exc))
         except Exception:
             log_request_failure(request)
             response = error(500, "internal_error", "Internal server error")
@@ -103,10 +139,24 @@ class BrowserSecurity(BaseHTTPMiddleware):
 
     async def checked_response(self, request, call_next):
         hosts = request.headers.getlist("host")
-        if len(hosts) != 1 or hosts[0].lower() not in self.hosts:
-            return error(403, "host", "Host is not allowed")
+        authority = hosts[0] if len(hosts) == 1 else ""
+        request_host = parse_authority(authority)
+        if request_host is None:
+            return refused_host(request, authority)
 
         path = request.scope["path"]
+        service = request.app.state.service
+        local_host = lan_host(request_host.host)
+        if not local_host or request.method != "GET" or path == "/api/auth/state":
+            # Load access settings once for Host, Origin and cookies on this request.
+            await to_thread.run_sync(service.reload_setup)
+        web = service.config.web
+        listed = {entry.lower() for entry in web.get("allowed_hosts", [])}
+        listed_host = authority.lower() in listed
+        if not local_host and not listed_host:
+            return refused_host(request, authority)
+        tls = request.scope["scheme"] == "https"
+        request.state.secure_cookies = tls or web["https_reverse_proxy"]
         token = request.cookies.get(SESSION, "")
         auth = request.app.state.auth
         username = await to_thread.run_sync(auth.identity, token) if token else None
@@ -115,8 +165,12 @@ class BrowserSecurity(BaseHTTPMiddleware):
         request.state.username = username
         if request.method != "GET":
             origins = request.headers.getlist("origin")
-            allowed = self.secure_origins if request.scope["scheme"] == "https" else self.origins
-            if len(origins) != 1 or origins[0].lower() not in allowed:
+            scheme, _, origin_authority = origins[0].partition("://") if len(origins) == 1 else ("", "", "")
+            origin = parse_authority(origin_authority)
+            origin_scheme = "https" if tls or (web["https_reverse_proxy"] and listed_host) else "http"
+            default_port = 443 if origin_scheme == "https" else 80
+            if (scheme.lower() != origin_scheme or origin is None or origin.host != request_host.host
+                    or (origin.port or default_port) != (request_host.port or default_port)):
                 return error(403, "origin", "Origin is not allowed")
             supplied = request.headers.getlist(CSRF_HEADER)
             expected = session_csrf(token) if username else csrf_cookie(request)
@@ -170,7 +224,7 @@ def peer(request):
 
 
 def cookie_options(request):
-    return {"secure": request.scope["scheme"] == "https", "httponly": True, "samesite": "strict", "path": "/"}
+    return {"secure": request.state.secure_cookies, "httponly": True, "samesite": "strict", "path": "/"}
 
 
 def signed_in(request, token, remember=False):
@@ -198,7 +252,7 @@ def state(request):
     admin_exists = request.app.state.auth.store.admin_exists()
     username = request.state.username
     result = {"admin_exists": admin_exists, "authenticated": username is not None,
-              "setup_code_required": not admin_exists and not loopback(peer(request))}
+              "setup_code_required": not admin_exists}
     if username is not None:
         result["username"] = username
     until = request.app.state.auth.confirmed_until(request.cookies.get(SESSION))
@@ -217,7 +271,7 @@ def state(request):
 
 def setup(request):
     values = auth_fields(request, ("username", "password"), setup_code="")
-    token = request.app.state.auth.setup(peer(request), loopback(peer(request)), **values)
+    token = request.app.state.auth.setup(peer(request), **values)
     return signed_in(request, token)
 
 
@@ -260,8 +314,20 @@ def private_input(request):
 
 
 def credentials(request):
-    result = request.app.state.service.change_credentials(request.path_params["kind"], request.path_params["name"],
-                                                          arguments(request))
+    service = request.app.state.service
+    kind, name = request.path_params["kind"], request.path_params["name"]
+    values = arguments(request)
+    if kind == "model" and "settings" in values:
+        if "expected_revision" not in values or values.keys() - {"settings", "key", "expected_revision", "confirm_redirect"}:
+            raise AgentError("invalid_arguments", "请检查模型设置字段。")
+        result = service.use_chat_backend(name, **values)
+    elif kind == "model":
+        if set(values) != {"key", "expected_revision"} or not isinstance(values["expected_revision"], str):
+            raise AgentError("invalid_arguments", "请重新加载模型设置后再更换密钥。")
+        result = service.change_credentials(kind, name, {"key": values["key"]}, expected_revision=values["expected_revision"])
+    else:
+        revision = values.pop("expected_revision", None)
+        result = service.change_credentials(kind, name, values, expected_revision=revision)
     return JSONResponse(result)
 
 
@@ -272,9 +338,30 @@ def services_add(request):
     return JSONResponse(request.app.state.service.add_service(**body))
 
 
+def settings_page(request):
+    body = arguments(request)
+    required = {"page", "changes", "expected_revision"}
+    if not required <= body.keys() <= required | {"credentials", "confirm_redirect", "plex_review", "mapping_reviews", "tmm_source"}:
+        raise AgentError("invalid_arguments", PAGE_MESSAGES["fields"])
+    return JSONResponse(request.app.state.service.save_settings_page(**body))
+
+
+def services_save(request):
+    body = arguments(request)
+    required = {"kind", "name", "settings", "values", "expected_revision"}
+    if not required <= body.keys() <= required | {"confirm_redirect"}:
+        raise AgentError("invalid_arguments", "请检查服务设置字段。")
+    return JSONResponse(request.app.state.service.save_service_card(**body))
+
+
+def plex_sections_preview(request):
+    fields = auth_fields(request, ("url", "token"))
+    return JSONResponse(request.app.state.service.preview_plex_sections(**fields))
+
+
 def models_preview(request):
     values = arguments(request)
-    if values.keys() - {"preset", "provider", "url", "key"}:
+    if values.keys() - {"preset", "provider", "url", "key", "name", "expected_revision", "confirm_redirect"}:
         raise AgentError("invalid_arguments", "未知模型字段。")
     return JSONResponse(request.app.state.service.preview_backend_models(**values))
 
@@ -288,7 +375,7 @@ def models_test(request):
 
 def models_add(request):
     values = arguments(request)
-    if "model" not in values or values.keys() - {"model", "preset", "provider", "url", "key", "limits"}:
+    if "model" not in values or values.keys() - {"model", "preset", "provider", "url", "key", "limits", "expected_revision", "use_for_chat"}:
         raise AgentError("invalid_arguments", "请检查模型设置字段。")
     return JSONResponse(request.app.state.service.add_backend(request.path_params["name"], **values))
 
@@ -358,7 +445,7 @@ def web_listener(settings):
 
 
 def create_app(service):
-    bound = web_listener(service.config.web)
+    web_listener(service.config.web)
     auth = WebAuth(service)
 
     @asynccontextmanager
@@ -376,6 +463,9 @@ def create_app(service):
               Route("/api/auth/logout", logout, methods=["POST"]), Route("/api/auth/password", password, methods=["POST"]),
               Route("/api/uploads", upload, methods=["POST"]),
               Route("/api/chat/{session}/{turn}/events", chat_events),
+              Route("/api/services/plex/sections", plex_sections_preview, methods=["POST"]),
+              Route("/api/settings/page", settings_page, methods=["POST"]),
+              Route("/api/services/save", services_save, methods=["POST"]),
               Route("/api/services/add", services_add, methods=["POST"]),
               Route("/api/models/test", models_test, methods=["POST"]),
               Route("/api/models/list", models_preview, methods=["POST"]),
@@ -384,7 +474,7 @@ def create_app(service):
               Route("/api/private/{reference}", private_input, methods=["POST"]),
               Route("/api/capabilities", capabilities), Route("/api/capabilities/{name}", invoke, methods=["POST"])]
     app = Starlette(routes=routes, lifespan=lifespan, exception_handlers={HTTPException: http_error},
-                    middleware=[Middleware(BrowserSecurity, allowed_hosts=bound.allowed_hosts)])
+                    middleware=[Middleware(BrowserSecurity)])
     app.state.csrf_key = secrets.token_bytes(32)
     app.state.service = service
     app.state.auth = auth

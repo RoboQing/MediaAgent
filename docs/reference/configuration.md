@@ -4,9 +4,9 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 
 用 `mediaagent config show [键] --json` 查看生效值、权限、锁定标记和文件状态，凭据只显示来源状态和更新时间。普通设置用 `config set` 或 `config unset` 保存。设置服务在同一把锁内验证、保留原有注释和排版并原子替换文件。配置提案通过原有的验证与批准流程写入此文件。
 
-每次调用会检查配置文件的修改时间、大小和 inode。检测到变化后，服务会重新读取文件并计算内容摘要。手改有误时，运行中的服务沿用上次有效配置；用 `config check` 查看错误位置，修好文件后恢复保存。`state`、`web`、`mcp`、`goal_mcp`、`goals` 和 `pathspace` 属于部署配置，只能手改，重启后生效。模型后端和路由支持在线修改。本地可执行文件 `tmm.executable` 也只能手改。管理员可直接保存媒体库根、下载源、挂载标记和服务地址。网页要求近期密码确认，服务在锁内验证目录、标记或服务连接，通过后才写入。公开的环境变量名只能由本地操作员修改。聊天、MCP 和目标引擎仍通过提案申请修改。
+每次调用会检查配置文件的修改时间、大小和 inode。检测到变化后，服务会重新读取文件并计算内容摘要。手改有误时，运行中的服务沿用上次有效配置；用 `config check` 查看错误位置，修好文件后恢复保存。网页访问地址（`web.allowed_hosts`）、HTTPS 反向代理开关（`web.https_reverse_proxy`）、模型后端和路由支持在线修改。`web` 的其他选项以及 `state`、`mcp`、`goal_mcp`、`goals` 和 `pathspace` 属于部署配置，需手改并重启。本地可执行文件 `tmm.executable` 也只能手改。管理员可直接保存媒体库根、下载源、挂载标记和服务地址。网页要求近期密码确认，服务在锁内验证目录、标记或服务连接，通过后才写入。公开的环境变量名只能由本地操作员修改。聊天、MCP 和目标引擎仍通过提案申请修改。
 
-新服务可在网页的「服务连接」或 CLI 中添加，例如 `mediaagent services add qbittorrent nas1 --url https://nas.example --settings '{"category":"tv"}'`。凭据由隐藏提示录入。单实例服务使用名称 `default`，Plex 的公开分区字段为 `sections.tv` 和 `sections.movie`。服务验证失败时保留原配置。添加和移除均可在修改历史中撤回。通过网页移除使用间接地址的服务后，撤回时会核对原环境变量解析出的地址。
+新服务可在网页的「下载器」或「Plex 和刮削」或 CLI 中添加，例如 `mediaagent services add qbittorrent nas1 --url https://nas.example --settings '{"category":"tv"}'`。凭据由隐藏提示录入。单实例服务使用名称 `default`，Plex 自动按媒体库文件夹匹配分区，未匹配时可选择分区。旧的 `plex.sections.movie` 和 `plex.sections.tv` 会在首次保存时迁入原配置中相应类型的默认媒体库。库行已有 `plex_section` 时沿用该值。旧的 `web.locked` 分区锁会锁定 `library.libraries`，其他设置仍可独立保存。服务验证失败时保留原配置。添加和移除均可在修改历史中撤回。通过网页移除使用间接地址的服务后，撤回时会核对原环境变量解析出的地址。
 
 `config history` 按时间倒序列出保存、提案、迁移和手改。用 `config revert ID` 撤回可直接编辑的设置，只有当前文件中的相关键仍与记录的结果一致时才能撤回。旧版批准和回滚只有时间与接口，细节未知。提案形式的凭据变更可用 `rollback_setup` 撤回；恢复的服务配置会先验证连接，验证失败时保持当前配置。
 
@@ -40,7 +40,7 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 
 ## 已知限制
 
-手改配置后，即使只是把原先省略的默认值写进文件，排队中的整理计划也可能需要重新生成。如果任务报告 `policy_changed`，请按当前配置重新生成计划。
+手改配置后，即使只是把原先省略的默认值写进文件，排队中的整理方案也可能需要重新生成。如果任务报告 `policy_changed`，请在任务页点「按当前设置重新生成整理方案」，核对文件去向。
 
 ## 凭据和地址的写法
 
@@ -66,7 +66,7 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | `path` | — | 媒体库根目录 |
 | `link_mode` | `"symlink"` | 建库方式：`symlink` 或 `hardlink` |
 | `language` | `[tmdb] language`，再无则 `en-US` | 整个库的元数据语言，形如 `zh-CN`。用于 TMDB 查询、目标命名和核对 TMM 的刮削语言 |
-| `seed_nfo` | 有非空 `[tmm]` 时为 `true`，否则为 `false` | 建链时按需补写 `movie.nfo` 或 `tvshow.nfo`，含标题、年份和已核实的 TMDB ID，保留已有 NFO |
+| `seed_nfo` | 有非空 `[tmm]` 时为 `true`，否则为 `false` | 建链时按需补写 `movie.nfo` 或 `tvshow.nfo`，含标题、年份和已核实的 TMDB 编号，保留已有 NFO |
 
 ## `[recognition]`
 
@@ -85,8 +85,9 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | 键 | 默认值 | 用途 |
 |---|---|---|
 | `bind`、`port` | `"127.0.0.1"`、`8080` | 网页服务监听的地址和端口 |
-| `allow_insecure_http` | `false` | 显式允许在非回环地址监听 HTTP。Compose 示例在容器内开启，宿主机只发布回环端口 |
-| `allowed_hosts` | 回环主机名和地址，含监听端口 | 可接受的精确主机名列表，用于校验 Host 和写请求的 Origin。反向代理部署须加入浏览器使用的域名 |
+| `allow_insecure_http` | `false` | 显式允许在非回环地址监听 HTTP。示例配置在容器内开启 HTTP，Compose 默认向 NAS 所有网络接口发布 8080 端口 |
+| `allowed_hosts` | 空列表 | 额外登记的精确主机名或 IP，可附端口。Host 和写请求的 Origin 默认接受局域网 IP、单标签主机名和 `.local` 名称。使用代理域名时登记浏览器实际使用的地址 |
+| `https_reverse_proxy` | `false` | 通过 HTTPS 反向代理访问。启用后，已登记的访问地址使用 HTTPS Origin，所有会话 Cookie 带有 Secure 标记 |
 | `locked` | `[]` | TOML 键路径列表，如 `["permissions.migrate_links"]`。网页和提案不可改动这些键；操作员 CLI 修改可直接保存的锁定键时会提示 |
 | `tls_certificate`、`tls_key` | 无 | 服务直接提供 HTTPS 时成对设置，使用容器内可读的证书和私钥路径 |
 
@@ -157,17 +158,25 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | `submit_downloads` | 提交授权下载 | 否 |
 | `auto_execute_tasks` | 在 `managed`、`autonomous` 模式下允许目标用 `auto` + `apply` 覆盖对应触发器的有效默认策略 | 是 |
 
-## `[[destinations]]`
+## 命名媒体库
 
-最多 64 条，按顺序匹配，第一条匹配的生效。
+一个媒体库目录可以包含多个电影库和剧集库。名称用于引用，文件夹是媒体库目录下的相对路径。每种内容类型至少需要一个媒体库。省略默认选择时，使用列表中该类型的第一项。
 
-| 键 | 说明 |
-|---|---|
-| `path` | 媒体库内的相对路径，替换默认布局中的 `Movies` 或 `TV` |
-| `name` | 可选的名称 |
-| `type` | 可选，`movie` 或 `tv` |
-| `source` | 可选，源标识 |
-| `tmdb_id` | 可选，只匹配这个作品 |
+```toml
+[library]
+path = "/data/media"
+libraries = [
+  { name = "电影", type = "movie", folder = "Movies" },
+  { name = "电视剧", type = "tv", folder = "TV Shows" },
+  { name = "动画", type = "tv", folder = "Anime", plex_section = 3 },
+]
+defaults = { movie = "电影", tv = "电视剧" }
+exceptions = [{ library = "动画", type = "tv", tmdb_id = 19 }]
+```
+
+例外最多 64 条，从上到下使用第一条匹配项。可按作品编号和下载目录标识匹配。类型来自目标媒体库。Plex 按文件夹路径匹配分区，未匹配时可在库上填写正整数分区编号 `plex_section`。
+
+旧配置在读取时沿用原目录，首次写入设置时将电影与剧集默认库、已有去向和 Plex 分区转换为媒体库设置。如果旧规则没有指定内容类型，或电影和剧集共用同一目标文件夹，原规则列表会以只读方式保留。保存媒体库布局后，仍先按原顺序匹配这些规则，再使用新布局。迁移不修改已有影片、字幕、海报和 NFO。
 
 ## `[qbittorrent.实例名]`
 
@@ -211,7 +220,6 @@ HTTP 方式（推荐，TMM v5.3.5 或更高）：
 |---|---|
 | `url` / `url_env` | Plex 地址 |
 | `token_env` / `token_file` | Plex 令牌 |
-| `sections` | `{ movie = 分区 ID, tv = 分区 ID }` |
 | `visible_root` | Plex 看到的媒体库根路径 |
 
 ## `[intelligence]`
@@ -223,22 +231,26 @@ HTTP 方式（推荐，TMM v5.3.5 或更高）：
 | `fallback` | `{ 主后端 = ["备用后端", ...] }`，识别任务在后端不可用或额度不足时依次尝试。聊天始终使用指定的聊天后端 |
 | `reviewer` | 可选的独立复核后端，必须与规划用的后端及其备用后端都不同 |
 
+每种用途优先使用显式路由，然后使用 `default`。两项都未填写时，只有一个后端就自动选用，有多个则需要选择。添加第二个后端时，原先依赖唯一后端的用途会通过 `default` 继续使用第一个后端。在网页选择「测试并使用」会将对话切换到新后端。用 `mediaagent config show` 查看对话后端及其选择依据。
+
 `[intelligence.backends.名称]`：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `type` | — | `model_api` |
-| `provider` | `"openai"` | `openai`、`ollama` 或 `anthropic` |
-| `url` / `url_env` | 按 `provider` | 接口地址 |
+| `provider` | 见下文 | 模型接口，可选 `openai`、`ollama` 或 `anthropic` |
+| `url` / `url_env` | 按预设或接口 | 接口地址或提供地址的环境变量名称 |
 | `key_env` / `key_file` | — | API 密钥引用。Ollama 可省略密钥 |
 | `model` / `model_env` | — | 模型 ID |
-| `preset` | — | 可选的预设显示标识。接口和地址由 `provider` 和 `url` 决定 |
+| `preset` | — | 提供商预设。省略地址时提供默认地址和默认接口 |
 | `request_timeout` | `30` | 单次请求超时（秒） |
 | `context_chars` | `16000` | 上下文字符上限 |
 | `max_tokens` | `1500` | 每次回复的 token 上限 |
 | `max_turns` | `6`（聊天 `10`） | 每次判断的轮次上限 |
 | `max_tool_calls` | `12`（聊天 `24`） | 每次判断的工具调用上限 |
 | `deadline` | `120` | 每次判断的总时长上限（秒） |
+
+设置了 `url` 或 `url_env` 时，接口由 `provider` 决定，省略时使用 `openai`。例如，自定义网关同时设置了 `preset = "anthropic"` 和 `url`，若要使用 Anthropic 接口，还需设置 `provider = "anthropic"`。两个地址字段都省略时，使用预设的地址和默认接口；若也未选预设，则使用 `provider` 对应的默认地址，接口默认为 `openai`。
 
 用 `mediaagent models presets` 查看预设。运行 `mediaagent models list --preset deepseek` 临时输入密钥并列出模型。智谱返回 `status: not_supported` 和空列表，可以直接手填模型名称。OpenRouter 列表支持匿名读取。下面的命令在终端隐藏读取密钥，先验证工具调用，再把整段配置保存为一条历史记录。
 
@@ -250,13 +262,13 @@ mediaagent models test main
 mediaagent credentials set model main
 ```
 
-新增后端时，服务为密钥创建独立文件，配置和历史只保存引用。测试失败会清理本次候选文件。网页新增使用 `POST /api/models/add/{name}`，正文包含 `preset` 或 `provider`、`model`、`key`，可选 `url` 和 `limits`。临时模型列表使用 `POST /api/models/list`，同样接受预设或接口、地址和密钥。两个端点都要求登录、CSRF 令牌及近期密码确认。换密钥使用 `POST /api/credentials/model/{name}`，正文为含 `key` 的对象。
+新增后端时，服务为密钥创建独立文件，配置和历史只保存引用。测试失败会清理本次候选文件。网页新增使用 `POST /api/models/add/{name}`，正文包含 `preset` 或 `provider`、`model`、`key`，可选 `url` 和 `limits`。临时模型列表使用 `POST /api/models/list`，同样接受预设或接口、地址和密钥。两个端点都要求登录、CSRF 令牌及近期密码确认。换密钥使用 `POST /api/credentials/model/{name}`，正文包含 `key` 和页面的 `expected_revision`。若配置已发生变化，服务会在连接测试前拒绝本次更换。「测试并使用」新增时还会传入 `use_for_chat: true` 和页面的 `expected_revision`。选择已有后端时向同一凭据更新端点提交 `settings`（只含改动的 `url`、`model`、`preset`）、`expected_revision` 和可选的新密钥。后端验证候选配置后，在同一次写入中选择对话路由。
 
 已绑定密钥的后端修改接口、地址或模型时会重新测试。网页重定向密钥前需核对并允许发送至显示的端点并确认密码，CLI 必须显式传入 `--confirm-redirect ENDPOINT`。连接结果的 `code` 为 `ok`、`auth_failed`、`model_not_found`、`no_tool_call`（模型直接回答）、`no_tool_support`、`unreachable` 或 `invalid_response`，`message` 为中文说明。配置中的路由和备用名称必须存在。路由更新在下一次调用时生效。
 
 ## 模型用量与单价
 
-`mediaagent usage --by model` 按提供商和模型汇总，`--by purpose` 区分聊天、识别和复核。日期按 UTC 计算，起止日都计入。最近 180 天保留逐请求明细。读取或记录用量时，每个 UTC 日最多归档一次，较早的请求按日汇总。每轮请求单独计数，包括失败和未报告 token 的请求。汇总的 `input_tokens` 包含缓存读写，另列 `cache_read_tokens`、`cache_creation_tokens`。某列全部缺失时返回 `null`。`estimated_cost` 是有价格和用量部分的美元小计，`unknown_price` 和 `unknown_tokens` 表示有遗漏。工作台可从 `usage_summary` 的 `today` 和 `month` 读取对应汇总。
+`mediaagent usage --by model` 按提供商和模型汇总，`--by purpose` 区分聊天、识别和复核。日期按 UTC 计算，起止日都计入。最近 180 天保留逐请求明细。读取或记录用量时，每个 UTC 日最多归档一次，较早的请求按日汇总。每轮请求单独计数，包括失败和未报告 token 的请求。汇总的 `input_tokens` 包含缓存读写，另列 `cache_read_tokens`、`cache_creation_tokens`。某列全部缺失时返回 `null`。`estimated_cost` 是有价格和用量部分的美元小计，`unknown_price` 和 `unknown_tokens` 表示有遗漏。「首页」可从 `usage_summary` 的 `today` 和 `month` 读取对应汇总。
 
 ```toml
 [pricing]
@@ -354,4 +366,4 @@ cache_read = 0.03
 
 其他变量名（如 `TMM_API_KEY`、`QBIT_NAS1_USER`）由配置中的 `*_env` 键决定。
 
-在「用量与费用」中点击「立即刷新价格」可以立即重新请求价格。关闭价格拉取时，手动刷新也不会访问 OpenRouter。
+在「设置 → AI 助手 → 高级」中点击「立即刷新价格」可以立即重新请求价格。关闭价格拉取时，手动刷新也不会访问 OpenRouter。

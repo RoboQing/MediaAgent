@@ -5,15 +5,18 @@ import subprocess
 import sys
 import time
 
+from urllib.request import ProxyHandler, build_opener
+
 from ..errors import AgentError
-from .http import HTTP
+from .http import HTTP, NoRedirect
 
 
 PROBE_TIMEOUT = 20
 
 
 class ProbeHTTP(HTTP):
-    def __init__(self, url, timeout):
+    def __init__(self, url, timeout, *, direct=False):
+        self.direct = direct
         timeout = min(timeout, PROBE_TIMEOUT)
         self.deadline = time.monotonic() + timeout
         super().__init__(url, timeout)
@@ -22,7 +25,7 @@ class ProbeHTTP(HTTP):
         # urllib socket timeouts reset on each read. A disposable process lets the
         # caller stop even a stalled resolver or a peer that trickles headers.
         args = {"url": self.url, "path": path, "query": query, "data": data.decode() if data else None,
-                "headers": headers, "method": method, "timeout": self.timeout, "limit": self.response_limit}
+                "headers": headers, "method": method, "direct": self.direct, "timeout": self.timeout, "limit": self.response_limit}
         command = [sys.executable, "-m", "mediaagent.integrations.probe_http"]
         payload = json.dumps(args).encode()
         if time.monotonic() >= self.deadline:
@@ -49,6 +52,8 @@ class ProbeHTTP(HTTP):
 def serve_request():
     args = json.load(sys.stdin.buffer)
     client = HTTP(args.pop("url"), args.pop("timeout"))
+    if args.pop("direct", False):
+        client.opener = build_opener(ProxyHandler({}), NoRedirect())
     client.response_limit = args.pop("limit")
     if args["data"] is not None:
         args["data"] = args["data"].encode()

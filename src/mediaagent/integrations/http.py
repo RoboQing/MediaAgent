@@ -6,13 +6,39 @@ import json
 import os
 import re
 import stat
+import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, unquote_plus, urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 from ..errors import AgentError
 
+
+
+# Multiple requests in one detection (including login) share a monotonic deadline.
+REQUEST_DEADLINE = ContextVar("request_deadline", default=None)
+
+
+def remaining_timeout(deadline, timeout):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return min(timeout, max(0.01, remaining))
+
+
+def read_before_deadline(response, limit, deadline, timeout):
+    payload = bytearray()
+    while not response.isclosed() and len(payload) <= limit:
+        # urllib exposes the connected HTTP(S) socket through the response's buffered reader.
+        response.fp.raw._sock.settimeout(remaining_timeout(deadline, timeout))
+        chunk = response.read1(min(65536, limit + 1 - len(payload)))
+        if not chunk:
+            break
+        payload.extend(chunk)
+    remaining_timeout(deadline, timeout)
+    return bytes(payload)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -29,7 +55,8 @@ class HTTP:
         self.url, self.timeout = url.rstrip("/"), timeout
         self.response_limit = 16 * 1024 * 1024
         self.response_size = 0
-        self.opener = build_opener(NoRedirect(), HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.cookies = http.cookiejar.CookieJar()
+        self.opener = build_opener(NoRedirect(), HTTPCookieProcessor(self.cookies))
 
     def request(self, path, query=None, data=None, headers=None, method=None):
         url = self.url + path + ("?" + urlencode(query) if query else "")
@@ -43,9 +70,14 @@ class HTTP:
             request = Request(url, data=data, headers=headers, method=method)
         except Exception:
             raise AgentError("configuration", "Invalid HTTP request") from None
+        deadline = REQUEST_DEADLINE.get()
         try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                payload = response.read(self.response_limit + 1)
+            timeout = self.timeout if deadline is None else remaining_timeout(deadline, self.timeout)
+            with self.opener.open(request, timeout=timeout) as response:
+                if deadline is None:
+                    payload = response.read(self.response_limit + 1)
+                else:
+                    payload = read_before_deadline(response, self.response_limit, deadline, timeout)
         except HTTPError as exc:
             if exc.code == 402:  # an exhausted balance or quota needs an operator, not quick retries
                 raise AgentError("remote_quota", "Service returned HTTP 402: balance or quota exhausted") from exc
@@ -65,8 +97,12 @@ class HTTP:
                     pass
             exc.close()
             raise error from None
-        except (URLError, TimeoutError, OSError):
-            raise AgentError("remote_unavailable", "Service did not respond") from None
+        except (URLError, OSError) as exc:
+            if deadline is not None and isinstance(getattr(exc, "reason", exc), TimeoutError):
+                raise TimeoutError from exc
+            error = AgentError("remote_unavailable", "Service did not respond")
+            error.timed_out = isinstance(getattr(exc, "reason", exc), TimeoutError)
+            raise error from None
         except (ValueError, TypeError, http.client.InvalidURL):
             raise AgentError("configuration", "Invalid HTTP request") from None
         except http.client.HTTPException:
@@ -85,6 +121,21 @@ class HTTP:
             return json.loads(self.request(path, data=data, headers=headers, query=query))
         except ValueError as exc:
             raise AgentError("remote_error", "Service returned invalid JSON") from exc
+
+
+def contains_secret(value, secrets, *, reject_unresolved=True):
+    """Keep echoed credentials, including URL-encoded forms, out of provider results."""
+    if not secrets and not reject_unresolved:
+        return False
+    forms = {value}
+    for _ in range(3):
+        if any(secret and secret in form for secret in secrets for form in forms):
+            return True
+        changed = {decoded for form in forms for decoded in (unquote(form), unquote_plus(form)) if decoded != form}
+        if not changed:
+            return False
+        forms = changed
+    return reject_unresolved or any(secret and secret in form for secret in secrets for form in forms)
 
 
 def secret_directory():

@@ -1,3 +1,4 @@
+import { PlanInfo } from '../ui.js';
 import { html, useState } from '../vendor/htm-preact.module.js';
 import { t } from '../strings.js';
 import { ReviewStatus, Rows, route, useReview } from '../review-ui.js';
@@ -9,13 +10,13 @@ function age(seconds) {
   }
 }
 
-function Uses({ uses }) {
+function Uses({ uses, firstPlan }) {
   if (!uses.length) return t('unused');
   return html`<ul>${uses.map(use => html`<li>${use.kind === 'chat'
     ? html`<a href=${'#/chat/' + encodeURIComponent(use.id.split(':')[0])}>${t('chatTurn')} · ${use.id}</a>`
     : use.goal_id ? html`<a href=${route('goals', use.goal_id) + '/' + encodeURIComponent(use.proposal_id)}>
         ${t('goalProposals')} · ${use.proposal_id}</a>`
-    : html`<a href=${planPath('subtitles', use.id)}>${t('subtitlePlan')} · ${use.id}</a>`}</li>`)}</ul>`;
+    : html`<a href=${planPath('subtitles', use.id)}>${t('subtitlePlan')} · ${use.id}</a>${use === firstPlan && html`<${PlanInfo} />`}`}</li>`)}</ul>`;
 }
 
 function UploadPage({ page, move }) {
@@ -23,6 +24,7 @@ function UploadPage({ page, move }) {
   const [inspection, inspect] = useState(null);
   const review = useReview(signal => call('list_uploads', { limit: pageSize, offset: page * pageSize }, signal));
   const data = review.data;
+  const firstPlan = data?.items.flatMap(item => item.uses).find(use => use.kind !== 'chat' && !use.goal_id);
   function remove(item) {
     review.run(async signal => {
       try {
@@ -51,7 +53,7 @@ function UploadPage({ page, move }) {
     ${data && html`<${UploadForm} review=${review} limit=${data.max_file_bytes} />
       <${Rows} columns=${['browseName','browseSize','stagedAge','usedBy','action']} caption=${t('attachments')}
         rows=${data.items.map(item => ({ key: item.path, cells: [item.name, size(item.size), age(item.age_seconds),
-          html`<${Uses} uses=${item.uses} />`, html`<div class="review-actions"><button disabled=${review.busy}
+          html`<${Uses} uses=${item.uses} firstPlan=${firstPlan} />`, html`<div class="review-actions"><button disabled=${review.busy}
           onClick=${() => show(item)}>${t('inspectUpload')}</button><button disabled=${review.busy}
           onClick=${() => select(item)}>${t('removeFile')}</button></div>`] }))} />
       <${Pager} page=${page} move=${move} busy=${review.busy} more=${(page + 1) * pageSize < data.total} />`}

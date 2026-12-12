@@ -4,13 +4,13 @@ MediaAgent 可以找出媒体库中缺少中文外置字幕的视频，从下载
 
 只复制独立的字幕文件。下载内容和压缩包保留在原处，媒体库中已有的同名字幕不会被覆盖。
 
-## 在工作台补字幕
+## 在网页中补字幕
 
-1. 打开「工作台 → 浏览 → 字幕」，在缺字幕清单中选视频。CLI 对应 `mediaagent call subtitle_inventory`。
-2. 上传字幕或压缩包，也可在下载源中查找字幕。检查输入，选压缩包成员和语言，再生成计划。CLI 对应下文的 `upload`、`discover_subtitles`、`inspect_subtitle_inputs` 和 `propose_subtitles`。
+1. 打开「媒体库 → 字幕」，在缺字幕清单中选视频。CLI 对应 `mediaagent call subtitle_inventory`。
+2. 上传字幕或压缩包，也可在下载源中查找字幕。检查输入，选压缩包成员和语言，再生成整理方案。CLI 对应下文的 `upload`、`discover_subtitles`、`inspect_subtitle_inputs` 和 `propose_subtitles`。
 3. 核对计划中的目标视频、字幕路径和冲突，再确认执行。CLI 用 `mediaagent preview-subtitles PLAN_ID` 查看预览，然后将其中的摘要作为 `expected_digest` 传给 `apply_subtitle_plan`。
 
-「浏览 → 附件」可以上传、检查暂存文件及其引用，确认后移除指定附件。CLI 用 `mediaagent list-uploads` 取得路径和身份摘要，核对后用 `mediaagent discard-upload PATH IDENTITY` 移除。要长期保留的文件请另存原件。
+「媒体库 → 附件」可以上传、检查暂存文件及其引用，确认后移除指定附件。CLI 用 `mediaagent list-uploads` 取得路径和身份摘要，核对后用 `mediaagent discard-upload PATH IDENTITY` 移除。要长期保留的文件请另存原件。
 
 ## 查找缺字幕的视频
 
@@ -81,7 +81,7 @@ mediaagent call propose_subtitles --args '{"files":[{"root":"uploads","path":"..
 
 人工确认季集、语言和片源版本无误后：
 
-1. 在「设置 → 自动化与权限」开启复制字幕，或运行 `mediaagent config set permissions.copy_subtitles true`；
+1. 在「设置 → 自动整理」开启复制字幕，或运行 `mediaagent config set permissions.copy_subtitles true`；
 2. 在开启权限之后生成计划（修改权限等配置会使之前的计划失效）；
 3. 执行：
 

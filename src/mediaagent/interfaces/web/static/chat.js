@@ -1,11 +1,12 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { errorText, invoke, request } from './api.js';
 import { route } from './review-ui.js';
-import { label, plain, t, toolLabel } from './strings.js';
-import { ConfigGuideLink, Notice, useModal } from './ui.js';
+import { goalStatus, label, plain, refusalNote, t, toolLabel } from './strings.js';
+import { ConfigGuideLink, Notice, TmdbLink, useModal } from './ui.js';
 
 const storageKey = 'mediaagent.chat.session';
 const activeKey = 'mediaagent.chat.active';
+const executionKey = 'mediaagent.chat.execution.';
 
 // Only the active turn needs to survive a tab reload. Progress comes from the server.
 function restoredTurns(session) {
@@ -80,32 +81,66 @@ function progressRows(events) {
   return rows;
 }
 
+// Only the step a failed turn stopped at affected the answer. A tool error in a turn that still
+// replied was handed to the model, so it is shown as a calm note instead of a failure.
+function stepState(event, last, end) {
+  const pending = event.type === 'model_waiting' || event.type === 'tool_started';
+  if (pending && !end && last) return 'active';
+  const calm = event.error === 'not_found' ? 'empty' : event.error === 'permission_denied' ? 'refused' : null;
+  if (last && end && end.status !== 'done' && (pending || event.type === 'tool_failed' && !calm)) return 'failed';
+  if (event.type !== 'tool_failed') return 'done';
+  return calm || 'incomplete';
+}
+
+const stepMarks = {
+  active: ['progress-spinner', 'inProgress', ''], done: ['progress-done', 'finished', '✓'],
+  failed: ['progress-error', 'failed', '×'], empty: ['progress-neutral', 'stepNotFound', '–'],
+  refused: ['progress-neutral', 'stepNeedsPermission', '–'], incomplete: ['progress-neutral', 'stepIncomplete', '–'],
+};
+
+function stepName(event, state) {
+  if (event.type !== 'model_waiting') return toolLabel(event.tool);
+  return t(state === 'active' ? 'thinking' : state === 'failed' ? 'thinkingStopped' : 'thought');
+}
+
+function stepNote(event, state) {
+  if (state === 'empty' || state === 'incomplete') return t(stepMarks[state][1]);
+  if (state === 'refused') return t('stepNeedsPermission') + '：' + refusalNote(event.reason, event.permission);
+  const { id, status } = event.result || {};
+  const caption = status && label('proposalStatus', status, goalStatus(status));
+  if (event.tool === 'inspect_movie' && id) return html`<${TmdbLink} kind="movie" id=${id} />`;
+  return [id, caption].filter(Boolean).map(plain).join(' · ');
+}
+
 function Progress({ events, end }) {
   const rows = progressRows(events);
   if (!rows.length) return null;
-  return html`<ol class="chat-progress" aria-label=${t('progress')} aria-live="polite">
-    ${rows.map((event, index) => {
-      const thinking = event.type === 'model_waiting';
-      const pending = thinking || event.type === 'tool_started';
-      const active = pending && !end && index === rows.length - 1;
-      const failed = event.type === 'tool_failed' || (pending && end && end.status !== 'done' && index === rows.length - 1);
-      const details = [event.result?.id, event.result?.status, event.error].filter(value => value != null);
-      return html`<li key=${event.seq}>
-        <span class=${active ? 'progress-spinner' : failed ? 'progress-error' : 'progress-done'}
-          role="img" aria-label=${active ? t('inProgress') : failed ? t('failed') : t('finished')}>
-          ${active ? '' : failed ? '×' : '✓'}</span>
-        <span>${thinking ? t('thinking') : toolLabel(event.tool)}</span>
-        ${details.length > 0 && html`<small>${details.map(plain).join(' · ')}</small>`}
-      </li>`;
-    })}
-  </ol>`;
+  const states = rows.map((event, index) => stepState(event, index === rows.length - 1, end));
+  const current = states.at(-1) === 'active' ? rows.at(-1) : null;
+  // Steps stay collapsed unless the turn failed; the running step is shown above them.
+  return html`<div class="chat-steps">
+    <p class="chat-activity" role="status">${current && html`<span class="progress-spinner" role="img"
+      aria-label=${t('inProgress')}></span><span>${stepName(current, 'active')}</span>`}</p>
+    <details open=${end && end.status !== 'done' ? true : undefined}><summary>${t('stepsSummary')}</summary>
+      <ol class="chat-progress" aria-label=${t('progress')}>
+        ${rows.map((event, index) => {
+          const state = states[index];
+          const [style, name, mark] = stepMarks[state];
+          const note = stepNote(event, state);
+          return html`<li key=${event.seq}>
+            <span class=${style} role="img" aria-label=${t(name)}>${mark}</span>
+            <span>${stepName(event, state)}</span>
+            ${note && html`<small>${note}</small>`}
+          </li>`;
+        })}
+      </ol></details></div>`;
 }
 
 function ChatSetupNotice() {
   return html`<p class="notice" role="status">${t('chatUnavailable')} <${ConfigGuideLink} kind="model" /></p>`;
 }
 
-function Turn({ turn, session, retry, sending, signal, onFinish, onMissing }) {
+function Turn({ turn, session, retry, retryDisabled, signal, onFinish, onMissing }) {
   const [verified, setVerified] = useState(!turn.restore);
   const [events, setEvents] = useState(turn.history?.events || []);
   const [end, setEnd] = useState(turn.history || null);
@@ -199,7 +234,7 @@ function Turn({ turn, session, retry, sending, signal, onFinish, onMissing }) {
   const timed = end && Number.isFinite(first?.at) && Number.isFinite(last?.at) && ['reply', 'turn_failed'].includes(last.type);
   if (!verified) return null;
   return html`<article class="chat-turn">
-    <header class="chat-author">${t('yourMessage')} · ${label('execution', turn.args.execution)}</header>
+    <header class="chat-author">${t('yourMessage')} · ${turn.args.execution === 'follow' ? t('followSettings') : label('execution', turn.args.execution)}</header>
     <p class="chat-message">${turn.args.message}</p>
     ${turn.names.length > 0 && html`<p class="chat-files">${turn.names.join(' · ')}</p>`}
     <section class="chat-reply">
@@ -209,23 +244,43 @@ function Turn({ turn, session, retry, sending, signal, onFinish, onMissing }) {
       ${reconnecting && html`<p role="status">${t('reconnecting')}</p>`}
       ${end?.status === 'done' && html`<p class="chat-message" role="status">${plain(end.reply)}</p>`}
       ${related.size > 0 && html`<ul class="related-items" aria-label=${t('related')}>
-        ${Array.from(related, ([key, item]) => html`<li key=${key}>${toolLabel(item.tool)} · <code>${item.id}</code>
+        ${Array.from(related, ([key, item]) => html`<li key=${key}>${toolLabel(item.tool)} · ${item.tool === 'inspect_movie'
+          ? html`<${TmdbLink} kind="movie" id=${item.id} />` : html`<code>${item.id}</code>`}
           ${Object.hasOwn(groups, item.tool) && html`<a href=${route(groups[item.tool], item.id)}>${t('handle')}</a>`}</li>`)}
       </ul>`}
       ${end?.error === 'configuration' && html`<${ChatSetupNotice} />`}
       ${end && end.status !== 'done' && end.error !== 'configuration' && html`
-        <p class="notice" role="alert">${label('turnError', end.error,
+        <p class="notice" role="alert">${last?.message || label('turnError', end.error,
           end.status === 'interrupted' ? t('interrupted') : t('turnFailed'))}
           ${end.error && html`<small>${plain(end.error)}</small>`}</p>
-        <button onClick=${() => retry(turn.args, turn.names)} disabled=${sending}>${t('retry')}</button>`}
+        <button onClick=${() => retry(turn.args, turn.names)} disabled=${retryDisabled}>${t('retry')}</button>`}
     </section>
   </article>`;
 }
 
-function Conversation({ session, available, changed, refreshOverview }) {
+// Remember only explicit choices. The server resolves a following turn when its task is submitted.
+function storedExecution(session) {
+  try {
+    const value = sessionStorage.getItem(executionKey + session);
+    if (['dry_run', 'apply'].includes(value)) return value;
+  } catch { /* Storage may be disabled. */ }
+  return null;
+}
+
+function Conversation({ session, available, defaultExecution, changed, refreshOverview }) {
   const [turns, setTurns] = useState([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const replying = turns.some(turn => !turn.history && !turn.finished);
   const [message, setMessage] = useState('');
-  const [execution, setExecution] = useState('dry_run');
+  const [chosen, setChosen] = useState(() => storedExecution(session));
+  const configured = ['dry_run', 'apply'].includes(defaultExecution) ? defaultExecution : null;
+  function choose(mode) {
+    setChosen(mode);
+    try {
+      if (mode) sessionStorage.setItem(executionKey + session, mode);
+      else sessionStorage.removeItem(executionKey + session);
+    } catch { /* Storage may be disabled. */ }
+  }
   const [files, setFiles] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
@@ -238,8 +293,10 @@ function Conversation({ session, available, changed, refreshOverview }) {
   const following = useRef(true);
   const [before, setBefore] = useState(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [historyError, setHistoryError] = useState('');
   async function loadHistory(cursor) {
     setLoadingOlder(true);
+    setHistoryError('');
     const [cached] = cursor ? [] : restoredTurns(session);
     try {
       const result = await invoke('get_chat_session', { session, ...(cursor && { before: cursor }) }, signal);
@@ -255,9 +312,10 @@ function Conversation({ session, available, changed, refreshOverview }) {
       }));
       // A locally accepted or restored turn owns its stream, including when history arrives later.
       setTurns(local => [...loaded.filter(row => !local.some(turn => turn.id === row.id)), ...local]);
+      if (!cursor) setHistoryLoaded(true);
     } catch (failure) {
       if (signal.aborted) return;
-      setError(errorText(failure));
+      setHistoryError(errorText(failure));
       if (cached && failure.code === 'network_error') {
         setTurns(local => local.some(turn => turn.id === cached.id) ? local : [cached, ...local]);
       }
@@ -296,8 +354,10 @@ function Conversation({ session, available, changed, refreshOverview }) {
     setUploading(false);
   }
 
+  const turnBlocked = !available || !historyLoaded || sending || replying;
+
   async function send(args, names) {
-    if (!available) return false;
+    if (turnBlocked) return false;
     setError('');
     setSending(true);
     const start = Date.now();
@@ -321,10 +381,13 @@ function Conversation({ session, available, changed, refreshOverview }) {
     }
   }
 
+  const sendDisabled = turnBlocked || uploading ||
+    !message.trim() || files.some(file => !file.ref);
+
   async function submit(event) {
     event.preventDefault();
-    if (sending || uploading || !message.trim() || files.some(file => !file.ref)) return;
-    const args = { message, execution, files: files.map(file => file.ref) };
+    if (sendDisabled) return;
+    const args = { message, execution: chosen || 'follow', files: files.map(file => file.ref) };
     if (await send(args, files.map(file => file.name))) {
       setMessage('');
       setFiles([]);
@@ -341,18 +404,31 @@ function Conversation({ session, available, changed, refreshOverview }) {
         onClick=${() => { following.current = false; loadHistory(before); }}>${t('olderTurns')}</button>`}
         ${turns.map(turn => html`<${Turn} key=${turn.id} turn=${turn} session=${session} signal=${signal}
         onMissing=${() => setTurns(list => list.filter(item => item.id !== turn.id))}
-        onFinish=${() => { changed(); refreshOverview(); }} retry=${send} sending=${sending || !available} />`)}</div>
+        onFinish=${() => {
+          setTurns(list => list.map(item => item.id === turn.id ? { ...item, finished: true } : item));
+          changed(); refreshOverview();
+        }} retry=${send} retryDisabled=${turnBlocked} />`)}</div>
     </div>
     <form class="panel composer" onSubmit=${submit}>
+      <${Notice} message=${historyError} />
+      ${historyError && !historyLoaded && html`<button type="button" onClick=${() => loadHistory()}>${t('retryHistory')}</button>`}
       ${available === false && html`<${ChatSetupNotice} />`}
       <label class="message-field">${t('messageBox')}
         <textarea name="message" required maxLength="3000" rows="3" disabled=${sending}
-          placeholder=${t('messageHint')} value=${message} onInput=${event => setMessage(event.currentTarget.value)}></textarea>
+          onKeyDown=${event => {
+            if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            if (!sendDisabled) event.currentTarget.form.requestSubmit();
+          }} placeholder=${t('messageHint')} value=${message} onInput=${event => setMessage(event.currentTarget.value)}></textarea>
       </label>
       <fieldset class="execution-mode"><legend>${t('executionMode')}</legend>
+        <label><input type="radio" name="execution" value="follow" checked=${!chosen}
+          onChange=${() => choose(null)} />${t('followSettings')}</label>
         ${['dry_run', 'apply'].map(mode => html`<label key=${mode}><input type="radio" name="execution" value=${mode}
-          checked=${execution === mode} onChange=${() => setExecution(mode)} />${label('execution', mode)}</label>`)}
+          checked=${chosen === mode} onChange=${() => choose(mode)} />${label('execution', mode)}</label>`)}
       </fieldset>
+      <p class="composer-hint execution-source">${chosen && t('executionOverride')}
+        ${chosen && configured && ' · '}${configured && t('settingsValue') + label('execution', configured)}</p>
       <p class="composer-hint">${t('approvalHint')}</p>
       ${files.length > 0 && html`<ul class="attachment-list" aria-label=${t('attachments')}>
         ${files.map((file, index) => html`<li><span>${file.name}</span>
@@ -366,14 +442,14 @@ function Conversation({ session, available, changed, refreshOverview }) {
         <input ref=${picker} type="file" multiple hidden onChange=${attach} />
         <button type="button" disabled=${uploading || sending} onClick=${() => picker.current.click()}>
           ${uploading ? t('uploading') : t('attachFiles')}</button>
-        <button type="submit" class="primary" disabled=${!available || sending || uploading || !message.trim() || files.some(file => !file.ref)}>
+        <button type="submit" class="primary" disabled=${sendDisabled}>
           ${sending ? t('sending') : t('sendMessage')}</button>
       </div>
     </form>
   </div>`;
 }
 
-export function ChatPage({ available, selected, refreshOverview }) {
+export function ChatPage({ available, defaultExecution, selected, refreshOverview }) {
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const session = selected;
@@ -398,7 +474,7 @@ export function ChatPage({ available, selected, refreshOverview }) {
     <div class="split-layout chat-layout">
       <aside id="sessions" class=${open ? 'sessions open' : 'sessions'} aria-label=${t('sessions')}>
         <${SessionList} session=${session} revision=${revision} onDeleted=${startNew} collapse=${() => setOpen(false)} /></aside>
-      ${session === 'invalid' ? html`<${Notice} message=${t('invalidSession')} />` : html`<${Conversation} key=${session} session=${session} available=${available} changed=${changed} refreshOverview=${refreshOverview} />`}
+      ${session === 'invalid' ? html`<${Notice} message=${t('invalidSession')} />` : html`<${Conversation} key=${session} session=${session} available=${available} defaultExecution=${defaultExecution} changed=${changed} refreshOverview=${refreshOverview} />`}
     </div>`;
 }
 
@@ -410,6 +486,7 @@ function SessionDialog({ item, rename, close, saved }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const action = t(rename ? 'renameSession' : 'deleteSession');
+
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
