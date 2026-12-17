@@ -59,7 +59,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`get_episode_group`](#get_episode_group) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`get_episode_groups`](#get_episode_groups) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`get_episodes`](#get_episodes) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
-| [`get_guide_state`](#get_guide_state) | 只读 |  | ✓ |  |  |  |  |
+| [`get_guide_state`](#get_guide_state) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`get_harness_goal`](#get_harness_goal) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`get_job_status`](#get_job_status) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`get_plan`](#get_plan) | 只读 | ✓ | ✓ | ✓ |  |  |  |
@@ -70,6 +70,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`goal_propose_organization`](#goal_propose_organization) | 提议 | ✓ |  |  |  |  | ✓ |
 | [`goal_propose_subtitles`](#goal_propose_subtitles) | 提议 | ✓ |  |  |  |  | ✓ |
 | [`harness_status`](#harness_status) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`health_report`](#health_report) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`inspect_collection`](#inspect_collection) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
 | [`inspect_download`](#inspect_download) | 只读 | ✓ | ✓ | ✓ | ✓ |  |  |
 | [`inspect_download_files`](#inspect_download_files) | 只读 | ✓ | ✓ |  |  |  |  |
@@ -101,6 +102,8 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`model_presets`](#model_presets) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`model_prices`](#model_prices) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`notify_download`](#notify_download) | 提议 | ✓ | ✓ | ✓ |  |  |  |
+| [`organize_download_file`](#organize_download_file) | 提议 | ✓ | ✓ |  |  |  |  |
+| [`preview_recognition`](#preview_recognition) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_rollback`](#preview_rollback) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_subtitle_plan`](#preview_subtitle_plan) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`probe_source_media`](#probe_source_media) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
@@ -144,13 +147,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`test_service`](#test_service) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`test_tmm_scrape`](#test_tmm_scrape) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`tick`](#tick) | 变更 | ✓ |  |  |  |  |  |
-| [`update_guide_state`](#update_guide_state) | 变更 |  | ✓ |  |  |  |  |
+| [`update_guide_state`](#update_guide_state) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`usage_summary`](#usage_summary) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`validate_plan`](#validate_plan) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`verify_library`](#verify_library) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`verify_path_sample`](#verify_path_sample) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`web_overview`](#web_overview) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`web_shell_status`](#web_shell_status) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`work_summary`](#work_summary) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`worker_busy`](#worker_busy) | 只读 | ✓ | ✓ |  |  |  |  |
 
 ## 能力
@@ -218,7 +222,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：验证并启用指定的配置提案。
+- 说明：批准并测试指定的配置提案，测试通过后保存。
 - 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
 
 | 参数 | 类型 | 必填 | 约束 |
@@ -250,6 +254,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
 - 说明：管理媒体库及默认去向。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -263,7 +268,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：提议（`propose`）
 - 受众：`operator`、`web`、`mcp`
-- 说明：发送聊天消息，返回回复和本轮工具调用记录。
+- 说明：返回回复和本轮工具调用记录。仅 Web 和本机管理员可指定 topic（guide 或设置页标识）和可选的设置键 field。设置会话固定主题，只有 propose 为 true 时才允许生成一项提案。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -272,6 +277,9 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `turn` | `string` | 否 |  |
 | `files` | `array<object>` | 否 | 结构见下方 |
 | `execution` | `string` | 否 | `{"enum": ["dry_run", "apply"]}` |
+| `topic` | `string` | 否 |  |
+| `field` | `string` | 否 |  |
+| `propose` | `boolean` | 否 |  |
 
 `files` 的结构：
 
@@ -337,7 +345,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：检查 TMM 写入的 NFO 后启用文件夹刮削，或恢复扫描所有数据源。
+- 说明：检查 TMM 写入的资料文件（NFO）后启用文件夹刮削，或恢复扫描所有数据源。
 - 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
 
 | 参数 | 类型 | 必填 | 约束 |
@@ -437,6 +445,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `sections` | `object` | 否 |  |
+| `endpoint` | `string` | 否 |  |
 
 ### `detect_qbit_mappings`
 
@@ -573,7 +582,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 ### `get_guide_state`
 
 - 副作用：只读（`read`）
-- 受众：`web`
+- 受众：`operator`、`web`
 - 说明：读取管理员的首次使用引导进度。
 
 无参数。
@@ -754,6 +763,16 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 无参数。
 
+### `health_report`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：读取最近一次检查发现的未解决问题和修复步骤。传入 refresh=true 可重新检查。检查不完整时保留上次发现的问题。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `refresh` | `boolean` | 否 |  |
+
 ### `inspect_collection`
 
 - 副作用：只读（`read`）
@@ -782,7 +801,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`
-- 说明：分页列出下载器文件，逐项核对映射、源目录可读性和文件大小。
+- 说明：分页列出下载文件。`summary` 统计整次下载选中的视频，`placed` 为已核实放置的视频数，`remaining` 为剩余数，其中 `needs_review` 为需核对数。视频的 `work_row` 显示整理结果和下一步。修正识别时使用 `work_row.job_id` 和 `work_row.index`。单独整理时核对配套字幕和原任务的审批与执行方式，提交文件的 `index` 和 `selection.review_version`。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1187,6 +1206,31 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `instance` | `string` | 是 |  |
 | `torrent_hash` | `string` | 是 |  |
 
+### `organize_download_file`
+
+- 副作用：提议（`propose`）
+- 受众：`operator`、`web`
+- 说明：按下载文件序号和核对版本，为剩余的一个视频及配套字幕创建整理任务，返回新任务或已有任务的编号。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `instance` | `string` | 是 |  |
+| `torrent_hash` | `string` | 是 |  |
+| `index` | `integer` | 是 | `{"minimum": 0}` |
+| `review_version` | `string` | 是 |  |
+
+### `preview_recognition`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：用 get_job_status 的 review_version 和一条带来源、文件版本的映射核对 TMDB 身份，预览目标和冲突。确认后通过 resume_task 提交返回的 mapping。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `job_id` | `string` | 是 |  |
+| `expected_plan_id` | `string` | 是 |  |
+| `mapping` | `object` | 是 |  |
+
 ### `preview_rollback`
 
 - 副作用：只读（`read`）
@@ -1234,11 +1278,11 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：提议（`propose`）
 - 受众：`operator`、`web`、`mcp`、`chat`
-- 说明：为已有集成生成使用新凭据引用的提案，供管理员录入、验证和批准。
+- 说明：提议更换已有服务的凭据。管理员私下录入并批准后，系统测试连接，通过后保存。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
-| `kind` | `string` | 是 | `{"enum": ["qbittorrent", "tmm", "plex"]}` |
+| `kind` | `string` | 是 | `{"enum": ["qbittorrent", "tmm", "plex", "tmdb"]}` |
 | `name` | `string` | 是 |  |
 
 ### `propose_service`
@@ -1262,6 +1306,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
     "qbittorrent",
     "tmm",
     "plex",
+    "tmdb",
     "storage",
     "mounts",
     "automation",
@@ -1325,8 +1370,8 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
             "type": "string"
           },
           "plex_section": {
-            "minimum": 1,
-            "type": "integer"
+            "pattern": "^[1-9][0-9]{0,17}$",
+            "type": "string"
           },
           "type": {
             "enum": [
@@ -1469,7 +1514,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
       "type": "array"
     },
     "url": {
-      "description": "qBittorrent、TMM 或 Plex 的 HTTP 基础地址",
+      "description": "qBittorrent、TMM、Plex 或 TMDB 的 HTTP 基础地址。TMDB 留空时使用已配置的地址或默认地址。",
       "type": "string"
     },
     "visible_root": {
@@ -1693,6 +1738,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `accept_suggestion` | `boolean` | 否 |  |
 | `apply_detected` | `boolean` | 否 |  |
 | `reviewed_sections` | `object` | 否 |  |
+| `endpoint` | `string` | 否 |  |
 
 ### `scan`
 
@@ -1805,12 +1851,13 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `unset` | `boolean` | 否 |  |
 | `confirm_redirect` | `object` | 否 |  |
 | `expected_revision` | `string` | 否 |  |
+| `plex_endpoint` | `string` | 否 |  |
 
 ### `setup_status`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`、`chat`
-- 说明：查看存储、集成、凭据就绪状态及生效策略。
+- 说明：查看存储、集成、凭据就绪状态及生效策略。管理员可传入 guide=true 读取四步就绪状态 guide_ready 和首个未完成步骤 guide_step（1 至 4，全部完成时为空）。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1832,7 +1879,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：提议（`propose`）
 - 受众：`operator`、`web`
-- 说明：在后台开始聊天轮次，立即返回会话和轮次标识，供查询进度。重试时传入相同的 session、turn 和输入可查询原轮次。同一会话已有轮次运行或后台工作线程已满时返回 busy。
+- 说明：在后台开始聊天轮次，立即返回会话和轮次标识，供查询进度。设置主题和提案权限与 chat 相同。重试时传入相同的 session、turn 和输入可查询原轮次。同一会话已有轮次运行或后台工作线程已满时返回 busy。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1841,6 +1888,9 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `files` | `array<object>` | 否 | 结构见下方 |
 | `execution` | `string` | 否 | `{"enum": ["dry_run", "apply", "follow"]}` |
 | `turn` | `string` | 否 |  |
+| `topic` | `string` | 否 |  |
+| `field` | `string` | 否 |  |
+| `propose` | `boolean` | 否 |  |
 
 `files` 的结构：
 
@@ -2014,7 +2064,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：选择一个已整理的视频，让 TMM 刮削其文件夹并核对匹配的 NFO。
+- 说明：选择一个已整理的视频，让 TMM 刮削其文件夹并核对匹配的资料文件。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -2031,8 +2081,8 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 ### `update_guide_state`
 
 - 副作用：变更（`mutate`）
-- 受众：`web`
-- 说明：保存首次使用引导进度。核对服务时须回传页面所见的 serviceVersion，完成引导时须回传 serviceVersion 和 automationVersion。同时保存自动化设置时，传入 automation 键值对象和页面读取的 settings_revision。配置变更后须重新核对。「稍后继续」须提交页面读取的进度修订号，进度已变更时保留最新记录。初始化仅在没有记录时导入进度，返回当前记录与是否首次创建。
+- 受众：`operator`、`web`
+- 说明：保存首次使用引导进度。命令行首次以 initialize=true 启动引导时，尚无自动化配置和任务的新安装会暂缓下载同步。核对服务时须回传 serviceVersion，完成引导时须回传 serviceVersion 和 automationVersion。传入 automation 键值对象和核对过的 settings_revision 可同时保存自动化设置。使用当前策略完成时传入空对象。配置变更后须重新核对。「稍后继续」须提交页面读取的进度修订号，进度已变更时保留最新记录。初始化仅在没有记录时导入进度，返回当前记录与是否首次创建。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -2104,6 +2154,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`
 - 说明：读取待处理数量、聊天可用性、引导进度所需的配置状态和配置文件状态。
+
+无参数。
+
+### `work_summary`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：按待确认页顺序汇总任务、提案和未解决的存储问题，按任务创建顺序返回最近三个已核实的整理结果。
 
 无参数。
 

@@ -100,7 +100,7 @@ class WebAuth:
         token = secrets.token_urlsafe(32)
         now = time.time()
         self.store.create_admin(username, credentials, digest(token), now + SESSION_SECONDS, now, CONFIRM_SECONDS,
-                                wait_for_guide=not self.service.config.data.get("automation"))
+                                automation=self.service.config.data.get("automation"))
         self.setup_digest = None
         self.attempts.clear(peer)
         return token

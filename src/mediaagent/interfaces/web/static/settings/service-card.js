@@ -1,262 +1,332 @@
 import { equalValue, useDraftBase } from './draft-base.js';
 import { html, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke, request } from '../api.js';
-import { fieldLabels, label, libraryCopy, settingsCopy, serviceInfo, t, credentialHelp, plexReasons } from '../strings.js';
-import { Notice } from '../ui.js';
-import { Feedback, RedirectPrompt, parseField, sameFieldInput, servicePrefix, sourceNames, useAction, useFormDraft, useLoad } from './fields.js';
+import { fieldLabels, healthMessages, label, libraryCopy, settingsCopy, serviceInfo, t, credentialHelp, plexReasons } from '../strings.js';
+import { Disclosure, Notice, reveal, settingsHref } from '../ui.js';
+import { Feedback, RedirectPrompt, parseField, sameFieldInput, servicePrefix, sourceNames, useAction, useLoad } from './fields.js';
 import { FolderChoice } from './folder-browser.js';
-import { MappingTable, PlexPathReview } from './services.js';
-import { useConnectionDraft, useContribution } from './page-draft.js';
+import { DownloadLocations, MappingTable, PlexPathReview, PlexSettings, SectionChoice, useFolderView } from './services.js';
+import { useConnectionDraft, useContribution, useDraftView } from './page-draft.js';
 import { credentialTargetKeys, privateFields } from './secrets.js';
 
 const examples = { qbittorrent: 'http://qbittorrent:8080', plex: 'http://plex:32400',
   tmm: 'http://tmm:7878', tmdb: 'https://api.themoviedb.org/3' };
 
-export function DownloadFolder({ data, instance, remote, local, caption, revision = data.revision }) {
+export function DownloadFolder({ data, instance, remote, local, caption, idle, chosen, choose, unavailable }) {
   const action = useAction();
-  const [chosen, choose] = useState(null);
-  const selected = local || chosen;
-  const base = useDraftBase(Boolean(chosen), () => choose(null));
-  useContribution(null, Boolean(chosen), null, () => choose(null), false, null, instance && servicePrefix('qbittorrent', instance));
+  const selected = chosen || local;
+  const clear = () => choose(null);
+  const base = useDraftBase(Boolean(chosen), clear);
+  useContribution(null, Boolean(chosen), null, clear, false, null, instance && servicePrefix('qbittorrent', instance));
+  function select(path) {
+    choose(path);
+    if (!instance) adopt(path);
+  }
   function adopt(path) {
     action.run(async signal => {
       await data.save(expected_revision => invoke('adopt_download_folder', { path, instance, remote, expected_revision }, signal),
-        { reviewedRevision: instance ? revision : undefined, signal, check: base.guard({}, {
-          tables: ['sources', 'mount_markers', ...(instance ? [servicePrefix('qbittorrent', instance)] : [])],
+        { signal, check: base.guard({}, {
+          tables: instance ? credentialTargetKeys('qbittorrent', instance) : ['sources', 'mount_markers'],
         }) });
-      choose(null);
+      clear();
       return settingsCopy.savedDownloadFolder;
     });
   }
-  return html`<div data-dirty=${Boolean(chosen)}>${chosen && html`<p>${settingsCopy.downloadPath(remote, chosen)}</p>`}
-    ${selected && html`<button type="button" disabled=${action.busy || !data.file.writable || revision !== data.revision}
-    onClick=${() => adopt(selected)}>${settingsCopy.adoptDownloadFolder}</button>`}
-    ${!local &&
-    html`<${FolderChoice} caption=${caption} disabled=${action.busy || !data.file.writable || revision !== data.revision} onChoose=${instance ? choose : adopt} />`}
+  const controls = html`<div data-dirty=${Boolean(chosen)}>${chosen && html`<p tabindex="-1" ref=${reveal}>${settingsCopy.downloadChoice(remote, chosen)}</p>`}
+    ${selected && html`<button type="button" disabled=${action.busy || !data.file.writable || unavailable}
+    ref=${!instance && !action.busy ? reveal : null} onClick=${() => adopt(selected)}>${settingsCopy.adoptDownloadFolder}</button>`}
+    ${(!local || chosen) &&
+    html`<${FolderChoice} caption=${caption} disabled=${action.busy || !data.file.writable} onChoose=${select} />`}
     <${Feedback} action=${action} /></div>`;
+  return idle && !selected ? html`<${Disclosure} title=${settingsCopy.setDownloadFolder}>${controls}<//>` : controls;
 }
 
-function DownloadPaths({ row, data, version }) {
-  const result = useLoad(signal => invoke('detect_qbit_mappings', { instance: row.name, setup: true }, signal),
-    [row.name, version]);
-  const report = result.loading ? null : result.value;
-  return html`<div aria-label="下载文件夹"><${Notice} message=${result.error} />
-    ${result.loading && html`<p role="status">正在查找下载文件夹…</p>`}
-    ${report && !report.folders.length && html`<p>${settingsCopy.noDownloadLocation}</p>`}
-    ${report?.folders.map((folder, index) => folder.hidden
-      ? html`<p key=${index}>已隐藏一个下载文件夹：路径含有访问凭据。</p>` : html`<div key=${folder.remote}>
-      <p>${settingsCopy.downloadPath(folder.remote, folder.local)}</p>
-      ${!folder.local ? html`<p>${settingsCopy.unmatchedDownload}</p>` :
-        !folder.matched && html`<small>${settingsCopy.uncheckedDownloadPath}</small>`}
-      ${folder.adopted ? html`<small>${settingsCopy.adoptedDownloadFolder}</small>` : data.batch ? html`<a href="#/settings/storage">${settingsCopy.setDownloadFolder}</a>` :
-        html`<${DownloadFolder} data=${data} instance=${row.name} remote=${folder.remote} local=${folder.local}
-          revision=${report.revision} caption="选择 qBittorrent 下载到的文件夹" />`}</div>`)}</div>`;
+function DownloadPaths({ row, data, version, unavailable }) {
+  const [choices, setChoices] = useState(new Map());
+  const copy = healthMessages.locations;
+  const key = servicePrefix('qbittorrent', row.name) + '.mappings';
+  const view = useFolderView(data.batch && data.settings[key]);
+  const [attempt, retry] = useState(0);
+  const resultRef = useRef(null);
+  const destination = useRef(null);
+  const result = useLoad(async signal => {
+    const report = await invoke('detect_qbit_mappings', { instance: row.name, setup: true }, signal);
+    if (!report.complete && !report.folders.length) throw new Error(copy.incomplete);
+    return report;
+  }, [row.name, version, attempt], true);
+  const report = result.error ? { folders: [], ...result.value, complete: false } : result.value;
+  function reload(ref) {
+    destination.current = ref;
+    // A manual retry must pick up settings changed outside this page, too.
+    if (ref) data.refresh();
+    else retry(n => n + 1);
+  }
+  useLayoutEffect(() => {
+    if (!view) return;
+    view.report = report;
+    view.reload = reload;
+    view.listeners.forEach(update => update());
+    return () => { delete view.reload; delete view.report; };
+  }, [view, result]);
+  useLayoutEffect(() => {
+    if (!result.loading && destination.current) {
+      reveal(destination.current.current);
+      destination.current = null;
+    }
+  }, [result]);
+  function action(folder, assessment) {
+    if (data.batch) return assessment.affected > 0 &&
+      html`<a href=${settingsHref({page: 'downloader', field: key})}>${copy.review}</a>`;
+    const id = assessment.location_id;
+    const chosen = choices.get(id)?.path;
+    const blocked = assessment.missing || folder.adopted || assessment.state === 'unreadable' || report.pathspace || data.settings[key]?.locked;
+    if (blocked && !chosen) return null;
+    function choose(path) {
+      setChoices(previous => {
+        const next = new Map(previous);
+        if (path) next.set(id, { remote: folder.remote, path });
+        else next.delete(id);
+        return next;
+      });
+    }
+    return html`<${DownloadFolder} data=${data} instance=${row.name} remote=${folder.remote} local=${folder.local}
+      chosen=${chosen} choose=${choose} unavailable=${unavailable || blocked || result.loading || result.error}
+      idle=${assessment.state === 'unused'} caption=${copy.choose} />`;
+  }
+  return html`<div aria-label="下载文件夹" ref=${resultRef} tabindex="-1">
+    ${result.loading && html`<p role="status">${copy.checking}</p>`}
+    ${report && html`<${DownloadLocations} report=${report} choices=${choices} retry=${() => reload(resultRef)} action=${action} />`}</div>`;
 }
 
-function PlexChoices({ data, catalog, version, provisional, continuePlex }) {
-  const types = { movie: 'movie', tv: 'show' };
-  const [draft, setDraft] = useState(null);
-  const savedCatalog = useRef(null);
-  const [returnedError, setReturnedError] = useState('');
+function PlexRetry({ error }) {
+  return error && html`<p class="notice" role="alert" tabindex="-1" ref=${reveal}>${error} ${libraryCopy.retrySections}</p>`;
+}
+
+function PlexChoices({ data, catalog, provisional, discardedPlexRevision, fresh, connectionEdited, pathEdited }) {
+  const [edit, setEdit] = useState(null);
+  const draft = edit?.sections;
+  const accepted = edit?.accepted;
+  const action = useAction();
+  const returnedError = !data.batch && action.error;
   const errorField = useRef(null);
   useLayoutEffect(() => {
     if (!returnedError || !errorField.current) return;
     errorField.current.querySelector('select')?.focus({ preventScroll: true });
     errorField.current.scrollIntoView({ block: 'center' });
   }, [returnedError]);
-  const fresh = catalog !== savedCatalog.current && catalog.revision === data.revision;
   const libraries = data.settings['library.libraries'];
   const rows = libraries.value;
-  const matches = new Map(Object.entries(catalog.libraries || {}));
-  function initial(row) {
-    const saved = String(row.plex_section ?? '');
-    if (continuePlex?.discardedRevision === catalog.revision) return saved;
-    if (!fresh || saved || libraries.locked || catalog.omitted?.includes(row.name)) return saved;
-    const match = matches.get(row.name);
-    if (match || !catalog.complete) return saved;
-    const suffix = '/' + row.folder;
-    const choices = catalog.sections.filter(section => section.type === types[row.type] && section.locations.some(path =>
-      ('/' + path.replaceAll('\\', '/').split('/').filter(Boolean).join('/')).endsWith(suffix)));
-    return choices.length === 1 ? choices[0].id : '';
-  }
-  const defaults = Object.fromEntries(rows.map(row => [row.name, initial(row)]));
-  const suggestions = Object.fromEntries(rows.filter(row => defaults[row.name] !== String(row.plex_section ?? ''))
-    .map(row => [row.name, defaults[row.name]]));
+  const readonly = libraries.locked || !data.file.writable;
+  const suggestions = fresh && !libraries.locked && discardedPlexRevision !== catalog.revision
+    ? catalog.suggested : {};
   function change(row, value) {
-    setReturnedError('');
-    setAccept(null);
-    const next = { ...(draft || (suggested ? suggestions : {})), [row.name]: value || null };
-    if (value === initial(row) && value === String(row.plex_section ?? '')) delete next[row.name];
-    setDraft(Object.keys(next).length ? next : null);
+    if (returnedError) action.closeReview();
+    const next = { ...draft, [row.name]: value || null };
+    if (!Object.hasOwn(suggestions, row.name) && value === (row.plex_section ?? '')) delete next[row.name];
+    setEdit(Object.keys(next).length ? { catalog, sections: next } : null);
   }
   // Preview suggestions when clean. During a manual edit both detection and
   // saving use exactly the same per-library changes.
   const sections = draft ?? suggestions;
   const selection = JSON.stringify(sections);
-  const detection = useLoad(async signal => fresh ? {
-    selection, report: await invoke('detect_plex_paths', { sections }, signal),
-  } : null, [selection, fresh, data.revision, version]);
+  const serverChanged = edit && edit.catalog.endpoint !== catalog.endpoint;
+  const unavailable = draft && edit.catalog !== catalog && Object.entries(draft).some(([name, id]) =>
+    !Object.hasOwn(catalog.choices, name) || id && !catalog.choices[name].includes(id));
+  const canDetect = fresh && !serverChanged && !unavailable;
+  const detection = useLoad(async signal => {
+    if (!canDetect) return null;
+    const report = await invoke('detect_plex_paths', { sections, endpoint: catalog.endpoint }, signal);
+    if (report.endpoint === catalog.endpoint && report.revision !== catalog.revision) {
+      // Refresh once for a new edit. A stale recheck must not restart discovery.
+      if (edit?.catalog === catalog) data.refresh();
+      throw new Error(settingsCopy.reviewChanged);
+    }
+    return { catalog, selection, report };
+  }, [catalog, selection, canDetect]);
   const reply = detection.value;
-  const report = fresh && !detection.loading && reply?.selection === selection &&
-    reply.report.revision === data.revision ? reply.report : null;
-  const action = useAction();
+  const current = canDetect && !detection.loading && reply?.catalog === catalog && reply.selection === selection ? reply.report : null;
+  const stale = detection.code === 'configuration_changed' || current && current.endpoint !== catalog.endpoint;
+  // Path detection enumerates sections again and resolves the submitted IDs.
+  const removed = unavailable || !stale && current?.complete && Object.entries(sections).some(
+    ([name, id]) => id && current.libraries[name]?.section !== id);
+  const menu = current?.complete && !stale ? { ...catalog, sections: current.sections } : catalog;
+  const report = stale || removed ? null : current;
   const hasChoice = Object.keys(sections).length > 0;
   const suggested = hasChoice && !draft && data.file.writable && !detection.error;
   const choosing = Boolean(draft) || suggested;
   const changed = choosing ||
     (!provisional && report?.status === 'matched' && (report.same_path ? report.current != null : report.current !== report.visible_root));
-  const [accepted, setAccept] = useState(null);
-  const accept = accepted && report?.suggestion && accepted.endpoint === report.endpoint &&
-    accepted.reviewed_path === report.suggestion.visible_root &&
-    JSON.stringify(accepted.reviewed_sections) === JSON.stringify(report.reviewed_sections) ? accepted : null;
+  const pathChanged = accepted && report && (accepted.reviewed_path !== report.suggestion?.visible_root ||
+    !equalValue(accepted.reviewed_sections, report.reviewed_sections));
+  const issue = serverChanged ? libraryCopy.serverChanged : removed ? libraryCopy.sectionChanged :
+    pathChanged && settingsCopy.plexReviewChanged;
   function review(acceptance) {
-    return acceptance || { sections, reviewed_path: !choosing && report?.status === 'matched' ? report.visible_root : null, accept_suggestion: false };
+    return acceptance || { endpoint: catalog.endpoint, sections,
+      reviewed_path: !choosing && report?.status === 'matched' ? report.visible_root : null, accept_suggestion: false };
   }
   function acceptPath() {
     const snapshot = { endpoint: report.endpoint, sections, reviewed_sections: report.reviewed_sections,
       reviewed_path: report.suggestion.visible_root, accept_suggestion: true };
-    setAccept(snapshot);
+    setEdit({ catalog, accepted: snapshot });
     if (!data.batch) save(snapshot);
   }
-  const pending = Boolean(draft || accept);
+  const ready = report && !pathChanged;
   function adoptSuggestions() {
     if (!draft && !data.batch) { save(review()); return; }
-    setDraft({ ...suggestions, ...draft });
-    setAccept(null);
+    setEdit({ catalog, sections: { ...suggestions, ...draft } });
   }
-  function clearChoices() { setDraft(null); setAccept(null); setReturnedError(''); }
-  const contribute = pending || Boolean(data.batch && choosing);
-  const base = useDraftBase(pending || choosing, clearChoices);
-  const plexGuard = () => base.guard({}, { keys: ['plex.visible_root', ...(Object.keys(sections).length ? ['library.libraries'] : [])] });
-  useContribution(data.batch, contribute, (_changes, _credentials, options) => {
-    if (options.plex_review || !report) throw { message: settingsCopy.waitForPlexPath };
-    options.plex_review = { endpoint: report.endpoint, ...review(accept) };
-    return plexGuard();
-  }, clearChoices, !report, null, pending ? 'plex' : null, !pending);
-  async function persist(acceptance, signal) {
-    const { endpoint, ...fields } = review(acceptance);
-    const result = await data.save(expected_revision => invoke('save_plex_libraries', { ...fields, expected_revision }, signal),
-      { reviewedRevision: catalog.revision, check: plexGuard(), signal });
-    savedCatalog.current = catalog;
-    clearChoices();
-    return result;
-  }
-  useLayoutEffect(() => {
-    if (!continuePlex || !choosing) return;
-    continuePlex.current = {
-      save(signal) {
-        setReturnedError('');
-        return persist({ sections, reviewed_path: null, accept_suggestion: false }, signal);
-      },
-      returnToForm: setReturnedError,
+  function clearChoices() { setEdit(null); action.closeReview(); }
+  const contribute = Boolean(edit || data.batch && choosing);
+  const base = useDraftBase(edit, clearChoices);
+  function plexGuard() {
+    const check = base.guard({}, { keys: ['plex.visible_root', ...(hasChoice ? ['library.libraries'] : [])] });
+    return effective => {
+      check(effective);
+      // A section must be reviewed against the catalog for the revision being saved.
+      if (effective.revision !== catalog.revision) throw { code: 'configuration_changed', message: settingsCopy.reviewChanged };
     };
-    return () => { continuePlex.current = null; };
-  });
+  }
+  useContribution(data.batch, contribute, ready ? (_changes, _credentials, options) => {
+    if (options.plex_review) throw { message: settingsCopy.waitForPlexPath };
+    options.plex_review = review(accepted);
+    return plexGuard();
+  } : null, clearChoices, !ready, null, edit ? 'plex' : null, !edit);
   function save(acceptance) {
     action.run(async signal => {
+      const fields = review(acceptance);
       try {
-        await persist(acceptance, signal);
+        await data.save(expected_revision => invoke('save_plex_libraries', { ...fields, expected_revision }, signal),
+          { check: plexGuard(), signal });
       } catch (error) {
-        setAccept(null);
+        if (acceptance?.accept_suggestion) setEdit(null);
         throw error;
       }
+      clearChoices();
       return '已保存媒体库。';
     });
   }
-  return html`<form aria-label="Plex 媒体库" data-dirty=${contribute}
-    onSubmit=${e => { e.preventDefault(); if (data.batch) data.batch.submit(null); else if (draft) save(); }}><fieldset disabled=${!fresh || action.busy || !data.file.writable}>
+  return html`<form aria-label="Plex 媒体库" hidden=${connectionEdited} data-dirty=${contribute}
+    onSubmit=${e => { e.preventDefault(); if (data.batch) data.batch.submit(null); else if (draft && report) save(); }}><fieldset disabled=${!fresh || stale || action.busy || !data.file.writable}>
     ${rows.map(row => {
-      const { name, type, plex_section } = row;
-      const caption = libraryCopy.sectionLabel(name);
-      const match = matches.get(name);
-      if (match && !match.manual) return html`<p>${name} · ${libraryCopy.plexMatch(match)}</p>`;
-      const options = catalog.sections.filter(s => s.type === types[type]);
-      const ambiguous = catalog.candidates?.[name]?.length > 1;
-      const saved = String(plex_section ?? '');
-      // A dirty draft only contains the selections it will submit.
-      const selected = draft ? (Object.hasOwn(draft, name) ? draft[name] : saved) : suggested ? defaults[name] : saved;
-      const unavailable = saved && !options.some(s => s.id === saved);
+      const { name } = row;
+      const match = catalog.libraries[name];
+      const edited = draft && Object.hasOwn(draft, name);
+      if (match?.indexed && !edited) return html`<p>${name} · ${libraryCopy.plexMatch(match)}</p>`;
+      const saved = row.plex_section ?? '';
+      const preview = suggested && Object.hasOwn(suggestions, name);
+      // During manual edits show exactly the changes that will be submitted, including clears.
+      const value = edited ? draft[name] ?? '' : preview ? suggestions[name] : readonly && match ? match.section : saved;
       const showError = returnedError && name === Object.keys(sections)[0];
-      return html`${ambiguous && html`<p>${libraryCopy.pickSection}</p>`}
-        <div ref=${showError ? errorField : null}>
-          <label class="field">${caption}<select aria-label=${caption} value=${selected ?? ''} disabled=${libraries.locked}
-          onChange=${e => change(row, e.target.value)}>
-          <option value="">${options.length ? libraryCopy.unselectedSection : libraryCopy.noSection[type]}</option>
-          ${unavailable && html`<option value=${saved}>${libraryCopy.unavailableSection}</option>`}
-          ${options.map(s => html`<option value=${s.id} title=${s.locations.join(' · ')}>${libraryCopy.sectionOption(s, options)}</option>`)}</select></label>
-          ${suggested && data.batch && Object.hasOwn(suggestions, name) && html`<small>${settingsCopy.plexSuggestionUnsaved}</small>`}
+      return html`<div ref=${showError ? errorField : null}>
+          <${SectionChoice} row=${row} catalog=${menu} value=${value} locked=${libraries.locked || serverChanged}
+            hint=${readonly && match && !edited ? libraryCopy.plexMatch(match) : preview && (data.batch ? settingsCopy.plexSuggestionUnsaved : libraryCopy.guideSection)}
+            onChange=${value => change(row, value)} />
           ${showError && html`<${Notice} message=${returnedError} />`}
         </div>
-        ${selected === saved && unavailable && html`<button type="button" disabled=${libraries.locked}
+        ${saved && value === saved && !catalog.choices[name]?.includes(saved) && html`<button type="button" disabled=${libraries.locked || serverChanged}
             onClick=${() => change(row, '')}>${libraryCopy.removeSection(name)}</button>`}`;
     })}
-    <${Notice} message=${hasChoice && !data.file.writable ? settingsCopy.plexReadOnly : detection.error} />
+    ${issue && html`<p role="alert" tabindex="-1" ref=${reveal}>
+      ${issue}
+      ${serverChanged && data.settings['plex.url']?.value}
+      <button type="button" onClick=${clearChoices}>${libraryCopy.resetSections}</button></p>`}
+    ${hasChoice && !data.file.writable ? html`<${Notice} message=${settingsCopy.plexReadOnly} />` :
+      html`<${PlexRetry} error=${stale ? settingsCopy.plexReviewChanged : detection.error} />`}
     <p role="status">${detection.loading ? '正在核对媒体库文件夹…' : !provisional && report?.status === 'matched'
       ? html`Plex 看到 <code>${report.visible_root}</code> → MediaAgent 看到 <code>${data.settings['library.path']?.value}</code> ✓`
       : report?.suggestion || provisional ? '' : plexReasons[report?.reason === 'empty_section' ? 'no_items' : report?.status]}</p>
-    <${PlexPathReview} data=${data} provisional=${provisional} suggestion=${report?.suggestion} accepted=${accept && (data.batch || action.busy)}
+    <${PlexPathReview} data=${data} provisional=${provisional} suggestion=${report?.suggestion} accepted=${ready && accepted}
       onAccept=${acceptPath} disabled=${choosing || !report || data.settings['plex.visible_root']?.locked} />
-    ${(changed && !pending || draft && Object.keys(suggestions).some(name => !Object.hasOwn(draft, name))) &&
+    ${(changed && !edit && (!data.batch || hasChoice) || draft && Object.keys(suggestions).some(name => !Object.hasOwn(draft, name))) &&
       html`<button type="button" disabled=${!report} onClick=${adoptSuggestions}>${settingsCopy.useDetection}</button>`}
     ${draft && !data.batch && html`<button type="submit" disabled=${!report}>保存媒体库选择</button>`}
-    </fieldset><${Feedback} action=${action} /></form>`;
+    </fieldset><${Feedback} action=${returnedError && hasChoice ? { ...action, error: null } : action} /></form>
+    ${data.batch && html`<details><summary>${settingsCopy.detectionDetails}</summary>
+      <${PlexSettings} data=${data} report=${report || catalog} loading=${detection.loading}
+        canAdopt=${changed && !choosing} editing=${connectionEdited || pathEdited} /></details>`}`;
 }
 
-export function PlexLibraries({ data, version, provisional, continuePlex }) {
-  const catalog = useLoad(signal => invoke('list_plex_sections', {}, signal), [data.revision, version]);
-  return html`<${Notice} message=${catalog.error} />
-    ${catalog.value && html`<${PlexChoices} catalog=${catalog.value} continuePlex=${continuePlex} data=${data} version=${version} provisional=${provisional} />`}`;
+export function PlexLibraries({ row, data, version, discoveryRevision, provisional, discardedPlexRevision, checking, connectionEdited, pathEdited }) {
+  const catalog = useLoad(async signal => ({
+    ...await invoke('list_plex_sections', {}, signal), version
+  }), [version], true);
+  // Keep the last catalog mounted, but never check a draft against an earlier connection.
+  const current = !checking && !catalog.loading && catalog.value?.version === version;
+  const error = catalog.error || (current && (discoveryRevision !== data.revision ||
+    catalog.value.revision !== data.revision) && settingsCopy.reviewChanged);
+  const fresh = !connectionEdited && current && !error &&
+    (row.status === 'connected' || row.choose_libraries);
+  return html`<${PlexRetry} error=${error} />
+    ${catalog.value && html`<${PlexChoices} pathEdited=${pathEdited} connectionEdited=${connectionEdited} catalog=${catalog.value}
+      fresh=${fresh} discardedPlexRevision=${discardedPlexRevision} data=${data} provisional=${provisional} />`}`;
 }
 
 const advancedFields = {
   qbittorrent: ['category'], tmm: ['request_timeout', 'timeout', 'pending_wait_minutes'], plex: ['visible_root'],
 };
 
-export function ServiceCard({ row, data, connection, version, onConnectionEdit, onTestFailed, separatePlexChoices }) {
-  const { kind, name } = row;
+export function ServiceCard({ row: result, data, connection, version, discovered, onConnectionEdit, onTestFailed, checking }) {
+  const { kind, name } = result;
   const prefix = servicePrefix(kind, name);
   const dependent = useConnectionDraft(data.batch, prefix);
-  const rows = connection.settings;
-  const stored = key => rows[prefix + '.' + key];
-  const item = connection.status.integrations.find(i => i.kind === kind && i.name === name);
-  const draft = useFormDraft();
+  const [touched, setTouched] = useState(new Set());
   const [replaceEnv, replace] = useState(false);
   const [endpointDirty, setEndpointDirty] = useState(false);
   const [mappings, editMappings] = useState(null);
+  const [draftName, editName] = useState('');
+  const lockPrefix = servicePrefix(kind, draftName || name);
+  const locked = key => data.settings[lockPrefix + '.' + key]?.locked || data.locked_paths.includes(lockPrefix + '.' + key);
+  const urlLocked = !!dependent || locked('url');
+  const newDownloader = kind === 'qbittorrent' && !result.configured;
+  const creationLocked = newDownloader && urlLocked;
   const [ack, setAck] = useState(null);
   const form = useRef(null);
   const action = useAction();
-  const formVersion = useRef(data.revision);
-  const dirty = draft.props['data-dirty'] || mappings !== null;
-  const connected = !endpointDirty && row.status === 'connected';
-  const showDownloadHints = kind === 'qbittorrent' && row.status === 'connected' && (data.batch || item?.verified);
-  const touched = useRef(new Set());
+  // Keep edits when switching names, but a disabled field cannot opt a candidate into page Save.
+  const editable = key => !newDownloader || key === 'name' ||
+    !locked(privateFields[kind].includes(key) ? key + '_file' : key);
+  const dirty = [...touched].some(editable) || mappings !== null && editable('mappings');
+  const { row, settings: rows, status } = useDraftView(connection, dirty);
+  const stored = key => rows[prefix + '.' + key];
+  const item = status.integrations.find(i => i.kind === kind && i.name === name);
+  const connected = !endpointDirty && result.status === 'connected';
+  const showDownloadHints = kind === 'qbittorrent' && row.configured;
   function changed(event) {
     const input = event.target;
     if (!form.current) return;
     const fields = new FormData(form.current);
+    const next = new Set(touched);
+    if (input.name === 'name') editName(input.value);
     if (input.name) {
       const original = input.name === 'url' ? address : input.name === 'name' ? name :
         input.type === 'password' ? '' : stored(input.name)?.value ?? (input.name === 'include_adult' ? false : '');
-      if (sameFieldInput(input.value, original, stored(input.name)?.type)) touched.current.delete(input.name);
-      else touched.current.add(input.name);
+      const value = input.name === 'name' ? input.value || name : input.value;
+      if (sameFieldInput(value, original, stored(input.name)?.type)) next.delete(input.name);
+      else next.add(input.name);
+      setTouched(next);
     }
     if (['plex', 'qbittorrent', 'tmm'].includes(kind)) {
-      const connectionChanged = touched.current.has('url') || privateFields[kind].some(key => fields.get(key));
+      const connectionChanged = next.has('url') || privateFields[kind].some(key => fields.get(key));
       setEndpointDirty(Boolean(connectionChanged));
       onConnectionEdit?.(Boolean(connectionChanged));
     }
-    if (touched.current.size) draft.props.onInput(); else draft.saved();
   }
-  if (!dirty) formVersion.current = connection.revision;
+  const urlEnv = stored('url_env')?.value || item?.settings.url_env;
+  const fromEnv = key => stored(key + '_env')?.reference_id && !stored(key + '_file')?.reference_id;
   const configuredUrl = !stored('url')?.default && stored('url')?.value;
   const address = configuredUrl || item?.settings.url || row.address || (kind === 'tmdb' ? examples.tmdb : '');
-  const localTmm = kind === 'tmm' && stored('executable')?.value && !item?.settings.url && !row.environment?.url;
+  function chooseAddress(url) {
+    const input = form.current.elements.namedItem('url');
+    input.value = url;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  }
+  const localTmm = kind === 'tmm' && stored('executable')?.value && !item?.settings.url && !urlEnv;
   function collect() {
     const fields = new FormData(form.current);
     const settings = {};
     for (const key of ['url', ...(advancedFields[kind] || [])]) {
-      if (row.configured && !touched.current.has(key)) continue;
+      if (row.configured && !touched.has(key)) continue;
       const value = fields.get(key);
       if (key === 'url' && (row.configured || kind === 'tmdb' && !stored('url')?.default) && value === address) continue;
       if (key !== 'url' && fields.has(key) && !value && stored(key)?.value && data.batch) settings[key] = null;
@@ -264,19 +334,19 @@ export function ServiceCard({ row, data, connection, version, onConnectionEdit, 
         settings[key] = parseField(value, stored(key)?.type);
       }
     }
-    if (kind === 'tmdb' && fields.has('include_adult') && (!row.configured || touched.current.has('include_adult'))) {
+    if (kind === 'tmdb' && fields.has('include_adult') && (!row.configured || touched.has('include_adult'))) {
       const adult = fields.get('include_adult') === 'true';
       if (adult !== (stored('include_adult')?.value ?? false)) settings.include_adult = adult;
     }
-    if (mappings !== null) settings.mappings = mappings;
+    if (mappings !== null && !locked('mappings')) settings.mappings = mappings;
     const values = Object.fromEntries(privateFields[kind].filter(key => fields.get(key)).map(key => [key, fields.get(key)]));
     const instance = fields.get('name') || name;
     return { kind, name: instance, settings, values };
   }
   function clear() {
     form.current?.reset();
-    touched.current.clear();
-    setAck(null); replace(false); editMappings(null); draft.saved();
+    setTouched(new Set());
+    setAck(null); replace(false); editMappings(null); editName('');
     setEndpointDirty(false); onConnectionEdit?.(false);
   }
   const base = useDraftBase(dirty, clear, rows);
@@ -286,7 +356,7 @@ export function ServiceCard({ row, data, connection, version, onConnectionEdit, 
       { tables: [target], bound: Object.keys(values).length ? credentialTargetKeys(kind, instance) : [],
         creating: !row.configured && kind === 'qbittorrent' ? [target] : [] });
   }
-  useContribution(data.batch, dirty, (changes, credentials) => {
+  const editor = useContribution(data.batch, dirty, (changes, credentials) => {
     if (!form.current.reportValidity()) throw { message: settingsCopy.serviceRequired };
     const { name: instance, settings, values } = collect();
     if (!row.configured && kind === 'qbittorrent' && !/^[a-zA-Z0-9_-]{1,32}$/.test(instance)) throw {message: settingsCopy.unusedDownloaderName};
@@ -294,7 +364,7 @@ export function ServiceCard({ row, data, connection, version, onConnectionEdit, 
     for (const [field, value] of Object.entries(settings)) changes[target + '.' + field] = value;
     if (Object.keys(values).length) credentials.push({ kind, name: instance, values });
     return guard(instance, settings, values);
-  }, clear);
+  }, connection.onAdded || clear, creationLocked, form);
   function submit(confirmation) {
     action.run(async signal => {
       const { name: instance, settings, values } = collect();
@@ -311,42 +381,50 @@ export function ServiceCard({ row, data, connection, version, onConnectionEdit, 
       return ['连接成功，已保存。', ...(result.notices || [])].join(' ');
     });
   }
-  return html`<form key=${formVersion.current} ref=${form} aria-label=${serviceInfo[kind][0] + ' 连接设置'} ...${draft.props} onInput=${changed} onChange=${changed} data-dirty=${dirty}
-    onSubmit=${e => { e.preventDefault(); if (data.batch) data.batch.submit(null); else submit(null); }}><fieldset disabled=${!data.file.writable || action.busy}>
+  useLayoutEffect(() => form.current.reset(), [rows, address]);
+  return html`<form ref=${form} data-service=${kind} aria-label=${serviceInfo[kind][0] + ' 连接设置'} onInput=${changed} onChange=${changed} data-dirty=${dirty}
+    onSubmit=${e => { e.preventDefault(); if (data.batch) data.batch.submit(null); else submit(null); }}>
+    <fieldset disabled=${!data.file.writable || action.busy}>
     ${dependent && html`<p>${settingsCopy.retargetDraft} <button type="button" onClick=${() => dependent.current.reset()}>${settingsCopy.discardDraft}</button></p>`}
     <label class="field" data-key=${prefix + '.url'}>${fieldLabels.url}
-      ${row.environment?.url ? html`<small>${settingsCopy.deploymentValue}</small>` :
-        html`<input aria-label=${fieldLabels.url} type="url" name="url" required=${!localTmm} disabled=${!!dependent || stored('url')?.locked || data.locked_paths.includes(prefix + '.url')}
+      ${urlEnv ? html`<small>${settingsCopy.deploymentValue}</small>` :
+        html`<input aria-label=${fieldLabels.url} type="url" name="url" required=${!localTmm} disabled=${urlLocked}
           placeholder=${settingsCopy.example(examples[kind] || 'http://nas:8080')} defaultValue=${address} />
           <small>填写 MediaAgent 可以访问的地址，例如 ${examples[kind] || 'http://nas:8080'}。</small>`}</label>
-      ${!(kind === 'qbittorrent' && item?.credentials.username.status === 'not_required' && !row.needs_login) && privateFields[kind].map(key => html`<label class="field" data-key=${prefix + '.' + key + (row.environment?.[key] && !replaceEnv ? '_env' : '_file')}>
+    ${!result.address && result.candidates?.length > 0 && html`<div class="field">${settingsCopy.candidateAddresses}
+      ${result.candidates.map(url => html`<button type="button" disabled=${urlLocked} onClick=${() => chooseAddress(url)}>${url}</button>`)}
+    </div>`}
+      ${!(kind === 'qbittorrent' && item?.credentials.username.status === 'not_required' && !row.needs_login) && privateFields[kind].map(key => html`<label class="field" data-key=${prefix + '.' + key + (fromEnv(key) && !replaceEnv ? '_env' : '_file')}>
         ${label('credentialField', key)}
-        ${row.environment?.[key] && !replaceEnv ? html`<small>${settingsCopy.deploymentValue}</small>` :
+        ${fromEnv(key) && !replaceEnv ? html`<small>${settingsCopy.deploymentValue}</small>` :
           html`<input aria-label=${label('credentialField', key)} type="password" autocomplete="new-password" placeholder=${item?.credentials[key]?.status === 'set' ? settingsCopy.storedCredential : undefined} name=${key}
-            required=${!row.configured && !['resource_source', 'qbittorrent'].includes(kind)} disabled=${!!dependent || stored(key + '_file')?.locked || data.locked_paths.includes(prefix + '.' + key + '_file')} />
+            required=${!row.configured && !['resource_source', 'qbittorrent'].includes(kind)} disabled=${!!dependent || locked(key + '_file')} />
             <small>${item?.credentials[key]?.status === 'set' ? '已保存，留空沿用。' : credentialHelp[kind]?.[key]}</small>`}</label>`)}
     ${kind === 'tmm' && stored('executable')?.value && html`<p>${settingsCopy.tmmExecutable} <code>${stored('executable').value}</code></p>`}
     <details><summary>${settingsCopy.advanced}</summary>
-      ${data.batch && privateFields[kind].some(k => row.environment?.[k]) && html`
+      ${data.batch && privateFields[kind].some(fromEnv) && html`
         <button type="button" onClick=${() => replace(!replaceEnv)}>${settingsCopy.replace}</button>
         <small>${settingsCopy.newCredentialHelp}</small>`}
       ${kind === 'qbittorrent' && html`<label class="field">${settingsCopy.downloaderName}<input name="name" defaultValue=${name}
         disabled=${row.configured} maxlength="32" /><small>${settingsCopy.downloaderNameHelp}</small></label>
         ${(mappings !== null || (data.batch ? !row.configured : connected && item?.verified)) && html`<p>${settingsCopy.manualFolderHelp}</p><${MappingTable} rows=${mappings ?? stored('mappings')?.value ?? []} roots=${sourceNames(data)}
-          edit=${next => editMappings(equalValue(next, stored('mappings')?.value || []) ? null : next)} disabled=${stored('mappings')?.locked} />`}`}
+          edit=${next => editMappings(equalValue(next, stored('mappings')?.value || []) ? null : next)} disabled=${locked('mappings')} />`}`}
       ${Object.keys(row.environment || {}).length > 0 && html`<details><summary>${t('technicalDetails')}</summary><p>${Object.values(row.environment).join('、')}</p></details>`}
       ${(advancedFields[kind] || []).map(key => html`<label class="field" data-key=${prefix + '.' + key}>
         ${fieldLabels[prefix + '.' + key] || fieldLabels[key]}
-        <input name=${key} defaultValue=${stored(key)?.value ?? ''} disabled=${stored(key)?.locked} />
+        <input name=${key} defaultValue=${stored(key)?.value ?? ''} disabled=${locked(key)} />
         <small>${key === 'visible_root' ? (kind === 'plex' ? settingsCopy.plexFolderHelp : settingsCopy.symlinkVisibility) :
           key === 'pending_wait_minutes' ? settingsCopy.tmmWaitHelp : key === 'category' ? settingsCopy.categoryHelp : '超过此秒数后停止等待。'}</small></label>`)}
       ${kind === 'tmdb' && html`<label class="field" data-key="tmdb.include_adult">${fieldLabels.include_adult}<select name="include_adult" aria-label=${fieldLabels.include_adult}
         defaultValue=${String(stored('include_adult')?.value ?? false)} disabled=${stored('include_adult')?.locked}>
         <option value="false">关闭</option><option value="true">开启</option></select><small>${settingsCopy.adultHelp}</small></label>`}
-    </details>${!data.batch && html`<button type="submit" class="primary">测试并保存</button>`}
+    </details>
+    ${discovered && html`<button type="button" class="primary" disabled=${creationLocked || checking} onClick=${() => data.batch.submitEditor(editor)}>${settingsCopy.testAndAddDownloader}</button>`}
+    ${!data.batch && html`<button type="submit" class="primary" disabled=${creationLocked}>测试并保存</button>`}
     <${RedirectPrompt} redirect=${{ pending: ack, clear: () => setAck(null) }} confirm=${submit} busy=${action.busy} />
     </fieldset><${Feedback} action=${action} /></form>
-    ${!endpointDirty && showDownloadHints && html`<${DownloadPaths} row=${row} data=${data} version=${version} />`}
+    ${!endpointDirty && showDownloadHints && html`<${DownloadPaths} row=${row} data=${data} version=${version} unavailable=${checking || !connected || !data.batch && !item?.verified} />`}
     ${endpointDirty && (kind !== 'qbittorrent' || showDownloadHints) && html`<p role="status">${{ plex: settingsCopy.plexConnectionEdited, tmm: settingsCopy.tmmConnectionEdited, qbittorrent: settingsCopy.downloaderConnectionEdited }[kind]}</p>`}
-    ${!separatePlexChoices && !endpointDirty && (row.status === 'connected' || row.choose_libraries) && kind === 'plex' && html`<${PlexLibraries} provisional=${item?.provisional} data=${data} version=${version} />`}`;
+    ${data.batch && row.configured && kind === 'plex' && html`<${PlexLibraries} pathEdited=${touched.has('visible_root')} connectionEdited=${endpointDirty} row=${result}
+      checking=${checking} discoveryRevision=${connection.discoveryRevision} provisional=${item?.provisional} data=${data} version=${version} />`}`;
 }

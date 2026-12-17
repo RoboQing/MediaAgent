@@ -1,8 +1,9 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { errorText, invoke, request } from './api.js';
 import { route } from './review-ui.js';
-import { goalStatus, label, plain, refusalNote, t, toolLabel } from './strings.js';
-import { ConfigGuideLink, Notice, TmdbLink, useModal } from './ui.js';
+import { ProposalReview } from './proposal-review.js';
+import { goalStatus, label, plain, refusalNote, settingsPages, t, toolLabel } from './strings.js';
+import { ConfigGuideLink, Notice, reveal, settingsHref, TmdbLink, useModal } from './ui.js';
 
 const storageKey = 'mediaagent.chat.session';
 const activeKey = 'mediaagent.chat.active';
@@ -38,18 +39,19 @@ function newId() {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function newSession() {
+function newSession(key = storageKey) {
   const id = newId();
-  try { localStorage.setItem(storageKey, id); } catch { /* Storage may be disabled. */ }
+  try { localStorage.setItem(key, id); } catch { /* Storage may be disabled. */ }
   return id;
 }
 
-export function currentSession() {
+export function currentSession(topic) {
+  const key = topic ? storageKey + '.' + topic : storageKey;
   try {
-    const id = sessionStorage.getItem(storageKey) || localStorage.getItem(storageKey);
+    const id = sessionStorage.getItem(key) || localStorage.getItem(key);
     if (/^[0-9a-f]{32}$/.test(id)) return id;
   } catch { /* Use an in-memory session. */ }
-  return newSession();
+  return newSession(key);
 }
 
 function Elapsed({ start, end }) {
@@ -140,7 +142,27 @@ function ChatSetupNotice() {
   return html`<p class="notice" role="status">${t('chatUnavailable')} <${ConfigGuideLink} kind="model" /></p>`;
 }
 
-function Turn({ turn, session, retry, retryDisabled, signal, onFinish, onMissing }) {
+function ChatProposal({ id, archived, changed }) {
+  // Keep history reads on demand. New proposals are ready to review when the turn ends.
+  const [open, setOpen] = useState(!archived);
+  return open ? html`<${ProposalReview} id=${id} changed=${changed} />`
+    : html`<button type="button" onClick=${() => setOpen(true)}>${t('proposalDetail')}</button>`;
+}
+
+const groups = { propose_service: 'proposals', propose_credential_rotation: 'proposals', get_setup_proposal: 'proposals',
+  submit_organization: 'jobs', get_job_status: 'jobs', queue_harness_goal: 'goals', get_harness_goal: 'goals' };
+
+function relatedItems(steps) {
+  const related = new Map();
+  for (const step of steps) {
+    const owner = step.tool === 'submit_organization' && (step.type === 'tool_failed' || step.status === 'failed');
+    const item = { tool: step.tool, id: owner ? step.owner_job_id : step.type === 'tool_finished' ? step.result?.id : step.id };
+    if (/^[0-9a-f]{32}$/.test(item.id) || item.tool === 'inspect_movie' && Number.isSafeInteger(item.id)) related.set((groups[item.tool] || item.tool) + '/' + item.id, item);
+  }
+  return related;
+}
+
+function Turn({ turn, session, retry, retryDisabled, active, refreshOverview, onFinish, onMissing, card }) {
   const [verified, setVerified] = useState(!turn.restore);
   const [events, setEvents] = useState(turn.history?.events || []);
   const [end, setEnd] = useState(turn.history || null);
@@ -152,17 +174,19 @@ function Turn({ turn, session, retry, retryDisabled, signal, onFinish, onMissing
     const stream = new AbortController();
     const stop = () => stream.abort();
     let timer, cursor = 0;
+    const received = [];
     function progress(event) {
       if (event.seq <= cursor) return;
       cursor = event.seq;
-      setEvents(list => [...list, event]);
+      received.push(event);
+      setEvents([...received]);
     }
     function finish({ status, reply, error }) {
       stop();
       clearRecovery(session, turn.id);
       setReconnecting(false);
       setEnd({ status, reply, error, at: Date.now() });
-      onFinish();
+      onFinish(relatedItems(received));
     }
     async function resume() {
       // Rebuild the rows on reload and handle sign-in or completion during an outage.
@@ -222,19 +246,15 @@ function Turn({ turn, session, retry, retryDisabled, signal, onFinish, onMissing
     return () => { clearTimeout(timer); stop(); };
   }, [session, turn.id]);
 
-  const related = new Map();
-  const groups = { propose_service: 'proposals', propose_credential_rotation: 'proposals', get_setup_proposal: 'proposals',
-    submit_organization: 'jobs', get_job_status: 'jobs', queue_harness_goal: 'goals', get_harness_goal: 'goals' };
-  for (const item of [...(turn.history?.related || []), ...events.filter(event => event.type === 'tool_finished')
-    .map(event => ({ tool: event.tool, id: event.result?.id }))]) {
-    if (/^[0-9a-f]{32}$/.test(item.id) || item.tool === 'inspect_movie' && Number.isSafeInteger(item.id)) related.set((groups[item.tool] || item.tool) + '/' + item.id, item);
-  }
+  const related = turn.related || relatedItems(events);
   const first = events.find(event => event.type === 'turn_started');
   const last = events.at(-1);
   const timed = end && Number.isFinite(first?.at) && Number.isFinite(last?.at) && ['reply', 'turn_failed'].includes(last.type);
+  const showResult = turn.args.topic && !turn.history ? reveal : null;
   if (!verified) return null;
   return html`<article class="chat-turn">
-    <header class="chat-author">${t('yourMessage')} · ${turn.args.execution === 'follow' ? t('followSettings') : label('execution', turn.args.execution)}</header>
+    <header class="chat-author">${t('yourMessage')} · ${turn.args.topic ? t(turn.args.propose ? 'askChange' : 'askSettings') :
+      turn.args.execution === 'follow' ? t('followSettings') : label('execution', turn.args.execution)}</header>
     <p class="chat-message">${turn.args.message}</p>
     ${turn.names.length > 0 && html`<p class="chat-files">${turn.names.join(' · ')}</p>`}
     <section class="chat-reply">
@@ -242,18 +262,20 @@ function Turn({ turn, session, retry, retryDisabled, signal, onFinish, onMissing
         <${Elapsed} start=${timed ? first.at * 1000 : turn.start} end=${timed ? last.at * 1000 : end?.at} /></header>
       <${Progress} events=${events} end=${end} />
       ${reconnecting && html`<p role="status">${t('reconnecting')}</p>`}
-      ${end?.status === 'done' && html`<p class="chat-message" role="status">${plain(end.reply)}</p>`}
+      ${end?.status === 'done' && html`<p ref=${showResult} class="chat-message" role="status">${plain(end.reply)}</p>`}
       ${related.size > 0 && html`<ul class="related-items" aria-label=${t('related')}>
         ${Array.from(related, ([key, item]) => html`<li key=${key}>${toolLabel(item.tool)} · ${item.tool === 'inspect_movie'
           ? html`<${TmdbLink} kind="movie" id=${item.id} />` : html`<code>${item.id}</code>`}
-          ${Object.hasOwn(groups, item.tool) && html`<a href=${route(groups[item.tool], item.id)}>${t('handle')}</a>`}</li>`)}
+          ${Object.hasOwn(groups, item.tool) && html`<a href=${route(groups[item.tool], item.id)}>${t('handle')}</a>`}
+          ${active && end && groups[item.tool] === 'proposals' && (turn.args.topic ? card(item.id) :
+            html`<${ChatProposal} id=${item.id} archived=${turn.history} changed=${refreshOverview} />`)}</li>`)}
       </ul>`}
       ${end?.error === 'configuration' && html`<${ChatSetupNotice} />`}
       ${end && end.status !== 'done' && end.error !== 'configuration' && html`
-        <p class="notice" role="alert">${last?.message || label('turnError', end.error,
+        <p ref=${showResult} class="notice" role="alert">${last?.message || label('turnError', end.error,
           end.status === 'interrupted' ? t('interrupted') : t('turnFailed'))}
           ${end.error && html`<small>${plain(end.error)}</small>`}</p>
-        <button onClick=${() => retry(turn.args, turn.names)} disabled=${retryDisabled}>${t('retry')}</button>`}
+        <button onClick=${() => retry(turn.args, turn.names, turn.args.topic && turn.id)} disabled=${retryDisabled}>${t('retry')}</button>`}
     </section>
   </article>`;
 }
@@ -267,8 +289,9 @@ function storedExecution(session) {
   return null;
 }
 
-function Conversation({ session, available, defaultExecution, changed, refreshOverview }) {
+function Conversation({ session, active, available, defaultExecution, changed, refreshOverview, settings }) {
   const [turns, setTurns] = useState([]);
+  const { topic, field } = settings || turns.at(-1)?.args || {};
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const replying = turns.some(turn => !turn.history && !turn.finished);
   const [message, setMessage] = useState('');
@@ -305,7 +328,8 @@ function Conversation({ session, available, defaultExecution, changed, refreshOv
       if (cached && cached.id !== result.active?.id) clearRecovery(session, cached.id);
       const records = !cursor && result.active ? [...result.turns, result.active] : result.turns;
       const loaded = records.map(row => !row.status && row.id === cached?.id ? cached : ({
-        id: row.id, args: row.request, names: (row.request.files || []).map(file =>
+        id: row.id, args: row.request, related: row.status && relatedItems([...(row.related || []), ...row.events]),
+        names: (row.request.files || []).map(file =>
           file.root === 'uploads' ? file.path.replace(/^[a-f0-9]{32}-/, '') : file.path),
         start: row.updated * 1000, restore: !row.status,
         history: row.status ? { ...row, at: row.updated * 1000 } : null,
@@ -323,14 +347,35 @@ function Conversation({ session, available, defaultExecution, changed, refreshOv
       if (!signal.aborted) setLoadingOlder(false);
     }
   }
+  useEffect(() => () => controller.abort(), []);
+  useLayoutEffect(() => {
+    // A settings dialog can continue this same session while the history route is hidden.
+    if (active && !historyLoaded) loadHistory();
+    if (!active && topic) {
+      setTurns([]);
+      setHistoryLoaded(false);
+    }
+  }, [active]);
   useEffect(() => {
-    loadHistory();
-    return () => controller.abort();
-  }, []);
+    if (!historyLoaded) return;
+    if (!topic) {
+      try {
+        sessionStorage.setItem(storageKey, session);
+        localStorage.setItem(storageKey, session);
+      } catch { /* Storage may be disabled. */ }
+    } else if (settings && topic === 'guide' && !turns.length) {
+      send({ topic, message: t('beginSetup') }, []);
+    }
+  }, [historyLoaded]);
   useEffect(() => {
     const log = transcript.current;
     const observer = new ResizeObserver(() => {
-      if (following.current && !log.contains(document.activeElement)) log.scrollTop = log.scrollHeight;
+      if (!following.current || log.contains(document.activeElement)) return;
+      // A set of approval cards can be taller than the entire transcript.
+      const reply = log.querySelector(settings ? '.chat-turn:last-of-type .chat-reply > .chat-message' :
+        '.chat-turn:last-child .chat-reply:has(.panel) > .chat-message');
+      if (reply) reply.scrollIntoView({ block: 'start' });
+      else log.scrollTop = log.scrollHeight;
     });
     observer.observe(log.firstElementChild);
     return () => observer.disconnect();
@@ -356,19 +401,19 @@ function Conversation({ session, available, defaultExecution, changed, refreshOv
 
   const turnBlocked = !available || !historyLoaded || sending || replying;
 
-  async function send(args, names) {
+  async function send(args, names, retryId) {
     if (turnBlocked) return false;
     setError('');
     setSending(true);
     const start = Date.now();
     try {
       const input = JSON.stringify(args);
-      if (pending.current?.input !== input) pending.current = { input, id: newId() };
+      if (retryId || pending.current?.input !== input) pending.current = { input, id: retryId || newId() };
       const result = await invoke('start_chat', { ...args, session, turn: pending.current.id }, signal);
       if (signal.aborted) return false;
       pending.current = null;
       following.current = true;
-      const accepted = { id: result.turn, session, args, names, start };
+      const accepted = { id: result.turn, session, args: args.topic ? { ...args, message: result.message } : args, names, start };
       try { sessionStorage.setItem(activeKey + '.' + session, JSON.stringify(accepted)); } catch { /* Storage may be disabled. */ }
       setTurns(list => [...list.filter(turn => turn.id !== accepted.id), accepted]);
       changed();
@@ -387,13 +432,19 @@ function Conversation({ session, available, defaultExecution, changed, refreshOv
   async function submit(event) {
     event.preventDefault();
     if (sendDisabled) return;
-    const args = { message, execution: chosen || 'follow', files: files.map(file => file.ref) };
+    const args = topic ? { message, topic, field, propose: event.submitter?.value === 'propose' }
+      : { message, execution: chosen || 'follow', files: files.map(file => file.ref) };
     if (await send(args, files.map(file => file.name))) {
       setMessage('');
       setFiles([]);
     }
   }
 
+  const cards = new Map();
+  if (topic) for (const turn of turns) {
+    for (const { id } of turn.related?.values() || []) if (!cards.has(id)) cards.set(id, turn.id);
+  }
+  const manual = ['account', 'system', 'models'].includes(topic);
   return html`<div class="conversation">
     <div class="transcript" ref=${transcript} hidden=${!turns.length} role="region" tabIndex="0"
       aria-label=${t('conversation')} onScroll=${event => {
@@ -402,25 +453,29 @@ function Conversation({ session, available, defaultExecution, changed, refreshOv
       }}>
       <div>${before && html`<button type="button" disabled=${loadingOlder}
         onClick=${() => { following.current = false; loadHistory(before); }}>${t('olderTurns')}</button>`}
-        ${turns.map(turn => html`<${Turn} key=${turn.id} turn=${turn} session=${session} signal=${signal}
+        ${turns.map(turn => html`<${Turn} key=${turn.id + ':' + turn.start} turn=${turn} session=${session} active=${active} refreshOverview=${refreshOverview}
         onMissing=${() => setTurns(list => list.filter(item => item.id !== turn.id))}
-        onFinish=${() => {
-          setTurns(list => list.map(item => item.id === turn.id ? { ...item, finished: true } : item));
+        card=${id => cards.get(id) === turn.id && html`<${ProposalReview} id=${id} inSettings changed=${settings?.refresh || refreshOverview} />`}
+        onFinish=${related => {
+          setTurns(list => list.map(item => item.id === turn.id ? { ...item, finished: true, related } : item));
+          settings?.onTurn?.();
           changed(); refreshOverview();
-        }} retry=${send} retryDisabled=${turnBlocked} />`)}</div>
+        }} retry=${send} retryDisabled=${turnBlocked} />`)}
+        ${!turnBlocked && settings?.actions}</div>
     </div>
     <form class="panel composer" onSubmit=${submit}>
       <${Notice} message=${historyError} />
       ${historyError && !historyLoaded && html`<button type="button" onClick=${() => loadHistory()}>${t('retryHistory')}</button>`}
       ${available === false && html`<${ChatSetupNotice} />`}
       <label class="message-field">${t('messageBox')}
-        <textarea name="message" required maxLength="3000" rows="3" disabled=${sending}
+        <textarea name="message" required maxLength="3000" rows=${topic ? 2 : 3} disabled=${sending}
           onKeyDown=${event => {
             if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             if (!sendDisabled) event.currentTarget.form.requestSubmit();
-          }} placeholder=${t('messageHint')} value=${message} onInput=${event => setMessage(event.currentTarget.value)}></textarea>
+          }} placeholder=${t(topic ? 'settingsQuestion' : 'messageHint')} value=${message} onInput=${event => setMessage(event.currentTarget.value)}></textarea>
       </label>
+      ${topic ? html`<p class="composer-hint">${t('privateInputHint')} ${t(manual ? 'reviewOnly' : 'proposalHint')}</p>` : historyLoaded && html`
       <fieldset class="execution-mode"><legend>${t('executionMode')}</legend>
         <label><input type="radio" name="execution" value="follow" checked=${!chosen}
           onChange=${() => choose(null)} />${t('followSettings')}</label>
@@ -436,30 +491,56 @@ function Conversation({ session, available, defaultExecution, changed, refreshOv
           <button type="button" disabled=${sending} aria-label=${t('removeFile') + ' ' + file.name}
             onClick=${() => setFiles(list => list.filter((_, i) => i !== index))}>${t('removeFile')}</button>
         </li>`)}
-      </ul>`}
+      </ul>`}`}
       <${Notice} message=${error} />
       <div class="composer-actions">
-        <input ref=${picker} type="file" multiple hidden onChange=${attach} />
-        <button type="button" disabled=${uploading || sending} onClick=${() => picker.current.click()}>
-          ${uploading ? t('uploading') : t('attachFiles')}</button>
+        ${!topic && historyLoaded && html`
+          <input ref=${picker} type="file" multiple hidden onChange=${attach} />
+          <button type="button" disabled=${uploading || sending} onClick=${() => picker.current.click()}>
+            ${uploading ? t('uploading') : t('attachFiles')}</button>`}
         <button type="submit" class="primary" disabled=${sendDisabled}>
           ${sending ? t('sending') : t('sendMessage')}</button>
+        ${topic && html`
+        ${!manual && html`<button type="submit" value="propose" disabled=${sendDisabled}>${t('askChange')}</button>`}
+        ${turns.length > 0 && html`<button type="button" disabled=${turnBlocked}
+          onClick=${() => send({ topic, field, message: t('continueSetup') }, [])}>${t('continueSetup')}</button>`}`}
       </div>
     </form>
   </div>`;
 }
 
-export function ChatPage({ available, defaultExecution, selected, refreshOverview }) {
+function SettingsDialog({ settings, close }) {
+  const modal = useModal();
+  const { topic, field, available, refreshOverview } = settings;
+  const [session] = useState(() => currentSession(topic));
+  return html`<dialog ref=${modal} class="settings-chat" aria-labelledby="settings-chat-title" onCancel=${close}
+    onClick=${event => { if (event.target.closest('a[href^="#/"]')) close(); }}>
+    <header class="section-header"><h2 id="settings-chat-title">${topic === 'guide' ? t('helpSetup') : settingsPages[topic] + ' · ' + t('askSettings')}</h2>
+      <button type="button" onClick=${close}>${t('close')}</button></header>
+    ${field && html`<a href=${settingsHref({page: topic, field})} onClick=${() => requestAnimationFrame(() => settings.revealSetting(field))}>${field}</a>`}
+    <${Conversation} session=${session} active available=${available} settings=${settings}
+      changed=${() => {}} refreshOverview=${refreshOverview} />
+  </dialog>`;
+}
+
+export function SettingsChat(props) {
+  const [open, setOpen] = useState(false);
+  function toggle(value) {
+    setOpen(value);
+    props.onOpen?.(value);
+  }
+  return html`<button class="ask-settings" type="button" onClick=${() => toggle(true)}>
+    ${t(props.topic === 'guide' ? 'helpSetup' : 'askSettings')}</button>
+    ${open && html`<${SettingsDialog} settings=${props} close=${() => toggle(false)} />`}`;
+}
+
+export function ChatPage({ active, available, defaultExecution, selected, refreshOverview }) {
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const session = selected;
   const changed = () => setRevision(n => n + 1);
   useEffect(() => {
     if (session === 'invalid') return;
-    try {
-      sessionStorage.setItem(storageKey, session);
-      localStorage.setItem(storageKey, session);
-    } catch { /* Storage may be disabled. */ }
     setOpen(false);
   }, [session]);
   function startNew() {
@@ -473,8 +554,10 @@ export function ChatPage({ available, defaultExecution, selected, refreshOvervie
       onClick=${() => setOpen(!open)}>${t('sessions')}</button>
     <div class="split-layout chat-layout">
       <aside id="sessions" class=${open ? 'sessions open' : 'sessions'} aria-label=${t('sessions')}>
-        <${SessionList} session=${session} revision=${revision} onDeleted=${startNew} collapse=${() => setOpen(false)} /></aside>
-      ${session === 'invalid' ? html`<${Notice} message=${t('invalidSession')} />` : html`<${Conversation} key=${session} session=${session} available=${available} defaultExecution=${defaultExecution} changed=${changed} refreshOverview=${refreshOverview} />`}
+        <${SessionList} session=${session} revision=${revision} active=${active} onDeleted=${startNew} collapse=${() => setOpen(false)} /></aside>
+      ${session === 'invalid' ? html`<${Notice} message=${t('invalidSession')} />` : html`<${Conversation} key=${session}
+        session=${session} active=${active} available=${available} defaultExecution=${defaultExecution}
+        changed=${changed} refreshOverview=${refreshOverview} />`}
     </div>`;
 }
 
@@ -512,7 +595,7 @@ function SessionDialog({ item, rename, close, saved }) {
       </div></form></dialog>`;
 }
 
-function SessionList({ session, revision, onDeleted, collapse }) {
+function SessionList({ session, revision, active, onDeleted, collapse }) {
   const [query, setQuery] = useState('');
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState(null);
@@ -528,6 +611,7 @@ function SessionList({ session, revision, onDeleted, collapse }) {
     return () => window.removeEventListener('focus', reload);
   }, []);
   useLayoutEffect(() => {
+    if (!active) return;
     const request = new AbortController();
     setError('');
     invoke('list_chat_sessions', { query, offset, limit: pageSize + 1 }, request.signal).then(result => {
@@ -536,7 +620,7 @@ function SessionList({ session, revision, onDeleted, collapse }) {
       else setRows(result);
     }).catch(failure => { if (!request.signal.aborted) setError(errorText(failure)); });
     return () => request.abort();
-  }, [query, offset, revision, refresh]);
+  }, [active, query, offset, revision, refresh]);
 
   useLayoutEffect(() => {
     if (focusSearch.current && !dialog) {

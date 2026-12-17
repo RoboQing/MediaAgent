@@ -52,7 +52,7 @@ class WorkerService:
 
         Failures of a single source or of the scheduled scans are collected so the next round still runs.
         """
-        errors, result = [], {}
+        errors, result, signals = [], {}, set()
         # If admission is busy, use the last snapshot to enumerate work. Each unit
         # checks the current configuration again before it can run.
         with collect_busy(errors, event="refresh"):
@@ -61,20 +61,22 @@ class WorkerService:
             automation = self.config.automation
             if automation.sync_downloads:
                 result["sync"] = self._sync(scheduled=True)
+                signals.update(self.sync_health_signals(result["sync"]))
             for source in automation.scan_sources:
                 try:
                     with self.work_unit():
                         if self.config.mode != "consult" and source in self.config.automation.scan_sources:
-                            self.scan(source, enqueue=True)
+                            self._scan(source, True, "file_changed", errors)
                 except (AgentError, OSError) as exc:
                     errors.append({"source": source, "code": getattr(exc, "code", "io_error")})
+                    signals.update(self.health_signals(errors[-1]["code"], source=source))
             if automation.schedules:
                 try:
-                    result["scheduled"] = self.run_scheduled_scans(errors)
+                    result["scheduled"] = self.run_scheduled_scans(errors, signals=signals)
                 except (AgentError, OSError) as exc:
                     errors.append({"event": "scheduled", "code": getattr(exc, "code", "io_error")})
             try:
-                result["jobs"] = self._tick(errors)
+                result["jobs"] = self._tick(errors, signals)
             except AgentError as exc:
                 if exc.code != "busy":
                     raise
@@ -85,6 +87,10 @@ class WorkerService:
         except (AgentError, OSError) as exc:
             errors.append({"event": "uploads", "code": getattr(exc, "code", "io_error")})
         result["errors"] = errors
+        config, _ = self._health_config(loaded=True)
+        if config:
+            self.check_health_due(signals, startup=not self._worker_started, config=config)
+            self._worker_started = True
         return result
 
     def _step(self, job):
@@ -93,13 +99,19 @@ class WorkerService:
         handler = STEPS.get(job.step)
         if handler is None:
             raise AgentError(ErrorCode.INVALID_STATE, f"Job step cannot be run: {job.step}")
-        handler.run(self, job).save(self.store, job.id)
+        move = handler.run(self, job)
+        move.save(self.store, job.id)
+        return move
 
     @capability('mutate', web=False)
     def tick(self):
-        return self._tick(None)
+        signals = set()
+        try:
+            return self._tick(None, signals)
+        finally:
+            self.check_health_due(signals, periodic=False)
 
-    def _tick(self, errors):
+    def _tick(self, errors, signals):
         with self.store.lock("worker"):
             due = self.store.due()
         results = []
@@ -114,9 +126,15 @@ class WorkerService:
                 if job.step == JobStep.SCRAPE and job.scrape_wait_since is None:
                     job = replace(job, scrape_wait_since=time.time())
                 try:
-                    self._step(job)
+                    move = self._step(job)
+                    if move and move.failure_code:
+                        signals.update(self.health_signals(move.failure_code, job=replace(job, task=move.body or job.task)))
                 except (AgentError, OSError, ValueError, KeyError, TypeError, ParseError) as exc:
+                    # Apply recovery may replace the original code with a human-readable message.
+                    signals.update(self.job_health_signals(job, exc))
                     failed_step(job, exc, self).save(self.store, job.id)
+                    results.append(self.store.job(job_id))
+                    continue
                 results.append(self.store.job(job_id))
         with collect_busy(errors, event="scrape_test"):
             self.run_queued_scrape_tests()

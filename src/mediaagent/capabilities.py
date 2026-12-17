@@ -23,6 +23,7 @@ import types
 import typing
 from dataclasses import dataclass, field
 
+from .domain import PLEX_SECTION_ID
 from .errors import AgentError
 
 AUDIENCES = {"operator", "web", "mcp", "chat", "planner", "goal"}
@@ -40,13 +41,13 @@ SUBTITLE_MAPPINGS = {"items": {
     "type": "object", "properties": {"input": INTEGER, "member": STRING, "video": STRING, "language": STRING},
     "required": ["input", "member", "video", "language"], "additionalProperties": False}}
 SETUP_KINDS = {"description": "Deployment sections require a manual edit and restart.",
-               "enum": ["qbittorrent", "tmm", "plex", "storage", "mounts", "automation", "destinations", "libraries", "permissions"]}
+               "enum": ["qbittorrent", "tmm", "plex", "tmdb", "storage", "mounts", "automation", "destinations", "libraries", "permissions"]}
 SETUP_SETTINGS = {
     "type": "object",
     "description": "Public fields for the chosen integration. For TMM use url and visible_root. "
                    "The system generates credential references.",
     "properties": {
-        "url": {"type": "string", "description": "HTTP base URL for qBittorrent, TMM or Plex"},
+        "url": {"type": "string", "description": "HTTP base URL for qBittorrent, TMM, Plex or TMDB. Omit for the configured or default TMDB endpoint."},
         "visible_root": {"type": "string", "description": "Absolute path or UNC path as seen by TMM or Plex"},
         "mappings": {"type": "array", "items": {"type": "object", "properties": {"remote": STRING, "source": STRING, "subfolder": STRING},
                                                    "required": ["remote", "source"], "additionalProperties": False}},
@@ -61,7 +62,7 @@ SETUP_SETTINGS = {
             "tags": {"type": "array", "items": STRING}, "approval": STRING, "execution": STRING}}},
         "libraries": {"type": "array", "items": {"type": "object", "properties": {
             "name": STRING, "type": {"enum": ["movie", "tv"]}, "folder": STRING,
-            "plex_section": {"type": "integer", "minimum": 1}},
+            "plex_section": {"type": "string", "pattern": PLEX_SECTION_ID}},
             "required": ["name", "folder", "type"], "additionalProperties": False}},
         "defaults": {"type": "object", "properties": {"movie": STRING, "tv": STRING}},
         "exceptions": {"type": "array", "items": {"type": "object"}},

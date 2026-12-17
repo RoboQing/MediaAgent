@@ -59,7 +59,7 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # [permissions]
 # create_links = false # 允许在媒体库内创建链接。
 # migrate_links = false # 允许转换已有链接。
-# copy_subtitles = false # 允许复制字幕到媒体库。
+# copy_subtitles = false # 允许复制补充字幕到媒体库。
 # scrape_metadata = false # 允许调用 TMM 刮削。
 # refresh_plex = false # 允许请求 Plex 刷新。
 # submit_downloads = false # 允许向下载器提交已授权资源。

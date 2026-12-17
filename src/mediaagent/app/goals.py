@@ -90,6 +90,7 @@ class GoalService:
                 if status in {"NEEDS_APPROVAL", "NEEDS_INPUT"}:
                     pending.append({"kind": "job", "id": job["id"], "status": status, "plan": job["plan"],
                                     "detail": job.get("error") or decision.get("question"),
+                                    "explanation": job.get("explanation") if job.get("error") else None,
                                     "evidence": decision.get("file_issues", {})})
             elif status == "NEEDS_APPROVAL":
                 pending.append({"kind": proposal["kind"], "id": proposal["id"], **proposal["payload"]})
@@ -180,6 +181,8 @@ class GoalService:
         if goal["files"] and any(item not in goal["files"] for item in refs):
             raise AgentError("permission_denied", "Organization files must belong to the active goal")
         key = hashlib.sha256(encode(refs).encode()).hexdigest()
+        if existing := self.goals.proposed_job(goal["id"], key):
+            return existing
         policy = TaskPolicy.from_record(goal["policy"])
         payload = TaskPayload(tuple(map(MediaRef.from_record, refs)), policy)
         job = self.store.enqueue("organize_and_scrape", payload, f"goal:{goal['id']}:organize:{key}")

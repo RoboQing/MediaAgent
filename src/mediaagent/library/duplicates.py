@@ -82,7 +82,7 @@ def existing_show_layout(directory, folders, nfo, *, known=False):
     return None
 
 
-def existing_work_dirs(library, store, works, storage):
+def existing_work_dirs(library, store, works, storage, listing=None):
     """Locate the library folder of each TV work so new episodes join it instead of a parallel folder.
 
     A folder belongs to a work when its tvshow.nfo or {tmdb-ID} tag carries the work's id, or,
@@ -119,7 +119,7 @@ def existing_work_dirs(library, store, works, storage):
         if len(path.parts) >= 3 and season_number(path.parent.name) is not None:
             historical[library / path.parent.parent].add(work)
 
-    directories = find_scopes(library, store, matches, SEASON, YEAR)
+    directories = find_scopes(library, store, matches, SEASON, YEAR, listing)
     for directory in directories.keys() | historical.keys():
         if directory == library:
             continue
@@ -144,7 +144,7 @@ def existing_work_dirs(library, store, works, storage):
     return existing, ambiguous
 
 
-def validate_additions(library, videos, additions, store, full_scan=False):
+def validate_additions(library, videos, additions, store, full_scan=False, listing=None):
     if not additions:
         return {}
 
@@ -196,7 +196,7 @@ def validate_additions(library, videos, additions, store, full_scan=False):
                     return True
         return False
 
-    scopes = {library: True} if full_scan else find_scopes(library, store, matches, SEASON, YEAR)
+    scopes = {library: True} if full_scan else find_scopes(library, store, matches, SEASON, YEAR, listing)
     conflicts = defaultdict(set)
 
     # A validation sees the live filesystem. Cache sidecars only for this pass.

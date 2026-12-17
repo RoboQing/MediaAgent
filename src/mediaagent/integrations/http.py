@@ -170,13 +170,18 @@ def read_secret_file(filename):
         return value.decode("utf-8").rstrip("\r\n"), os.fstat(handle.fileno())
 
 
+def secret_reference(settings, name):
+    filename = settings.get(f"{name}_file")
+    return (filename, None) if filename else (None, settings.get(f"{name}_env"))
+
+
 def secret(settings, name):
-    if filename := settings.get(f"{name}_file"):
+    filename, variable = secret_reference(settings, name)
+    if filename:
         try:
             return read_secret_file(filename)[0]
         except (OSError, ValueError):
             raise AgentError("configuration", f"Private input required for {name}") from None
-    variable = settings.get(f"{name}_env")
     if not variable or not os.environ.get(variable):
         raise AgentError("configuration", f"Missing environment variable for {name}")
     return os.environ[variable]

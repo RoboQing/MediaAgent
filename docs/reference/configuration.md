@@ -121,10 +121,10 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | `approval` | 按模式 | 默认审批方式：`manual` 或 `auto`。未设置时 `managed`、`autonomous` 为 `auto`，其他为 `manual` |
 | `execution` | `"dry_run"` | 默认执行方式：`dry_run`（只预演）或 `apply`（批准后建链）。从 v0.2.0 起生效。v0.1.0 默认 `apply`，试用时请显式设为 `dry_run` |
 | `sync_downloads` | `true` | 常驻服务是否每轮轮询 qBittorrent |
-| `scan_sources` | `[]` | 每轮扫描的源标识列表 |
-| `scan_min_age` | `60` | 扫描时跳过最近多少秒内修改过的文件 |
-| `triggers` | `[]` | 触发规则，最多 64 条，见下 |
+| `triggers` | `[]` | 按事件和来源设置整理规则，最多 64 条。多条规则同时匹配时，按第一条处理。 |
 | `schedules` | `[]` | 定时扫描，最多 64 条，见下 |
+| `scan_sources` | `[]` | 每轮检查的下载目录，填写源标识列表 |
+| `scan_min_age` | `60` | 扫描前等待文件稳定（秒），跳过最近修改过的文件 |
 
 `[[automation.triggers]]`：
 
@@ -150,13 +150,13 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 
 | 键 | 允许 | 可通过提案开启 |
 |---|---|---|
-| `create_links` | 整理建链与回滚 | 是 |
-| `migrate_links` | 存量链接转换 | 否 |
+| `create_links` | 在媒体库创建链接，也可回滚这些链接 | 是 |
+| `copy_subtitles` | 复制补充字幕到媒体库 | 是 |
 | `scrape_metadata` | 调用 TMM | 是 |
 | `refresh_plex` | 刷新 Plex | 是 |
-| `copy_subtitles` | 执行字幕计划 | 是 |
-| `submit_downloads` | 提交授权下载 | 否 |
-| `auto_execute_tasks` | 在 `managed`、`autonomous` 模式下允许目标用 `auto` + `apply` 覆盖对应触发器的有效默认策略 | 是 |
+| `migrate_links` | 更改已有文件的链接方式 | 否 |
+| `submit_downloads` | 为已授权的资源添加新的下载任务 | 否 |
+| `auto_execute_tasks` | 目标任务可单独选择直接整理，在 `managed`、`autonomous` 模式下用 `auto` + `apply` 覆盖对应触发器的有效默认策略 | 是 |
 
 ## 命名媒体库
 

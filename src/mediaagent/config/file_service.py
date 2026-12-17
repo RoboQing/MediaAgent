@@ -2,6 +2,8 @@
 
 import errno
 import hashlib
+import hmac
+import secrets
 import math
 import os
 import re
@@ -15,12 +17,25 @@ from contextvars import ContextVar
 from copy import deepcopy
 
 from .libraries import explicit_layout
-from ..integrations.http import secret_directory
-from ..errors import AgentError, SettingError
+from ..integrations.http import secret, secret_directory, secret_reference
+from ..errors import AgentError, HardlinkCrossMount, PlanImpact, SettingError
+from ..paths import topology
 from ..store.store import AUDIT_INTERFACE, Store, encode
 from . import document
 from .catalog import CATALOG, LIBRARY_MESSAGES, DEPLOYMENT, display, key_parts, lookup, visible_entries
-from .settings import LEGACY_CONFIG, require_unique_mappings
+from .settings import Config, LEGACY_CONFIG, require_unique_mappings
+
+PLAN_ACK = ContextVar("plan_ack", default=None)
+
+
+@contextmanager
+def confirm_plan_impact(token):
+    context = PLAN_ACK.set(token)
+    try:
+        yield
+    finally:
+        PLAN_ACK.reset(context)
+
 
 CALL_AUDIENCE = ContextVar("settings_audience", default="operator")
 # Supplied only by the authenticated transport. Resolve under the setup lock so a
@@ -165,11 +180,11 @@ def history_entry(source, before, after, before_endpoints, after_endpoints, prop
 
 
 def redact_history_urls(entry):
-    from .proposals import endpoint_key, endpoint_origin, endpoint_subjects
+    from .proposals import endpoint_key, endpoint_origin
     originals = {}
     for side in ("before", "after"):
         for key, value in (entry.get(side) or {}).items():
-            if value and key_parts(key)[-1] == "url" and endpoint_subjects([key]):
+            if value and (spec := lookup(key_parts(key))) and spec.path[-1] in {"url", "mcp_url"}:
                 try:
                     origin = endpoint_origin(endpoint_key(value))
                 except ValueError:
@@ -180,7 +195,10 @@ def redact_history_urls(entry):
     return originals
 
 
-def history_records(entry):
+def history_records(entry, runtime):
+    from .proposals import plex_connection_stamp
+    if "library.libraries" in entry["keys"]:
+        entry["plex_endpoint"] = plex_connection_stamp(runtime.data)
     # Keep literal config values needed by undo outside the readable change history.
     originals = redact_history_urls(entry)
     records = {HISTORY + entry["id"]: entry}
@@ -195,6 +213,11 @@ def history_records(entry):
 def public_history(entry):
     from .proposals import integration_path
     redact_history_urls(entry)
+    entry.pop("plex_endpoint", None)
+    for side in ("before", "after"):
+        for row in (entry.get(side) or {}).get("library.libraries") or []:
+            if "plex_section" in row:
+                row["plex_section"] = str(row["plex_section"])
     for subject, sides in entry.get("endpoints", {}).items():
         for side, value in sides.items():
             if isinstance(value, dict):
@@ -204,6 +227,22 @@ def public_history(entry):
                 prefix = integration_path(*subject.split(":", 1))
                 sides[side] = entry[side].get(display((*prefix, "url_env")))
     return entry
+
+
+def hardlink_storage_error(config):
+    if config.link_mode == "hardlink" and config.library:
+        mounts = topology.local_mounts()
+        for root in config.roots.values():
+            if topology.different_mounts(root, config.library, mounts):
+                exc = HardlinkCrossMount(root, config.library)
+                return {"location": "library.link_mode", "code": exc.code, "message": str(exc)}
+    return None
+
+
+def configuration_error(detail):
+    error = AgentError("configuration", detail["message"])
+    error.location = detail["location"]
+    return error
 
 
 def file_error(path, exc):
@@ -248,6 +287,8 @@ def deployment_settings(data):
 class SettingsFile:
     def __init__(self, service, config):
         self.config, self.store = config, service.store
+        self.plan_impact = service.pending_plan_impact
+        self.check_verification_stamps = service.check_verification_stamps
         self.path = self.config.filename
         self.deployment = deployment_settings(self.config.base)
         self.stat_key = self.fingerprint = self.error = self.migration_error = None
@@ -264,29 +305,60 @@ class SettingsFile:
             return bool(self.store.recall(MIGRATED))
         return inspected is not None and bool(Store.recall_existing(inspected.state, MIGRATED))
 
-    def inspect_effective_storage(self, candidate):
-        """Resolve the legacy overlay without opening a writable store or migrating settings."""
-        if candidate.link_mode == "hardlink":
-            state = self.config.state if self.store is not None else candidate.state
-            if not Store.recall_existing(state, MIGRATED):
-                legacy = Store.recall_existing(state, "setup:active")
-                if legacy:
-                    return self.config.candidate(candidate.effective_data(legacy))
+    def with_legacy(self, candidate):
+        """Apply the legacy overlay only after validating the file that locates the store."""
+        legacy = self.legacy
+        if self.store is None and not Store.recall_existing(candidate.state, MIGRATED):
+            legacy = Store.recall_existing(candidate.state, "setup:active")
+        if legacy:
+            candidate = self.config.candidate(candidate.effective_data(legacy))
+            candidate.validate_references()
         return candidate
 
-    def inspection_config(self):
-        """Read the effective file and legacy overlay without publishing a snapshot."""
+    def checked_config(self, data, listeners, *, check_hardlinks=True):
+        """Validate the whole file before consulting any state or legacy settings."""
+        error = None
+        for section in ("web", "mcp", "goal_mcp"):
+            if section != "web" and section not in data:
+                listeners[section] = {"status": "unconfigured"}
+                continue
+            try:
+                listener_config = self.config.candidate({section: data.get(section, {})})
+                listener_config.validate_file()
+                listeners[section] = listener_config.validate_listener(section)
+            except INVALID as exc:
+                detail = file_error(self.path, exc)
+                if not detail["location"].startswith(section):
+                    detail["location"] = section
+                listeners[section] = {"status": "error", **detail}
+                error = error or detail
+        if error:
+            raise configuration_error(error)
+        candidate = self.config.candidate(data)
+        candidate.validate_file()
+        candidate.validate_references()
+        if self.mixed_layout(candidate):
+            return candidate, {"location": str(self.path), "message": MIXED_LAYOUT}
+        candidate = self.with_legacy(candidate)
+        return candidate, hardlink_storage_error(candidate) if check_hardlinks else None
+
+    def inspection_config(self, *, loaded=False, check_hardlinks=True):
+        """Inspect the file or the worker's just-loaded settings without publishing a snapshot."""
         try:
-            file = document.Document.read(self.path)
-            migrated = Store.recall_existing(self.config.state, MIGRATED)
-            legacy = {} if migrated else Store.recall_existing(self.config.state, "setup:active") or {}
-            parsed = self.parse(file.raw, validate=not legacy)
-            config = self.effective(parsed, legacy)
-            config.fingerprint = file.fingerprint
-            return config
+            file = None if loaded else document.Document.read(self.path)
+            data = self.config.base if loaded else tomllib.loads(file.raw.decode())
+            parsed, problem = self.checked_config(data, {}, check_hardlinks=check_hardlinks)
         except INVALID as exc:
-            detail = file_error(self.path, exc)
-            raise AgentError("configuration", detail["message"]) from None
+            raise configuration_error(file_error(self.path, exc)) from None
+        if problem:
+            raise configuration_error(problem)
+        changed = self.restart_required if loaded else deployment_settings(data) != self.deployment
+        if changed:
+            raise AgentError("configuration_changed", "Deployment configuration changed")
+        if loaded:
+            return self.config
+        parsed.fingerprint = file.fingerprint
+        return parsed
 
     def require_current_mount(self):
         if self.mixed_layout():
@@ -352,6 +424,9 @@ class SettingsFile:
             spec = lookup(path)
             if spec and spec.deployment:
                 raise AgentError("permission_denied", f"{key} is deployment configuration. Edit the file and restart.")
+            if (proposal and path[0] == "qbittorrent" and path[-1] == "mappings"
+                    and self.config.download_path_mode(path[1]) == "pathspace"):
+                raise AgentError("permission_denied", f"{key} is controlled by the deployment configuration (PathSpace).")
             if not spec:
                 raise AgentError("invalid_arguments", "Unknown setting")
             if path in locked and (changed is None or key in changed):
@@ -423,7 +498,7 @@ class SettingsFile:
                 entry["sections"] = section_transitions(previous["sections"], observed["sections"])
             entry["interface"] = "file"
             entry["action"] = "settings_hand_edit"
-            for scope, value in history_records(entry).items():
+            for scope, value in history_records(entry, runtime).items():
                 record(db, scope, value)
             self.store._audit(db, entry["id"], "settings_hand_edit")
         record(db, SNAPSHOT, observed)
@@ -600,9 +675,39 @@ class SettingsFile:
         if temp.exists() and list(document.Document.read(temp).fingerprint) == pending["fingerprint"]:
             temp.unlink()
 
+    def impact_guard(self, file, candidate, before, values, changes, private, scope):
+        # A later CLI invocation must be able to confirm the same edit.
+        key = self.store.merge_memory("settings:impact-key", lambda old: old or secrets.token_hex(32))
+        staged = {entry["reference"] for entry in self.store.recall(PRIVATE_PENDING)["files"]} if private else set()
+        intent = {field: values.get(field) for field in changes}
+        groups = {field.rsplit("_", 1)[0] for field in changes if lookup(key_parts(field)).credential}
+        credentials = []
+        for group in sorted(groups):
+            filename, variable = secret_reference(values, group)
+            if filename in staged:
+                intent[group + "_file"] = {"staged": True}
+            if (filename or variable) and (filename, variable) != secret_reference(before, group):
+                credentials.append(group)
+        digest = hmac.new(key.encode(), encode([str(self.path), file.fingerprint, scope, intent]).encode(), hashlib.sha256)
+
+        def check(db):
+            plans = self.plan_impact(db, self.config, candidate)
+            if plans:
+                signature = digest.copy()
+                # Re-read changed credentials at publication, including restored references.
+                for group in credentials:
+                    signature.update(encode([group, secret(values, group)]).encode())
+                signature.update(encode(plans).encode())
+                token = signature.hexdigest()
+                ack = PLAN_ACK.get()
+                if not isinstance(ack, str) or not ack.isascii() or not hmac.compare_digest(token, ack):
+                    raise PlanImpact(len(plans), token)
+
+        return check
+
     def publish(self, file, parsed, target, source, *, verify=None, proposal=None, action="settings_write",
                 extra=None, forget=(), migration_base=None, setting_paths=(), credential_subject=None, credential_subjects=(), confirm_write=None,
-                skip_unchanged=False, removing_service=False):
+                skip_unchanged=False, removing_service=False, impact_scope=None):
         """Caller holds setup. Prepare DB changes and the fsynced temp before replacing the file."""
         if deployment_settings(parsed.base) != deployment_settings(target):
             raise AgentError("permission_denied", "Deployment configuration requires a manual edit and restart")
@@ -642,22 +747,28 @@ class SettingsFile:
             raise AgentError("configuration_changed", "Configuration differs at " + ", ".join(keys))
         values = flattened(candidate.base)
         before = flattened(baseline if migration_base is None else explicit_layout(parsed.base))
+        changes = differences(before, values)
         if migration_base is None and candidate.base != parsed.base:
-            self.authorize(differences(before, values), proposal=bool(proposal), applying=True,
-                           removing_service=removing_service)
+            self.authorize(changes, proposal=bool(proposal), applying=True, removing_service=removing_service)
         with setting_errors(setting_paths, "Invalid configuration reference"):
             runtime = self.effective(candidate, {})
             runtime.validate_references()
         sensitive = confirm_write(parsed.base, runtime.data) if confirm_write else False
         if sensitive:
             require_confirmation()
+        guard = None
+        if migration_base is None and runtime.policy_version != self.config.policy_version:
+            guard = self.impact_guard(file, runtime, before, values, changes, PRIVATE_PENDING in forget,
+                                      (source, proposal, action, impact_scope))
+            with self.store.connect() as db:
+                guard(db)
         with setting_errors(setting_paths, "Unable to verify the configured settings", "verification_failed"):
             verification = verify(runtime) if verify else None
         if skip_unchanged and not any(different_paths(parsed.base, candidate.base)):
             document.require_current(self.path, file.fingerprint)
             return None, verification
         from .proposals import recorded_endpoint, endpoint_subjects, section_fingerprints, subject_hash
-        subjects = endpoint_subjects(differences(before, values))
+        subjects = endpoint_subjects(changes)
         entry = history_entry(source, before, values, {s: recorded_endpoint(parsed.base, s) for s in subjects},
                               {s: recorded_endpoint(candidate.base, s) for s in subjects}, proposal)
         sections = section_fingerprints(candidate.base)
@@ -681,7 +792,7 @@ class SettingsFile:
                        "temporary": temp.name, "action": action, "confirmation_used": confirmed,
                        "subject": proposal or entry["id"], "interface": entry["interface"],
                        "forget": [*forget, *retired], "records": {
-                           **history_records(entry), SNAPSHOT: self.snapshot(values, fingerprint, runtime, sections), **(extra or {})}}
+                           **history_records(entry, runtime), SNAPSHOT: self.snapshot(values, fingerprint, runtime, sections), **(extra or {})}}
             if PRIVATE_PENDING in forget:
                 journal = self.store.recall(PRIVATE_PENDING)
                 if not self.matches_volume(journal):
@@ -695,12 +806,20 @@ class SettingsFile:
                     self.finish_record(db, pending)
                     if confirmed:
                         require_confirmation(db)
+                    if guard:
+                        guard(db)
+                    if extra:
+                        self.check_verification_stamps(runtime, extra)
                     document.replace_config(temp, self.path, self.config.state, file.fingerprint)
                     document.sync_directory(self.path.parent)
                     if confirmed:
                         # A slow filesystem sync can outlast the password window.
                         require_confirmation(db)
-            except BaseException:
+            except BaseException as exc:
+                if isinstance(exc, AgentError) and temp.exists():
+                    # The rename did not run. Private rollback checks the editor's live references.
+                    self.store.remember_many([], forget=[PENDING])
+                    raise
                 if self.store.recall(PENDING) is None:
                     raise  # The SQLite commit already completed.
                 current = document.Document.read(self.path).fingerprint

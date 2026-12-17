@@ -1,10 +1,16 @@
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 VIDEO = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".webm", ".mpg", ".wmv", ".m2ts"}
 SUBTITLE = {".ass", ".ssa", ".srt", ".vtt", ".sub", ".idx", ".sup"}
 MEDIA = VIDEO | SUBTITLE
+PLEX_SECTION_ID = r"^[1-9][0-9]{0,17}$"
+
+
+def valid_section_id(value):
+    return isinstance(value, str) and re.fullmatch(PLEX_SECTION_ID, value) is not None
 
 
 @dataclass(frozen=True)
@@ -33,6 +39,15 @@ class MediaRef:
         if self.index is not None:
             value["index"] = self.index
         return value
+
+
+class Placement(NamedTuple):
+    state: str = "absent"
+    target: str | None = None
+    job_id: str | None = None
+    skip_reason: str | None = None
+    item: dict | None = None
+    at: float | None = None
 
 
 class JobStatus(StrEnum):
@@ -214,6 +229,23 @@ class LinkItem:
     def record(self):
         return {"root": self.root, "source": self.source, "target": self.target, "mode": self.mode,
                 "fingerprint": list(self.fingerprint), **self.details}
+
+
+JOURNAL_STATES = {
+    "ready": set(),
+    "applying": {"applying", "applied", "preexisting"},
+    "applied": {"applied", "preexisting"},
+    "rolling_back": {"applying", "applied", "preexisting", "reverting", "reverted"},
+    "rolled_back": {"preexisting", "reverted"},
+}
+
+
+def valid_journal(status, size, operations):
+    """The executor records a contiguous prefix, complete once the plan is applied."""
+    count = len(operations)
+    return (count <= size and (status != "applied" or count == size)
+            and operations.keys() == set(range(count))
+            and status in JOURNAL_STATES and set(operations.values()) <= JOURNAL_STATES[status])
 
 
 @dataclass(frozen=True)

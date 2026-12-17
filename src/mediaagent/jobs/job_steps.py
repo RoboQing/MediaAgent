@@ -1,10 +1,14 @@
 from dataclasses import dataclass, replace
 import time
 
-from ..config.catalog import TMM_PENDING_MINUTES
+from ..config.catalog import SETTINGS_CATALOG, TMM_PENDING_MINUTES
 from ..domain import JobStatus, JobStep, MediaRef, TaskPayload
-from ..errors import AgentError, ErrorCode
+from ..errors import AgentError, ErrorCode, SourceOwned
 from ..intelligence import ModelAuthenticationError
+
+
+def policy_changed(plan, config):
+    return plan["policy"] != config.policy_version
 
 
 @dataclass(frozen=True)
@@ -17,6 +21,8 @@ class Transition:
     attempts: int = 0
     body: TaskPayload | None = None
     error_details: dict | None = None
+    # Internal cause for the scheduler. The journal keeps its existing recovery message.
+    failure_code: str | None = None
 
     def save(self, store, job_id, *, audit_event=None):
         store.job_update(job_id, self.status, self.step, self.plan_id, self.error, self.delay, self.attempts,
@@ -85,6 +91,14 @@ def plan_in_progress_message(owner):
     return f"{who} 正在处理这些文件。请在原整理方案执行或撤回后重试。"
 
 
+def job_failure_code(exc):
+    """Recover explicit executor causes for scheduling without changing recovery policy."""
+    for wrapper in (ErrorCode.ROLLBACK_CHANGED, ErrorCode.SOURCE_CHANGED):
+        if getattr(exc, "code", None) == wrapper and isinstance(exc.__cause__, (AgentError, OSError)):
+            exc = exc.__cause__
+    return getattr(exc, "code", ErrorCode.IO_ERROR if isinstance(exc, OSError) else None)
+
+
 def next_plan_step(app, job, plan, *, retry=False, blocked=None, regenerate=False):
     """Choose the next transition from the journal before consulting job approval or retry state."""
     plan_id = plan["id"]
@@ -116,7 +130,7 @@ def next_plan_step(app, job, plan, *, retry=False, blocked=None, regenerate=Fals
         return Transition(status, JobStep.ROLLBACK, plan_id, blocked)
 
     partial = state == "applying"
-    if plan["policy"] != app.config.policy_version:
+    if policy_changed(plan, app.config):
         if not partial:
             return replan
         if retry:
@@ -125,22 +139,26 @@ def next_plan_step(app, job, plan, *, retry=False, blocked=None, regenerate=Fals
                 if not preview["targets"]:
                     return Transition(JobStatus.READY, JobStep.ROLLBACK, plan_id)
             except (AgentError, OSError) as exc:
-                return Transition(JobStatus.NEEDS_INPUT, JobStep.APPLY, plan_id, str(exc))
+                return Transition(JobStatus.NEEDS_INPUT, JobStep.APPLY, plan_id, str(exc),
+                                  failure_code=job_failure_code(exc))
         blocked = "整理策略已变化。请恢复原配置后重试，或在任务历史中撤回已创建的链接。"
+    failure_code = None
     if blocked is None:
-        blocked = (plan.get("mount_warning") or {}).get("message")
+        warning = plan.get("mount_warning") or {}
+        blocked, failure_code = warning.get("message"), warning.get("code")
     if not blocked and (partial or retry and job.status == JobStatus.NEEDS_APPROVAL):
         # A ready plan may have gone stale while awaiting approval. An owned journal
         # must pass the same live source, target and mount checks before we offer continuation.
         try:
             app.executor.validate(plan)
         except (AgentError, OSError) as exc:
+            failure_code = job_failure_code(exc)
             if not partial and getattr(exc, "code", None) != ErrorCode.HARDLINK_CROSS_MOUNT:
-                return replan
+                return replace(replan, failure_code=failure_code)
             blocked = str(exc)
     if blocked:
         step = JobStep.APPLY if partial else JobStep.PLAN
-        return Transition(JobStatus.NEEDS_INPUT, step, plan_id, blocked)
+        return Transition(JobStatus.NEEDS_INPUT, step, plan_id, blocked, failure_code=failure_code)
     if retry and not partial and job.status != JobStatus.NEEDS_APPROVAL and job.step == JobStep.PLAN:
         return replan
 
@@ -149,14 +167,14 @@ def next_plan_step(app, job, plan, *, retry=False, blocked=None, regenerate=Fals
         return Transition(JobStatus.READY, JobStep.APPLY, plan_id)
     if job.status == JobStatus.NEEDS_APPROVAL:
         return Transition(JobStatus.NEEDS_APPROVAL, JobStep.APPLY, plan_id)
-    status = execution_status(app, policy)
+    status = execution_status(app.config.mode, policy)
     return Transition(status, JobStep.DONE if status == JobStatus.DRY_RUN else JobStep.APPLY, plan_id)
 
 
-def execution_status(app, policy):
+def execution_status(mode, policy):
     if policy.execution == "dry_run":
         return JobStatus.DRY_RUN
-    if policy.approval == "manual" or app.config.mode not in {"managed", "autonomous"}:
+    if policy.approval == "manual" or mode not in {"managed", "autonomous"}:
         return JobStatus.NEEDS_APPROVAL
     return JobStatus.READY
 
@@ -203,7 +221,8 @@ class RollbackStep:
         try:
             plan = app.executor.rollback(job.plan_id, job_id=job.id, resume=True)
         except (AgentError, OSError) as exc:
-            return next_plan_step(app, job, app.store.plan(job.plan_id), blocked=str(exc))
+            move = next_plan_step(app, job, app.store.plan(job.plan_id), blocked=str(exc))
+            return replace(move, failure_code=job_failure_code(exc))
         return next_plan_step(app, job, plan)
 
 
@@ -228,14 +247,13 @@ class ScrapeStep:
                               attempts=job.attempts,
                               error_details={"scrape_wait_since": started})
         if not scraped["verified"]:
+            code = ErrorCode.SCRAPE_UNRESOLVED if scraped.get("exhausted") else ErrorCode.SCRAPE_FAILED
             if details := scraped.get("details"):
-                code = ErrorCode.SCRAPE_UNRESOLVED if scraped.get("exhausted") else ErrorCode.SCRAPE_FAILED
                 raise AgentError(code, details["message"], details=details)
+            message = SETTINGS_CATALOG["jobExplanations"]["tmm_missing_metadata"][0]
             if scraped.get("exhausted"):
-                raise AgentError(ErrorCode.SCRAPE_UNRESOLVED, "TMM did not produce matching metadata for: "
-                                 + ", ".join(scraped["missing"][:5]))
-            raise AgentError(ErrorCode.SCRAPE_FAILED, "Expected matching TMM NFO files are missing",
-                             details=None if app.tmm_path_confirmed() else {"hint": "tmm_missing_metadata"})
+                message += "、".join(scraped["missing"][:5])
+            raise AgentError(code, message, details={"hint": "tmm_missing_metadata"})
         if scraped.get("language_mismatches"):
             app.store.remember(f"warnings:{job.id}", [
                 {"code": "metadata_language", "library_language": app.config.language, **entry}
@@ -323,7 +341,7 @@ PLAN_ERRORS = {ErrorCode.HARDLINK_CROSS_MOUNT, ErrorCode.SOURCE_CHANGED, ErrorCo
 
 def failed_step(job, exc, app):
     code = getattr(exc, "code", ErrorCode.IO_ERROR if isinstance(exc, OSError) else ErrorCode.INVALID_DATA)
-    error = str(exc) if isinstance(exc, ModelAuthenticationError) else code
+    error = str(exc) if isinstance(exc, (ModelAuthenticationError, SourceOwned)) else code
     attempts = job.attempts + 1
     delay = min(300, 2 ** min(attempts, 8))
     if job.plan_id and job.step == JobStep.APPLY:

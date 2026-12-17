@@ -2,6 +2,8 @@
 
 ## 先看哪里
 
+- 打开「设置」查看「健康检查」。如果检查结果不完整，未能核实的问题会保留上次记录，稍后可点「重新检查」。
+- 单个任务停住时，打开「整理 → 整理记录」，在「任务」中按状态筛选。遇到「修正识别」时，可直接点旁边的「查看完整任务」。其他任务先点「查看任务」或「审阅方案」，再点「查看完整任务」。也可以用 `mediaagent jobs show JOB_ID` 查看原因和处理建议。
 - **任务状态：** `mediaagent jobs status JOB_ID`。`status` 和 `step` 说明任务停在哪一步，`error` 给出错误码或需要你确认的问题，`decision` 记录识别过程（见 [识别与核验](../concepts/recognition.md)），`warnings` 记录元数据语言等警告。
 - **常驻服务日志：** `docker compose logs mediaagent`。`serve` 每一轮遇到的同步和扫描错误会以 JSON 输出到标准错误。
 - **配置概览：** `mediaagent call setup_status`，以及 `mediaagent storage`。
@@ -10,8 +12,11 @@
 
 ## 设置无法保存
 
+- **保存后有待批准计划需要重新生成。** 先核对提示中的计划数。点「取消」可保留当前修改。点「继续保存」后，可通过「已保存，查看待处理任务」打开列表。命令行收到 `plan_impact` 时，见[确认保存对待批准计划的影响](../reference/cli.md#确认保存对待批准计划的影响)。
+
+  **重新生成的方案采用当前审批方式。** 请先到「设置 → 自动整理」核对。若已改为「直接整理」，新方案会直接进入执行队列，常驻服务可能在你查看前就创建链接。需要先审阅文件去向时，请确保已选中并保存「整理前先审批」，再打开受影响的任务，点「按当前设置重新生成整理方案」。
 - **配置只读。** 先看「设置 → 系统」中的文件路径、配置权限和加载错误，或运行 `mediaagent config show --json`。旧的只读单文件挂载需要按[部署说明](../getting-started/deploy.md)换成可写目录，统一更新所有共用状态卷的容器。手改语法有误时，先按 `mediaagent config check` 提示的位置修正文件。
-- **`configuration_changed`。** 查看配置历史，核对之后的手改、服务地址及凭据引用。刷新后重新审阅；提案要求重新创建时，按当前配置生成新提案。
+- **`configuration_changed`。** 打开「整理 → 整理记录 → 配置变更」或运行 `mediaagent config history`，核对后来的手动修改、服务地址和凭据状态。刷新后重新审阅。如果提示提案需要重新创建，请按当前配置生成新提案。
 - **确认重定向。** 复用已有凭据并更改实际端点会返回 `permission_denied` 和确认提示。核对新地址能否接收该凭据，包括 `url_env` 解析出的地址。确认无误后，在网页同意显示的具体地址并验证密码；CLI 在原命令上加 `--confirm-redirect ENDPOINT`。
 - **忘记管理员密码。** 在部署目录运行 `docker compose exec web mediaagent web reset-password`，在交互提示中输入新密码。所有会话失效，使用原用户名重新登录。
 
@@ -38,7 +43,7 @@
 
 ## 无法新建硬链接
 
-首次引导的「媒体库」步骤会按下载源检查硬链接。出现叉号时，展开「技术详情」查看共享上级文件夹的设置示例，确认容器能通过一个共同的挂载点同时访问源和目标。
+首次引导的「媒体库」步骤会按下载源检查硬链接。图中的 `/volume1/downloads` 和 `/volume1/media` 虽然都在 `/volume1` 下，却分别挂载到了容器里。选「硬链接」后出现叉号时，展开「技术详情」查看挂载示例。示例假设下载目录和媒体库都在 `/volume1/data` 下，请先核对自己的目录结构。
 
 ![来自不同挂载的下载源和媒体库无法创建硬链接](../images/guide/04-separate-mounts.png)
 
@@ -58,11 +63,15 @@
 
 ## 下载器
 
-下图来自首次引导的「连接服务」。登录 qBittorrent 后，对照「qBittorrent 保存到」和「MediaAgent 看到」核对是否为同一批文件。若没有找到对应文件夹，选择 MediaAgent 容器内的下载目录，核对后点「设为下载目录」。
+下图来自首次引导的「连接服务」。qBittorrent 将文件下载到 `/downloads`，MediaAgent 在 `/volume1/downloads` 找到了匹配的文件。「目前没有下载使用这个位置」说明当前没有任务需要处理。「匹配到的文件夹，尚未采用」说明还没有保存这项选择。核对两个位置指向同一批文件后，点「设为下载目录」。
 
 ![下载器报告的位置与 MediaAgent 核对出的路径](../images/guide/06-download-paths.png)
 
-已完成引导时，在「设置 → 下载器」展开 qBittorrent，点「设置下载目录」会进入「设置 → 媒体库」，可在这里添加下载目录。[路径检测与手动映射](paths-and-mounts.md)
+完成引导后，需要调整映射时，按以下步骤操作。
+
+1. 在「设置 → 媒体库」核对「下载目录」。如果缺少本地下载目录，点「添加文件夹」，填入名称并选择目录，点「保存下载目录」。
+2. 在「设置 → 下载器」找到对应的 qBittorrent，展开「高级 · 手动路径映射」，点「自动检测路径映射」。
+3. 对照示例文件核对两端路径，勾选要采用的映射后点「保存」。[路径检测与手动映射](paths-and-mounts.md)
 
 - `authentication`：qBittorrent 登录失败。检查 `.env` 中的账号密码或凭据文件，以及 qBittorrent Web UI 的访问限制。
 - `unmapped_download`：下载器报告的路径无法映射到源目录。若实例有 `qbit.实例名` PathSpace 视图，核对视图和源根目录；否则核对 `mappings` 中的远端前缀。
@@ -81,7 +90,7 @@
 常见原因：
 
 - `permission_denied`：缺少对应的权限，或处于 `consult` 模式。完整流程需要 `create_links`、`scrape_metadata` 和 `refresh_plex`。
-- `policy_changed`：权限、存储或生效的自动化配置等发生了变化。整理任务请在任务页点「按当前设置重新生成整理方案」。若是已排队的授权下载，相同实例和种子哈希会复用原任务，见[授权下载](authorized-downloads.md#提交)。
+- 遇到 `policy_changed` 时，权限、存储或生效的自动化配置等发生了变化。整理任务请先[核对当前审批方式](#设置无法保存)，再到任务页点「按当前设置重新生成整理方案」。若是已排队的授权下载，相同实例和种子哈希会复用原任务，见[授权下载](authorized-downloads.md#提交)。
 - `duplicate_media` 或 `target_conflict`：库中已有同一作品的文件，或多个源文件对应同一目标。任务回到规划步骤等待确认。
 - `busy`：另一个操作正在进行，稍后会自动重试。
 
@@ -94,14 +103,18 @@
 
 ## TMM 与 Plex
 
-在任务详情读「发生了什么」，再对照「可能的原因」和「解决方法」排查。图中已到等待时限，TMM 仍未生成 NFO。点「TMM 数据源设置」查看说明，在 TMM 中确认数据源包含媒体库文件夹。MediaAgent 默认无需填写 TMM 路径。
+图中的《盗梦空间》已执行整理方案，停在「刮削」。等待时间已到，TMM 仍未生成记录片名、年份等信息的资料文件（NFO）。先读「发生了什么」，再对照「可能的原因」和「解决方法」排查。
 
 ![刮削超时后的问题说明、重试和跳过按钮](../images/guide/12-scrape-failure.png)
 
+1. 点「TMM 数据源设置」查看说明。图中的 `/volume1/media/电影` 是 MediaAgent 看到的位置。请在 TMM 中确认数据源包含同一文件夹，路径以 TMM 看到的为准。MediaAgent 默认扫描所有数据源。
+2. 如果使用软链接，确认 TMM 和 Plex 能通过链接打开下载目录中的影片。如果只有部分影片缺少资料文件，请在 TMM 中逐一核对这些影片的匹配结果。
+3. 修正后点「重试」（`mediaagent jobs resume JOB_ID`）。如果想先刷新和核验 Plex，点「跳过刮削，继续」（`mediaagent jobs skip-scrape JOB_ID`）。任务会标记「未刮削」。
+
 - `tmm_pending`：TMM 正忙或任务刚提交，系统会自动复查。默认等待上限为 10 分钟，可在「设置 → Plex 和刮削」调整「等待刮削的最长时间（分钟）」。
-- `scrape_failed` 或 `scrape_unresolved`：检查 TMM 能否读取影片，以及刮削语言是否与 `setup_status` 的 `metadata_language` 一致。修正后点「重试」（`jobs resume JOB_ID`），或点「跳过刮削，继续」（`jobs skip-scrape JOB_ID`）。
+- 遇到 `scrape_failed` 或 `scrape_unresolved` 时，还可以在「设置 → Plex 和刮削」点「测试刮削」。先核对确认框中的扫描范围和写入内容，再点「确认测试刮削」。如果提示文件夹内已有资料文件，测试会跳过该文件夹，保留已有资料。
 - `metadata_language` 警告：刮削出的标题语言与 `[library] language` 不一致，调整 TMM 的刮削语言。
-- `plex_pending`：Plex 尚未收录全部路径，会自动重试。显示「还差一步」时自动核验已暂停，点「重新核验」可继续。请检查 `[plex] visible_root` 和目标媒体库的 `plex_section`，以及 Plex 是否能读到链接指向的源文件（见 [路径与挂载](paths-and-mounts.md)）。
+- 出现 `plex_pending` 时，Plex 尚未收录全部路径，系统会自动重试。若任务显示「还差一步」，自动核验已暂停。到「设置 → 媒体库」核对 Plex 分区的编号和文件夹路径，确认建议后点「保存媒体库」。检查 Plex 能否读取链接指向的源文件，再回到任务点「重新核验」。使用配置文件时，核对 `[plex] visible_root` 和目标媒体库的 `plex_section`。[路径与挂载](paths-and-mounts.md)
 
 ## 其他
 

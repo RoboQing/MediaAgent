@@ -21,7 +21,7 @@ WebUI 与常驻服务共用 `config/config.toml`、`state/` 和 `private/`。已
 
 ![局域网登录标题下方的 HTTP 连接提示](../images/guide/19-lan-http.png)
 
-看到「无法通过 … 访问」时，先用原来可访问的内网地址登录，在「设置 → 账户与安全 → 添加访问地址」登记自己的域名，再用该域名重试。也可以在部署终端按拒绝页给出的命令登记。
+看到「无法通过 … 访问」时，先用原来可访问的内网地址登录，在「设置 → 账户与安全 → 访问地址」点「添加访问地址」，填写自己的域名和地址栏中显示的端口，保存后重新打开原网址。也可以在部署终端运行拒绝页给出的命令。两种方式都无需重启服务。
 
 ![未登记的示例主机名触发访问提示和对应的登记命令](../images/guide/20-host-refused.png)
 
@@ -114,12 +114,18 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 nas-user@nas-host
 
 ## 登录后的六个入口
 
-- **首页**显示服务连接、存储、估算费用和最近任务。「进行中和历史」可查任务、目标、配置变更和审计。
-- **整理**列出待处理的任务和提案。打开详情可以逐文件核对整理方案、补充信息并批准。
-- **下载**列出下载器中的下载，可以选择已完成的文件创建整理任务。
-- **媒体库**可以搜索作品、检查链接并预览链接转换。同页的「浏览」导航还可打开字幕和暂存附件。
+- **首页**先列出待处理的任务、提案和存储问题。点「修正识别」或「审阅方案」处理当前文件。「最近完成」按任务创建时间从新到旧显示最多三个已核实的文件。存储恢复后，点「健康检查」中的「重新检查」。
+- **整理**中的「待确认」列出失败任务、等待核对或批准的任务和提案。打开详情可以逐文件核对整理方案、补充信息并批准。「整理记录」可查任务、目标、配置变更和审计。
+- **下载**按下载器实例分组。每条下载显示已整理、剩余和需核对的视频数，翻页时仍按整条下载统计。有剩余视频的下载会自动展开。点「修正识别」核对片名和季集，点「查看任务」审阅方案。展开「核对下载文件的位置」可查看路径和字幕，展开「关联的整理任务」可回看历次处理结果。
+- **媒体库**可以搜索作品、检查链接并预览链接转换。同页还可打开字幕和暂存附件。
 - **对话**可以新建、搜索、改名或删除会话，上传附件并查看本轮进度。任务和配置提案卡片上的「去处理」会打开相应的详情页。
 - **设置**按媒体库、自动整理、下载器、Plex 和刮削、AI 助手、账户与安全及系统分组，每行显示当前状态。首次引导依次配置模型、媒体库、连接服务、审批方式。[首次配置](first-configuration.md)
+
+在设置总览或任一设置页点「问 AI」，可以询问当前设置。从「去设置」进入时，助手会关注对应的字段或实例。每页的对话单独保留，关掉再打开或刷新页面后都能接着聊。从对话历史打开设置会话时，也只能讨论设置，不能上传附件或执行整理任务。
+
+点「发送」只提问。需要修改时，说明想改什么，再点「生成修改提案」。请把登录信息和密钥填入提案的私密输入框，逐项核对后点「批准并测试」。测试成功才会保存。关闭对话可回到原表单，继续编辑未保存的内容。模型、账户和部署选项请按页面提示手动处理。
+
+在设置页展开「修改历史」，或打开「整理 → 整理记录 → 配置变更」，可以按设置项对照「变更前」和「变更后」的值。凭据只显示当时的设置状态。「未设置」表示那一侧没有配置值，「未记录变更详情」表示旧记录缺少对照信息。展开「高级 · 配置字段」可查看对应的配置键。
 
 启动容器、调整挂载、首次创建管理员时读取设置码以及忘记密码后重置，均从 NAS 或部署终端完成。可选 harness 的密钥在部署目录的 `.env` 中填写，设置页提供状态和说明。
 
@@ -129,18 +135,20 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 nas-user@nas-host
 
 | 任务 | WebUI 入口 | CLI 示例 |
 |---|---|---|
+| 查看待处理事项和最近完成的文件 | 首页（`#/workbench`） | `mediaagent overview`，脚本可用 `mediaagent --json overview` |
 | 创建首位管理员 | 首次打开网页，填写设置码 | 仅网页账户需要此步骤 |
 | 配置模型与用途 | 设置 → AI 助手 → 对话模型 → 测试并使用（`#/settings/models`） | `mediaagent models add main --preset deepseek --model MODEL`、`mediaagent config set intelligence.routing.chat main` |
 | 配置存储 | 首次引导选择媒体库，`#/settings/storage` 管理下载目录 | `mediaagent config set library.path /srv/storage/library`、`mediaagent storage browse [PATH]`、`mediaagent storage` |
 | 配置 qBittorrent、更换凭据 | 设置 → 下载器（`#/settings/downloader`） | `mediaagent services add qbittorrent nas1 --url http://qbittorrent:8080`、`mediaagent credentials set qbittorrent nas1 --field password` |
 | 审批配置提案 | 整理 → 配置提案（`#/workbench/proposals/ID`） | `mediaagent call get_setup_proposal --args '{"proposal_id":"ID"}'`、`mediaagent call approve_setup --args '{"proposal_id":"ID"}'` |
 | 选已完成的下载、建任务 | 下载（`#/workbench/browse/downloads`） | `mediaagent call list_downloads --args '{"instance":"nas1","state":"completed"}'`、`mediaagent notify nas1 HASH` |
+| 单独整理剩余视频 | 下载 → 打开下载清单 → 单独整理 | 用 `mediaagent download-files nas1 HASH` 查看清单，核对后复制该视频下方带有 `--organize` 和 `--review-version` 的命令。[操作步骤](../guides/automation-and-approval.md#整理部分文件后继续处理) |
 | 审阅、改映射、批准 | 整理 → 任务详情（`#/workbench/jobs/ID`） | 用 `mediaagent call get_job_status --args '{"job_id":"JOB","review":true}'` 取得 `review_version`。改映射时用 `mediaagent jobs resume JOB --mappings mappings.json --plan REVIEW_VERSION`。生成整理方案后用 `mediaagent show PLAN_ID` 审阅，再用 `mediaagent jobs resume JOB --approve --plan PLAN_ID` 批准 |
-| 撤回已执行的整理方案 | 首页 → 进行中和历史 → 任务，在对应行点「撤回整理方案」并核对清单 | `mediaagent call preview_rollback --args '{"plan_id":"PLAN"}'`、`mediaagent rollback PLAN --digest DIGEST` |
+| 撤回已执行的整理方案 | 首页 → 查看整理记录 → 任务，在对应行点「撤回整理方案」并核对清单 | `mediaagent call preview_rollback --args '{"plan_id":"PLAN"}'`、`mediaagent rollback PLAN --digest DIGEST` |
 | 搜索库、检查和转换链接 | 媒体库（`#/workbench/browse/library`） | `mediaagent call library_search`、`mediaagent check`、`mediaagent migrate --to symlink --target TARGET` |
-| 字幕、附件 | 首页 → 浏览 → 字幕（`#/workbench/browse/subtitles`）或附件（`#/workbench/browse/attachments`） | `mediaagent call subtitle_inventory`、`mediaagent upload FILE`，检查与执行见[字幕指南](../guides/subtitles.md) |
+| 字幕、附件 | 媒体库 → 字幕（`#/workbench/browse/subtitles`）或附件（`#/workbench/browse/attachments`） | `mediaagent call subtitle_inventory`、`mediaagent upload FILE`，检查与执行见[字幕指南](../guides/subtitles.md) |
 | 提出目标、处理子提案 | 对话提出目标，整理中查看待决策项和关联目标 | `mediaagent goal 整理所选文件 --harness dsh --files refs.json --execution dry_run`、`mediaagent goals status ID`、`mediaagent goals approve ID PROPOSAL` |
-| 查看历史和审计 | 首页 → 进行中和历史（`#/workbench/history`） | `mediaagent jobs list`、`mediaagent config history`、`mediaagent audit` |
+| 查看历史和审计 | 首页 → 查看整理记录（`#/workbench/history`） | `mediaagent jobs list`、`mediaagent config history`、`mediaagent audit` |
 | 查看模型用量与花费 | 设置 → AI 助手 → 花费（`#/settings/models`） | `mediaagent usage --by model` |
 | 检查手改出错的位置 | 首页顶部提示，设置 → 系统可重新校验 | `mediaagent config check` |
 | 修改管理员密码 | 设置 → 账户与安全（`#/settings/account`） | 在交互终端运行 `mediaagent web reset-password` |

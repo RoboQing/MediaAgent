@@ -1,13 +1,24 @@
-import { label, settingsCopy, t } from '../strings.js';
+import { label, pageMetadata, settingsCopy, t } from '../strings.js';
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke, errorText } from '../api.js';
-import { Icon, Notice } from '../ui.js';
+import { Disclosure, Icon, Notice } from '../ui.js';
 import { DraftReview, equalValue, useDraftBase } from './draft-base.js';
 import { RetargetNotice, useContribution } from './page-draft.js';
 import { fieldHelp, fieldLabels, optionLabels, settingExamples } from '../strings.js';
 
 export const segment = value => /^[A-Za-z0-9_-]+$/.test(value) ? value : JSON.stringify(value);
 export const servicePrefix = (kind, name) => kind === 'qbittorrent' ? kind + '.' + segment(name) : kind;
+
+export function mappingInstance(field) {
+  const part = /^qbittorrent\.(.+)\.mappings$/s.exec(field)?.[1];
+  if (!part) return null;
+  try {
+    const name = part.startsWith('"') ? JSON.parse(part) : part;
+    return segment(name) === part ? name : null;
+  } catch {
+    return null;
+  }
+}
 
 export function sourceNames(data) {
   return Object.keys(data.settings).filter(key => key.startsWith('sources.')).map(key => {
@@ -24,7 +35,7 @@ export function useLoad(loader, deps, keepOnError = false) {
     loader(controller.signal).then(value => {
       if (!controller.signal.aborted) setResult({ value });
     }).catch(error => {
-      if (!controller.signal.aborted) setResult(old => ({ value: keepOnError ? old.value : undefined, error: errorText(error) }));
+      if (!controller.signal.aborted) setResult(old => ({ value: keepOnError ? old.value : undefined, error: errorText(error), code: error.code }));
     });
     return () => controller.abort();
   }, deps);
@@ -46,6 +57,7 @@ export function useAction() {
   async function run(fn) {
     if (active.current) return;
     const controller = new AbortController();
+    const trigger = document.activeElement;
     active.current = controller;
     setState({ busy: true });
     try {
@@ -53,7 +65,10 @@ export function useAction() {
       if (!controller.signal.aborted) setState({ message });
     } catch (error) {
       if (!controller.signal.aborted) {
-        if (error.code === 'draft_conflict') setState({ conflict: error });
+        if (error.code === 'confirmation_cancelled') {
+          setState({ message: error.message });
+          requestAnimationFrame(() => trigger?.focus());
+        } else if (error.code === 'draft_conflict') setState({ conflict: error });
         else setState({ error: error.message ? settingsError(error) : '操作失败，请重试。' });
       }
     } finally {
@@ -144,9 +159,10 @@ export function Field(props) {
 export function useRedirect() {
   const [pending, setPending] = useState(null);
   async function write(name, args, signal, acknowledgement) {
-    setPending(null);
     try {
-      return await invoke(name, acknowledgement ? { ...args, confirm_redirect: acknowledgement } : args, signal);
+      const result = await invoke(name, acknowledgement ? { ...args, confirm_redirect: acknowledgement } : args, signal);
+      setPending(null);
+      return result;
     } catch (error) {
       if (!error.redirect) throw error;
       setPending(error.redirect);
@@ -277,12 +293,22 @@ export function canRevertSettings(row, settings) {
     !settings[key]?.deployment && !settings[key]?.locked && (!settings[key]?.credential || row.credential_subject || row.credential_subjects?.length));
 }
 
-export function History({ matches, prefixes, save, version, writable, settings, targetGuard, retargets, dirty }) {
+export function HistoryComparison({ row, format = text => text }) {
+  if (!row.comparison.length) return html`<p>${row.source === 'legacy' &&
+    (row.action === 'approve_setup' ? t('approveProposal') : t('rollbackProposal'))} ${t('unavailable')}</p>`;
+  return html`${row.comparison.map(change => html`<p class="setting-comparison" key=${change.key}>
+    <strong>${format(change.label)}</strong><br />
+    ${t('before')}：${change.before}<br />${t('after')}：${change.after}</p>`)}
+    <${Disclosure} title=${settingsCopy.configFields}><code>${row.keys.join('、')}</code></${Disclosure}>`;
+}
+
+export function History({ matches, prefixes, save, version, writable, settings, targetGuard, retargets, dirty, metadataExplained }) {
+  const format = pageMetadata(metadataExplained);
   const [open, setOpen] = useState(false);
   const redirect = useRedirect();
   const action = useAction();
   const result = useLoad(signal => open ? invoke('settings_history', { prefixes }, signal) : Promise.resolve([]), [open, version]);
-  const rows = result.value?.filter(row => row.keys?.some(matches));
+  const rows = prefixes ? result.value?.filter(row => row.keys.some(matches)) : result.value;
   const base = useDraftBase(Boolean(redirect.pending), redirect.clear, settings);
   const revert = (row, ack) => action.run(async signal => {
     if (retargets?.(row) && !targetGuard.allow(row.id)) return;
@@ -293,8 +319,7 @@ export function History({ matches, prefixes, save, version, writable, settings, 
     <summary>${settingsCopy.changeHistory}</summary><${Notice} message=${result.error} />
     ${open && (result.loading ? '正在加载…' : rows?.length ? html`<ol>${rows.map(row => html`<li key=${row.id}>
       <time>${new Date(row.time * 1000).toLocaleString('zh-CN')}</time> · ${label('historySource', row.interface)}
-      <p>${[...new Set(row.keys.map(key => fieldLabels[key] || fieldLabels[key.split('.').at(-1)] || settingsCopy.connectionOrFolder))].join('、')}</p>
-      <details><summary>${settingsCopy.configFields}</summary><code>${row.keys.join('、')}</code></details>
+      <${HistoryComparison} row=${row} format=${format} />
       ${redirect.pending?.entry_id === row.id && html`<${RedirectPrompt} redirect=${redirect}
         busy=${action.busy || !writable || dirty && !retargets?.(row)} confirm=${ack => revert(row, ack)} />`}
       ${row.proposal_id && html`<a href=${'#/workbench/proposals/' + encodeURIComponent(row.proposal_id)}>${t('proposalDetail')}</a>`}

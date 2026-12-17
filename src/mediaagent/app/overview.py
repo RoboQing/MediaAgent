@@ -18,14 +18,17 @@ from pathlib import Path
 
 from ..capabilities import OFFSET, PAGE_100, capability
 from ..config import AgentError
-from ..config.file_service import record
+from ..config.catalog import display
+from ..config.file_service import CALL_AUDIENCE, record
+from ..store.web_store import GUIDE_STATE, defer_fresh_sync
 from ..config.proposals import pending_proposals
-from ..domain import TaskPolicy, VIDEO
+from ..domain import VIDEO
 from ..intelligence import MODEL_PRESETS, list_models
 from ..library.files import media_files
 from ..paths.topology import absolute
 from .chat import resolve_chat_backend
-from .configuration import guide_versions, integration_instances
+from .configuration import guide_download_status, guide_versions, integration_instances
+from .explanations import TASK_MESSAGES, field_location
 from .settings import verification_stamp, verified_key
 
 SAMPLE_SCAN_LIMIT = 500  # media files looked at per root when choosing a path sample
@@ -37,7 +40,6 @@ IN_PROGRESS_STATES = ("READY", "RUNNING", "WAITING_EVENT")
 
 # Failed tasks come first: they stop until someone acts.
 PENDING_GROUPS = ("failed", "jobs", "proposals", "decisions")
-GUIDE_STATE = "web:setup_guide"
 GUIDE_FLAGS = {"seen", "completed", "skippedServices", "dismissed", "inProgress"}
 GUIDE_VERSIONS = {"serviceVersion", "automationVersion"}
 PRICE_CACHE = "usage:openrouter"
@@ -119,14 +121,6 @@ def application_version():
         # Source checkouts also serve the WebUI via PYTHONPATH.
         with (Path(__file__).resolve().parents[3] / "pyproject.toml").open("rb") as project:
             return tomllib.load(project)["project"]["version"]
-
-
-def guide_download_status(config):
-    if config.mode == "consult":
-        return "consult"
-    if not integration_instances(config, "qbittorrent"):
-        return "no_client"
-    return "auto" if config.automation.sync_downloads else "manual"
 
 
 def common_parent(paths):
@@ -274,11 +268,11 @@ class OverviewService:
         """Navigation badge, configuration file state and guide readiness without network or capacity probes."""
         return self._shell_status()
 
-    @capability("read", operator=False)
+    @capability("read")
     def get_guide_state(self):
         return self.store.recall(GUIDE_STATE)
 
-    @capability("mutate", operator=False)
+    @capability("mutate")
     def update_guide_state(self, values: dict, initialize: bool = False, expected_versions: dict | None = None,
                            expected_revision: int | None = None, automation: dict | None = None,
                            settings_revision: str | None = None):
@@ -301,7 +295,9 @@ class OverviewService:
             reviewed = GUIDE_VERSIONS
         elif "skippedServices" in values:
             reviewed = {"serviceVersion"}
-        # Initialization imports an existing browser record only if the transaction creates the row.
+        # Only the Web initializer imports a legacy browser record.
+        if initialize and CALL_AUDIENCE.get() != "web" and values.keys() - {"inProgress"}:
+            raise AgentError("invalid_arguments", "初始化只能开始引导。请另行提交核对过的配置版本。")
         required = set() if initialize else reviewed
         expected = {} if expected_versions is None else expected_versions
         if not isinstance(expected, dict) or expected.keys() != required or any(
@@ -351,6 +347,8 @@ class OverviewService:
             row = db.execute("SELECT value FROM memory WHERE scope=?", (GUIDE_STATE,)).fetchone()
             state = json.loads(row[0]) if row else {}
             previous = state.copy()
+            if CALL_AUDIENCE.get() == "operator" and (initialize or values.get("inProgress")):
+                defer_fresh_sync(db, self.settings_file.config.data.get("automation"), time.time())
             fresh = db.execute("SELECT 1 FROM memory WHERE scope='download-sync:fresh-setup'").fetchone()
             if fresh and initialize and values.get("completed"):
                 values = {**values, "completed": False, "inProgress": True, "dismissed": False}
@@ -381,7 +379,7 @@ class OverviewService:
                 record(db, GUIDE_STATE, state)
             return {"state": state, "created": row is None} if initialize else state
 
-    def _pending_group(self, db, group, limit=None, offset=0):
+    def _pending_group(self, db, group, limit=None, offset=0, *, check=None):
         if group == "proposals":
             return pending_proposals(db, self.config.data, limit, offset)
         if group == "decisions":
@@ -392,37 +390,37 @@ class OverviewService:
         else:
             source = ("FROM jobs WHERE status='FAILED'" if group == "failed" else
                       "FROM jobs WHERE status IN ('NEEDS_APPROVAL','NEEDS_INPUT')")
-            fields = """id, goal, status, step, plan, error, error_details, created,
-                        json_extract(body,'$.download.name') AS download_name,
-                        json_extract(body,'$.download.instance') AS download_instance,
-                        json_extract(body,'$.files[0].path') AS first_file,
-                        json_extract(body,'$.files[0].root') AS first_root,
-                        json_extract(body,'$.download.category') AS category,
-                        json_extract(body,'$.download.tags') AS tags,
-                        json_array_length(body,'$.files') AS file_count,
-                        json_extract(body,'$.task_policy') AS policy"""
+            fields = "*"
             order = "created DESC, id"
         total = db.execute(f"SELECT count(*) {source}").fetchone()[0]
         if limit is None:
             return total
-        rows = [dict(row) for row in db.execute(f"SELECT {fields} {source} ORDER BY {order} LIMIT ? OFFSET ?",
-                                                (limit, offset))]
-        if group != "decisions":
-            for row in rows:
-                policy = row.pop("policy")
-                policy = TaskPolicy.from_record(json.loads(policy)) if policy else self._task_policy("legacy")
-                row["resolved_policy"] = policy.record()
-                tags = row.pop("tags")
-                download = {"category": row.pop("category"), "tags": json.loads(tags) if tags else [],
-                            "instance": row.get("download_instance")}
-                relation = self._mode_relation(policy, download if row["download_name"] else None, row.pop("first_root"))
-                row["mode_changed"] = relation == "changed"
-                row["mode_override"] = relation == "override"
-                row["file_count"] = row["file_count"] or 0
-                details = row.pop("error_details")
-                if details:
-                    row["error_details"] = json.loads(details)
-                row.update(self._job_view(row))
+        page = db.execute(f"SELECT {fields} {source} ORDER BY {order} LIMIT ? OFFSET ?", (limit, offset))
+        if group == "decisions":
+            rows = [dict(row) for row in page]
+        else:
+            rows = self._job_page([self.store._job_record(row) for row in page], check)
+
+            def priority(row):
+                if row["explanation"] or row["action"] in {"correct", "replan"}:
+                    return 0
+                return {"placed": 2, "planned": 2, "skipped": 3}.get(row["status"], 1)
+
+            for job in rows:
+                body = job.pop("body")
+                files = body.get("files") or []
+                download = body.get("download") or {}
+                job.update(file_count=len(files), first_file=files[0]["path"] if files else None,
+                           download_name=download.get("name"), download_instance=download.get("instance"))
+                # One decision per job. Prefer an unresolved video to its already reviewed siblings.
+                videos = [row for row in job.get("work_rows", ()) if row["video"]]
+                approval = TASK_MESSAGES["remainingApproval"].get(job["step"])
+                if approval and job["status"] == "NEEDS_APPROVAL" and not job.get("mode_changed"):
+                    if placed := next((row for row in videos if row["kind"] == "result"), None):
+                        job["next_step"] = approval
+                        job["work_rows"] = [placed]
+                        continue
+                job["work_rows"] = [min(videos, key=priority)] if videos else []
         return {"rows": rows, "total": total}
 
     @capability("read")
@@ -442,6 +440,62 @@ class OverviewService:
         with self.store.connect() as db:
             db.execute("BEGIN")
             return self._pending_group(db, group, limit, offset)
+
+    @capability("read")
+    def work_summary(self):
+        """Work awaiting a decision, unresolved storage issues and the latest verified files."""
+        with self.store.connect() as db:
+            db.execute("BEGIN")
+            # History can verify a source through any job or independently executed plan.
+            sources = {}
+            for job_id, files, plan in self.store.history_sources(db):
+                if plan:
+                    files = self._plan_refs(files, plan, include_missing=True)
+                for ref in files:
+                    sources.setdefault((ref["root"], ref["path"]), job_id)
+            lookup = self.executor.placement_lookup(sources, with_times=True)
+            evidence = {}
+
+            def check(key):
+                if key not in evidence:
+                    evidence[key] = lookup(key)
+                return evidence[key]
+
+            pages = {key: self._pending_group(db, key, 20, check=check) for key in PENDING_GROUPS}
+        groups = {key: page["rows"] for key, page in pages.items()}
+        remaining = sum(page["total"] - len(page["rows"]) for page in pages.values())
+        pending = {job["id"]: job for job in groups.pop("failed") + groups.pop("jobs")}
+        report = self.health_report(refresh=False)
+        findings = list(report["findings"])
+        for name, storage in self.storage_status().items():
+            if storage["online"]:
+                continue
+            missing = storage["status"] == "not_configured"
+            field = "library.path" if name == "library" else display(("sources", name))
+            if name in self.config.data.get("pathspace", {}).get("roots", {}):
+                field = display(("pathspace", "roots", name, "path"))
+            page, breadcrumb = field_location(field)
+            findings.append({"code": storage["status"], "subject": name,
+                             "subject_text": "媒体库" if name == "library" else name,
+                             "title": "未配置" if missing else "存储离线",
+                             "what": "请设置媒体库目录。" if missing else "无法访问目录，请检查挂载和读取权限。",
+                             "settings": {"page": page, "field": field, "breadcrumb": breadcrumb}})
+
+        # Pick destinations in history order before loading the jobs that describe them.
+        selected = {}
+        for key, job_id in sources.items():
+            if Path(key[1]).suffix.lower() in VIDEO and (placement := check(key)) and placement.state == "placed":
+                selected.setdefault(placement.target, job_id)
+                if len(selected) == 3:
+                    break
+        jobs = [self.store.job(job_id) for job_id in dict.fromkeys(selected.values())]
+        recent = {}
+        for job in self._job_page(jobs, evidence.get):
+            for row in job["work_rows"]:
+                if row["kind"] == "result" and selected.get(row["target"]) == job["id"]:
+                    recent.setdefault(row["target"], row)
+        return {**groups, "pending": list(pending.values()), "remaining": remaining, "findings": findings,
+                "recent": list(recent.values()), "health_summary": report["summary"]}
 
     def _shell_status(self):
         _, reason = resolve_chat_backend(self.config.data.get("intelligence", {}))

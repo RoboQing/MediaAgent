@@ -1,9 +1,10 @@
+import { WorkList } from './job-review.js';
 import { ListMonitor, useListPage } from './list-monitor.js';
 import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { invoke } from './api.js';
-import { ConfigGuideLink, Explanation, reveal, TechnicalDetails } from './ui.js';
-import { approvalMode, goalStatus, label, mentionsScrape, problemText, plain, t } from './strings.js';
-import { ActionResult, failureText, JobLink, PlanDecision, ReviewStatus, RollbackAction, route, Rows, useReview, when } from './review-ui.js';
+import { ConfigGuideLink, reveal, TechnicalDetails } from './ui.js';
+import { approvalMode, goalStatus, label, mentionsScrape, metadataDiagnostic, pageProblems, plain, t } from './strings.js';
+import { ActionResult, failureText, PlanDecision, ReviewStatus, RollbackAction, route, Rows, useReview, when } from './review-ui.js';
 
 function BatchConfirmation({ jobs, invalid, close, approve, busy }) {
   return html`<div role="group" data-batch-confirm tabindex="-1" ref=${reveal} aria-label=${t('approveSelected')}>
@@ -55,14 +56,11 @@ function PendingJobs({ jobs, review, watched }) {
         <a href=${route('jobs', row.id)}>${row.id}</a> · ${row.status ? label('job', row.status) : failureText(row.error)}
         ${row.status === 'DRY_RUN' && t('dryApproved')}</li>`)}</ul>`}
     </${ActionResult}>
-    <${Rows} caption=${t('organization')} columns=${['select', 'jobs', 'planId', 'status', 'executionMode', 'fileCount', 'created']}
-      rows=${jobs.map(job => ({ key: job.id, href: route('jobs', job.id), cells: [
-        html`<input type="checkbox" aria-label=${t('select') + ' ' + job.id}
-          disabled=${confirming || review.busy || job.status !== 'NEEDS_APPROVAL' || job.resolved_policy.execution !== 'apply' || job.mode_changed || !job.plan}
-          checked=${selected.some(row => row.id === job.id)} onChange=${e => select(e.currentTarget.checked
-            ? [...selected, job] : selected.filter(row => row.id !== job.id))} />`,
-        html`<${JobLink} job=${job} />`, job.plan?.slice(0, 12), plain(job.status_text),
-        job.mode_changed ? html`<a href=${route('jobs', job.id)}>${t('replanCurrent')}</a>` : approvalMode(job.resolved_policy, job.mode_override), job.file_count, when(job.created)] }))} />`;
+    <${WorkList} jobs=${jobs} caption=${t('organization')} review=${review} select=${job => html`<input
+      type="checkbox" aria-label=${t('select') + ' ' + job.id}
+      disabled=${confirming || review.busy || job.status !== 'NEEDS_APPROVAL' || job.resolved_policy.execution !== 'apply' || job.mode_changed || !job.plan}
+      checked=${selected.some(row => row.id === job.id)} onChange=${e => select(e.currentTarget.checked
+        ? [...selected, job] : selected.filter(row => row.id !== job.id))} />`} />`;
 }
 
 function PendingRows({ group, rows, review, watched }) {
@@ -74,9 +72,7 @@ function PendingRows({ group, rows, review, watched }) {
   if (group === 'decisions') return html`<${Rows} caption=${t(groups[group])} columns=${['goals', 'decision', 'executionMode']}
     rows=${rows.map(item => ({ key: item.id, cells: [html`<a href=${route('goals', item.goal_id) + '/' + item.id}>
       ${plain(item.objective)}</a>`, label('decision', item.kind), label('execution', item.execution)] }))} />`;
-  return html`<${Rows} caption=${t(groups[group])} columns=${['jobs', 'reason', 'nextStep']} rows=${rows.map(job =>
-    ({ key: job.id, href: route('jobs', job.id), cells: [html`<${JobLink} job=${job} />`,
-      plain(job.explanation?.what || job.status_text), html`<${Explanation} compact explanation=${job.explanation} />`] }))} />`;
+  return html`<${WorkList} caption=${t(groups[group])} jobs=${rows} review=${review} />`;
 }
 
 function PendingGroup({ group, revision, changed }) {
@@ -114,8 +110,8 @@ function PendingGroup({ group, revision, changed }) {
       <${PendingRows} group=${group} rows=${page.rows} review=${review} watched=${watched} /></div>`}</section>`;
 }
 
-export function Pending({ changed, revision }) {
-  return html`<${ListMonitor}>${Object.keys(groups).map(group => html`<${PendingGroup} key=${group} group=${group}
+export function Pending({ onVersionChange, changed, revision }) {
+  return html`<${ListMonitor} onVersionChange=${onVersionChange}>${Object.keys(groups).map(group => html`<${PendingGroup} key=${group} group=${group}
     changed=${changed} revision=${revision} />`)}</${ListMonitor}>`;
 }
 
@@ -128,10 +124,11 @@ export function GoalDetail({ id, decisionId, changed }) {
     return { goal, item, plan };
   }, changed);
   const { goal, item, plan } = review.data || {};
+  const problem = pageProblems();
   return html`<${ReviewStatus} review=${review} />
     ${goal && html`<section class="panel"><h2>${plain(goal.objective)}</h2>
       <p>${goalStatus(goal.status)} · ${label('execution', goal.policy.execution)}</p>
-      ${goal.detail && (goal.phase === 'FAILED' ? html`<p>${problemText(goal.detail) || label('goalFailure', goal.detail, problemText('unknown'))}</p>
+      ${goal.detail && (goal.phase === 'FAILED' ? html`<p>${problem(goal.detail) || label('goalFailure', goal.detail, problem('unknown'))}</p>
         <${TechnicalDetails} rows=${[[t('errorCode'), goal.detail]]} />` : html`<p>${plain(goal.detail)}</p>`)}
       <h3>${t('subtasks')}</h3><${Rows} caption=${t('subtasks')} columns=${['subject', 'type', 'status', 'action']}
         rows=${goal.children.map(child => ({ key: child.id, cells: [child.job ? html`<a href=${route('jobs', child.job)}>${child.job}</a>` : child.id,
@@ -141,7 +138,10 @@ export function GoalDetail({ id, decisionId, changed }) {
       ${!goal.pending.length && html`<p>${t('noItems')}</p>`}
       <ul>${goal.pending.map(row => html`<li><a href=${row.kind === 'job' || row.kind === 'file'
         ? route('jobs', row.job || row.id) : route('goals', id) + '/' + row.id}>
-        ${label('decision', row.kind)} · ${plain(row.path || row.id)}</a> ${problemText(row.detail || row.reason) || plain(row.detail || row.reason || '')}</li>`)}</ul>
+        ${label('decision', row.kind)} · ${plain(row.path || row.id)}</a> ${row.explanation && row.explanation.code !== 'needs_input'
+          ? html`${plain(problem(row.explanation.code, row.explanation.what))}
+            <${TechnicalDetails} rows=${[[t('errorMessage'), metadataDiagnostic(row.explanation.code, row.detail)]]} />`
+          : problem(row.detail || row.reason) || plain(row.detail || row.reason || '')}</li>`)}</ul>
     </section>`}
     ${item && html`<section class="panel"><h2>${label('decision', item.kind)}</h2><p>${plain(item.plan || item.resource_id)}</p>
       <${PlanDecision} key=${item.id} plan=${plan} busy=${review.busy}

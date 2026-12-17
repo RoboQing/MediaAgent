@@ -11,6 +11,26 @@ mediaagent call setup_status
 
 普通设置在下一次调用时生效。修改部署段后请重启使用该文件的服务。
 
+## 让 AI 帮我设置（可选）
+
+先用 `mediaagent models add` 添加并测试对话模型。第一条命令明确开始引导，新安装会暂缓首次下载同步。只想询问当前进度时，可以直接运行 `mediaagent chat --topic guide "目前设置到哪一步了？"`，同步状态保持不变。
+
+```sh
+mediaagent call update_guide_state --args '{"values":{"inProgress":true},"initialize":true}'
+mediaagent chat --topic guide --propose "请检查当前设置，帮我完成下一步。"
+```
+
+核对输出中的路径、服务地址和改动。按提示用 `private-input --proposal` 单独输入登录信息，切勿在聊天里粘贴密码或令牌。运行输出中的 `approve_setup` 命令才会开始测试，通过后自动保存。测试失败时可以重新输入并再次批准，也可以用 `discard_setup` 放弃。
+
+用输出中的「继续」命令恢复会话。连接下载器后，分别核对下载目录和路径映射。核对服务或跳过其余服务后，选择自动整理方式。确认当前设置后运行「使用当前设置完成引导」命令，解除首次同步等待。若设置已变动，请继续会话，重新核对后再执行新命令。
+
+单独询问设置时可以指定页面和设置键。只有加上 `--propose` 的这一轮才允许准备一项修改。
+
+```sh
+mediaagent chat --topic automation --field automation.execution "下载完成后会直接整理吗？"
+mediaagent chat --topic automation --propose "改为整理前先审批。"
+```
+
 ## 1. 只看计划
 
 列出某个源目录下的媒体文件：
@@ -122,7 +142,7 @@ mediaagent jobs resume JOB_ID --approve --plan PLAN_ID
 
 ### 如果预演来自 qBittorrent
 
-`mediaagent notify nas1 TORRENT_HASH` 按已完成种子的文件清单创建任务，策略取自匹配的触发规则和 `[automation]`。实例、哈希、添加时间和文件清单相同时，重复 `notify` 或 `sync` 会复用原任务。要正式整理同一批文件，先核对写入权限，再运行 `mediaagent jobs replan JOB_ID --formal`。查看新计划及其 ID，核对目标路径后批准。
+`mediaagent notify nas1 TORRENT_HASH` 按已完成种子的文件清单创建任务，策略取自匹配的整理规则和 `[automation]`。实例、哈希、添加时间和文件清单相同时，重复 `notify` 或 `sync` 会复用原任务。要正式整理同一批文件，先核对写入权限，再运行 `mediaagent jobs replan JOB_ID --formal`。查看新计划及其 ID，核对目标路径后批准。
 
 ## 撤回
 

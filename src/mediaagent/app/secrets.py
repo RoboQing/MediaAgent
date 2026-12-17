@@ -1,17 +1,21 @@
 """Private credential files and request-local rollback of uncommitted writes."""
 
+import json
 import logging
 import os
 import re
 import sqlite3
+import tomllib
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from ..config.catalog import entries
 from ..config.document import sync_directory
 from ..config.file_service import ALLOCATION, CLEANUP, PENDING, PRIVATE_PENDING, allocation_record, private_volume
+from ..config.proposals import file_references
 from ..errors import AgentError
 from ..integrations.http import contains_secret, open_secret, read_secret_file, secret, secret_directory
 
@@ -29,10 +33,7 @@ def private_reference(reference):
     return reference
 
 
-def public_diagnostic_path(data, path):
-    """Only publish an intact path if it can be checked against configured credentials."""
-    if not isinstance(path, str) or not path:
-        return None
+def credential_values(data):
     for _, (spec, reference) in entries(data):
         if not spec.credential or not reference:
             continue
@@ -42,10 +43,66 @@ def public_diagnostic_path(data, path):
         except FileNotFoundError:
             continue
         except (OSError, ValueError, AgentError):
-            return None
-        if value and contains_secret(path, [value]):
+            yield None
+        else:
+            if value:
+                yield value
+
+
+def public_diagnostic_path(data, path):
+    """Only publish an intact path if it can be checked against configured credentials."""
+    if not isinstance(path, str) or not path:
+        return None
+    for value in credential_values(data):
+        if value is None or contains_secret(path, [value]):
             return None
     return path
+
+
+CHAT_CREDENTIALS = ContextVar("settings_chat_credentials")
+
+
+@contextmanager
+def settings_credentials(data):
+    """The background chat worker inherits this turn's set through copy_context."""
+    token = CHAT_CREDENTIALS.set({value for value in credential_values(data) if value})
+    try:
+        yield
+    finally:
+        CHAT_CREDENTIALS.reset(token)
+
+
+def redact_chat(value):
+    """Keep the structure of the conversation and replace private text at the model boundary."""
+    if isinstance(value, dict):
+        return {key: redact_chat(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_chat(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    for credential in sorted(CHAT_CREDENTIALS.get(), key=len, reverse=True):
+        # Context and tool results are JSON text. Keep unrelated URL escapes intact.
+        escaped = json.dumps(credential, ensure_ascii=False)[1:-1]
+        value = value.replace(escaped, "[redacted]").replace(credential, "[redacted]")
+        if contains_secret(value, [credential], reject_unresolved=False):
+            value = re.sub("".join(encoded_char(c) for c in credential), "[redacted]", value)
+            if contains_secret(value, [credential], reject_unresolved=False):
+                return "[redacted]"
+    return value
+
+
+def encoded_char(char):
+    """A URL may percent-encode any subset of a credential's UTF-8 bytes."""
+    encoded = "".join(f"%(?:25){{0,2}}{byte:02x}" for byte in char.encode())
+    literal = "[ +]|%(?:25)?2[bB]" if char == " " else re.escape(char)
+    return f"(?:{literal}|(?i:{encoded}))"
+
+
+def public_setting_value(data, key, value):
+    """A saved downloader path can contain credentials echoed by the provider."""
+    if key.startswith("qbittorrent.") and key.endswith(".mappings") and value:
+        return [{**row, "remote": public_diagnostic_path(data, row["remote"])} for row in value]
+    return value
 
 
 def private_value_provided(reference):
@@ -155,12 +212,17 @@ def publish_private_input(entry, value):
 
 
 def abort_private_write(store, journal):
+    # An editor may have adopted a staged credential while verification ran.
+    try:
+        live = set(file_references(tomllib.loads(Path(journal["path"]).read_text(encoding="utf-8"))))
+    except (OSError, ValueError):
+        return  # Leave the journal for recovery when the live references are unknown.
     markers = []
     leftovers = []
     for entry in journal["files"]:
         target, candidate, backup = input_paths(entry)
         unconfirmed = "written" in entry
-        if matches(target, entry.get("written")):
+        if entry["reference"] not in live and matches(target, entry.get("written")):
             if entry["previous"] is None:
                 target.unlink()
                 unconfirmed = False

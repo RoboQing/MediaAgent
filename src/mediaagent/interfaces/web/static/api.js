@@ -1,4 +1,4 @@
-import { confirmPassword } from './confirm.js';
+import { confirmDialog } from './confirm.js';
 import { label, t, taskError } from './strings.js';
 
 let csrf = '';
@@ -31,9 +31,16 @@ async function send(path, options, canConfirm) {
     const code = typeof data?.error?.code === 'string' ? data.error.code : 'request_failed';
     const message = typeof data?.error?.message === 'string' ? data.error.message : t('invalidResponse');
     if (code === 'confirmation_required' && response.status === 403 && canConfirm && path !== '/api/auth/confirm') {
-      await confirmPassword(password => request('/api/auth/confirm', { password }, signal), errorText, signal);
+      const verify = password => request('/api/auth/confirm', { password }, signal);
+      await confirmDialog({ verify, errorText }, signal);
       signal?.throwIfAborted();
       return send(path, options, false);
+    }
+    if (code === 'plan_impact' && response.status === 409 && /^[a-f0-9]{64}$/.test(data.error.token)) {
+      await confirmDialog({ warning: message }, signal);
+      signal?.throwIfAborted();
+      options.headers['X-Plan-Impact'] = data.error.token;
+      return send(path, options, true);
     }
     // Login and setup already display credential errors on the relevant public form.
     if (response.status === 401 && !tokenPaths.has(path)) {
@@ -43,6 +50,10 @@ async function send(path, options, canConfirm) {
   }
   if (data === undefined) throw { code: 'invalid_response', message: t('invalidResponse') };
   if (tokenPaths.has(path)) csrf = response.headers.get('X-CSRF-Token') || '';
+  if (options.headers['X-Plan-Impact']) window.dispatchEvent(new Event('plans-invalidated'));
+  if (['/api/capabilities/approve_setup', '/api/capabilities/rollback_setup'].includes(path)) {
+    window.dispatchEvent(new Event('proposal-saved'));
+  }
   return data;
 }
 

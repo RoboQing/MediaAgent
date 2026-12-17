@@ -3,6 +3,7 @@ import { html, useEffect, useRef, useState } from '../vendor/htm-preact.module.j
 import { invoke } from '../api.js';
 import { fieldLabels, libraryCopy, settingsCopy, t } from '../strings.js';
 import { Notice, TmdbLink } from '../ui.js';
+import { SectionChoice } from './services.js';
 import { Language } from './language.js';
 import { FolderChoice } from './folder-browser.js';
 import { Feedback, Fields, useAction, useLoad } from './fields.js';
@@ -28,30 +29,13 @@ function checksFor(checks, mode, root) {
     return { name, failed, text: failed ? '✗ ' + cause : verified ? '✓ ' + (hard ? settingsCopy.hardlinkFolders : settingsCopy.symlinkFolders) : settingsCopy.folderCheckPending };
   });
 }
-function SectionChoice({ row, catalog, locked, onChange }) {
-  const caption = libraryCopy.sectionLabel(row.name);
-  const choices = catalog?.candidates?.[row.name];
-  const ambiguous = choices?.length > 1;
-  const options = ambiguous ? catalog.sections.filter(s => choices.includes(s.id)) : catalog?.sections;
-  const value = row.plex_section || '';
-  if (catalog && !catalog.complete) return html`<label class="field">${caption}
-    <input type="number" min="1" aria-label=${caption} disabled=${locked}
-      value=${value} onInput=${e => onChange(e.target.value)} /></label>`;
-  return html`${ambiguous && html`<p>${libraryCopy.pickSection}</p>`}
-    <label class="field">${caption}<select aria-label=${caption} value=${value}
-    disabled=${locked || !catalog} onChange=${e => onChange(e.target.value)}>
-    <option value="">${libraryCopy.unselectedSection}</option>
-    ${value && !catalog?.sections.some(s => s.id === String(value)) &&
-      html`<option value=${value}>${libraryCopy.unavailableSection}</option>`}
-    ${options?.map(s => html`<option value=${s.id} title=${s.locations.join(' · ')}>${libraryCopy.sectionOption(s, options)}</option>`)}</select></label>`;
-}
-
-export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits = {}, version, roots, leaveGuard, onSaved }) {
+export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits = {}, version, roots, leaveGuard, onSaved, onAdvanced }) {
   const saved = key => data.settings['library.' + key]?.value;
   const [draft, setDraft] = useState(null);
   const [editor, setEditor] = useState(null);
   const [issue, setIssue] = useState('');
   const action = useAction();
+  const draftEndpoint = useRef(null);
   const editRegion = useRef(null);
   const discardRegion = useRef(null);
   const [pending, setPending] = useState(null);
@@ -74,13 +58,22 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
   const rows = draft?.['library.libraries'] || initial;
   const rules = draft?.['library.exceptions'] ?? saved('exceptions') ?? [];
   const selected = rows.filter(row => !row.off);
+  const catalog = plex.value?.revision === data.revision && !plex.loading && !plex.error ? plex.value : null;
+  const sectionsLocked = !data.file.writable || data.settings['library.libraries']?.locked;
+  function suggestion(row) {
+    if (guideStep || sectionsLocked || path !== baseRoot || !catalog?.complete ||
+        Object.hasOwn(row, 'plex_section') ||
+        !saved('libraries').some(lib => lib.name === row.name && lib.folder === row.folder && lib.type === row.type)) return '';
+    return Object.hasOwn(catalog.suggested, row.name) ? catalog.suggested[row.name] : '';
+  }
   const defaults = Object.fromEntries(Object.keys(kinds).map(kind => {
     const byType = selected.filter(row => row.type === kind);
-    const want = draft?.['library.defaults.' + kind] ?? ((!guideStep || baseRoot) && saved('defaults.' + kind));
+    const want = draft?.['library.defaults.' + kind] ?? (guideStep ? report?.defaults[kind] : saved('defaults.' + kind));
     return [kind, byType.find(row => row.name === want)?.name ?? byType[0]?.name];
   }));
   const dirty = Boolean(draft || editor || Object.keys(markerEdits).length);
   function clear() {
+    draftEndpoint.current = null;
     setDraft(null); setEditor(null); setIssue(''); onSaved?.();
   }
   const base = useDraftBase(dirty, clear);
@@ -191,6 +184,12 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
       else delete changes['library.path'];
       if (guideStep || changes['library.path'] || changes['library.libraries']) {
         changes['library.libraries'] = selected.map(({ off, ...row }) => row);
+      } else if (!Object.keys(changes).length && selected.some(suggestion)) {
+        // As on the services page, explicit edits save separately from untouched suggestions.
+        changes['library.libraries'] = selected.map(row => {
+          const id = suggestion(row);
+          return id ? { ...row, plex_section: id } : row;
+        });
       }
       for (const key of ['library.language', 'tmdb.language']) {
         if (changes[key] === '') changes[key] = null;
@@ -201,8 +200,9 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
       }
       // A section number in the submitted library list belongs to the displayed Plex server.
       const sections = changes['library.libraries'] &&
-        [...changes['library.libraries'], ...saved('libraries')].some(row => row.plex_section);
+        [...changes['library.libraries'], ...saved('libraries')].some(row => Object.hasOwn(row, 'plex_section'));
       await data.save(revision => invoke('settings_update', { key: languageOnly ? 'storage' : 'libraries', value: changes,
+        plex_endpoint: sections ? draftEndpoint.current ?? catalog?.endpoint : undefined,
         expected_revision: revision }, signal), { check: base.guard(changes, { tables: sections ? ['plex'] : [] }), signal });
       clear();
       return languageOnly ? settingsCopy.languageSaved : '媒体库已保存，可以写入。';
@@ -223,20 +223,21 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
         const count = counts(row.folder);
         const persisted = saved('libraries')?.find(lib => lib.name === row.name && lib.folder === row.folder);
         const moving = saved('libraries')?.some(lib => lib.name === row.name && lib.folder !== row.folder);
-        const match = persisted && plex.value?.revision === data.revision && plex.value.libraries[row.name];
+        const match = path === baseRoot && persisted && row.plex_section === persisted.plex_section && catalog?.libraries[row.name];
+        const suggested = suggestion(row);
+        const value = row.plex_section || match?.section || suggested;
         return html`<article class="library-card" aria-label=${'媒体库 ' + row.name}>
         ${guideStep ? html`<label><input type="checkbox" checked=${!row.off} onChange=${e => updateRow(i, { off: !e.target.checked })} /> 使用此文件夹</label>
           <label class="field">内容类型<select aria-label=${'内容类型 ' + row.folder} value=${row.type} onChange=${e => updateRow(i, { type: e.target.value })}>${options(kinds)}</select></label>
           <label class="field">名称<input aria-label=${'名称 ' + row.folder} value=${row.name} onInput=${e => updateRow(i, { name: e.target.value })} /></label>` :
           html`<header><strong>${row.name}</strong> <small>${kinds[row.type]} ${defaults[row.type] === row.name ? ' · 默认' : ''}</small></header>`}
         <code>${row.folder}/</code> <small>${count ? `检测到 ${count[row.type]} 部${kinds[row.type]}${report.partial_counts.includes(row.folder) ? " · " + t("partialLibraryCount") : ""}` : report?.truncated ? '数量待核对' : '新文件夹'}</small>
-        ${!guideStep && html`<p>${match ? libraryCopy.plexMatch(match) : !connected ? t('plexDisconnected') : moving ? t('plexRecheckFolder') : t('plexCheckMatch')}</p>
-          ${connected && !moving && (!match || match.manual) && html`<${SectionChoice} row=${row}
-            catalog=${plex.value?.revision === data.revision ? plex.value : null} locked=${data.settings['library.libraries']?.locked} onChange=${value => {
-              const next = { ...row };
-              if (value) next.plex_section = Number(value);
-              else delete next.plex_section;
-              change({ 'library.libraries': rows.map((r,j) => j === i ? next : r) });
+        ${!guideStep && html`<p>${match?.section ? libraryCopy.plexMatch(match) : !connected ? t('plexDisconnected') : moving ? t('plexRecheckFolder') : t('plexCheckMatch')}</p>
+          ${connected && !moving && !match?.indexed && html`<${SectionChoice} row=${row}
+            manualEntry catalog=${catalog} value=${value} hint=${suggested && libraryCopy.unsavedSection}
+            locked=${sectionsLocked} onChange=${value => {
+              draftEndpoint.current ??= catalog.endpoint;
+              updateRow(i, { plex_section: value || null });
             }} />`}
           ${(match?.mismatch || !moving && !match && plex.value?.sections.some(s => s.id === String(row.plex_section) && s.type !== (row.type === 'movie' ? 'movie' : 'show'))) && html`<p>${t('plexTypeMismatch')}</p>`}
           ${rules.map((rule, n) => rule.library === row.name && html`<p>例外 · ${rule.source}${rule.source && rule.tmdb_id && ' · '}
@@ -277,7 +278,7 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
     <details><summary>${t('technicalDetails')}</summary><p>${settingsCopy.folderLayoutExample}</p><pre>${compose}</pre></details>
     ${!guideStep && html`<details><summary>更换硬盘</summary><p>选择新媒体库目录后，今后的整理将使用新位置。</p>
       <${FolderChoice} writable value=${path} onChoose=${moveRoot} /></details>`}
-    ${!guideStep && html`<details class="library-advanced"><summary>高级</summary>
+    ${!guideStep && html`<details class="library-advanced" onToggle=${onAdvanced}><summary>高级</summary>
       ${[['library.language', settingsCopy.libraryLanguage], ['tmdb.language', settingsCopy.tmdbLanguage]].map(([key, title]) =>
         html`<${Language} field=${key} title=${title} value=${languageValue(key)} disabled=${data.settings[key]?.locked}
           onChange=${code => change({ [key]: code })} />`)}

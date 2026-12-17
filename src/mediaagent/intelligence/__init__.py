@@ -431,7 +431,7 @@ class Native:
     def solve(self, request):
         return self.exchange(asdict(request), INSTRUCTIONS, parse_result)
 
-    def exchange(self, context, instructions, parse_response, *, before_request=None):
+    def exchange(self, context, instructions, parse_response, *, before_request=None, redact=None):
         context = json.dumps(context, ensure_ascii=False)
         if len(context) > self.settings["context_chars"]:
             raise AgentError("decision_budget", "Collection exceeds backend context budget")
@@ -465,10 +465,15 @@ class Native:
                     messages[0] = {"role": "system", "content": instructions + finish}
                 if tools:
                     body["tool_choice"] = {"type": "none"} if anthropic else "none"
+            if redact:
+                body["messages"] = [{**redact(message), "role": message["role"]} for message in messages]
+                if anthropic:
+                    body["system"] = redact(body["system"])
             with self.request("/messages" if anthropic else "/chat/completions", body, headers) as response:
                 message, uses, content = parse_tool_reply(response, anthropic)
                 if not uses:
-                    return parse_response(content)
+                    reply = parse_response(content)
+                    return redact(reply) if redact else reply
                 if final_decision or (instructions != INSTRUCTIONS and len(uses) > calls):
                     break
                 results = [(call_id, self.call(name, args) if i < calls else '{"error":"decision_budget"}')

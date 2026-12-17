@@ -1,6 +1,7 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
-import { descriptions, label, settingsCopy, settingsPages, t } from '../strings.js';
+import { SettingsChat } from '../chat.js';
+import { descriptions, label, settingsCopy, settingsPages, t, tmmSourceCopy } from '../strings.js';
 import { Notice } from '../ui.js';
 import { Feedback, Fields, History, useAction, useLoad } from './fields.js';
 import { AutomationForm } from './automation-form.js';
@@ -70,7 +71,7 @@ export function useSettings(guide = false, scrapeTest = guide, connectionsChange
     }
   }
   const value = result.value && { ...result.value, status: effective?.status || result.value.status,
-    data: { ...(effective?.data || result.value.data), loading: result.loading, getRevision, save } };
+    data: { ...(effective?.data || result.value.data), loading: result.loading, getRevision, refresh, save } };
   function recheck() {
     refresh();
     connectionsChanged?.();
@@ -111,7 +112,7 @@ const components = { models: Models, storage: Storage, downloader: ServicePage, 
 export function Content({ page, ...props }) {
   const Component = components[page];
   const standalone = useDraftRegistry();
-  const dirty = page !== 'models' && (standalone.dirty || props.data.batch?.dirty);
+  const dirty = !['models', 'downloader', 'media'].includes(page) && (standalone.dirty || props.data.batch?.dirty);
   const original = useDraftView(props, dirty);
   // Keep editors for removed dynamic rows mounted until their drafts are resolved.
   const missing = original.status.integrations.filter(old => !props.status.integrations.some(
@@ -124,7 +125,8 @@ export function Content({ page, ...props }) {
     <${DraftScope.Provider} value=${standalone}><${Component} page=${page} ...${props} data=${data} status=${status} /></${DraftScope.Provider}></${SettingsRows.Provider}>`;
 }
 
-export function SettingsPage({ page, version: versionName, username, changePassword, leaveGuard, connectionsChanged }) {
+export function SettingsPage({ page, settingField, version: versionName, username, changePassword, leaveGuard, connectionsChanged, connections,
+                               available, refreshOverview, revealSetting }) {
   const connectionPage = ['models', 'media', 'downloader'].includes(page);
   const state = useSettings(false, page === 'media', connectionPage ? connectionsChanged : null);
   const status = state.value?.status;
@@ -139,11 +141,14 @@ export function SettingsPage({ page, version: versionName, username, changePassw
     return () => clearTimeout(timer);
   }, [needsCost, cost]);
   const detection = useLoad(signal => !page || ['media', 'downloader'].includes(page) ?
-    invoke('detect_services', {}, signal) : Promise.resolve(null), [state.version]);
-  const storage = useLoad(signal => !page ? invoke('storage_status', {}, signal) : Promise.resolve(null), []);
+    invoke('detect_services', {}, signal) : Promise.resolve(null), [state.version], true);
+  const storage = useLoad(signal => !page || page === 'storage' ? invoke('storage_status', {}, signal) : Promise.resolve(null), [state.version]);
   const root = useRef(null);
   const [pending, setPending] = useState(null);
   const batch = usePageDraft(page, state.value?.data);
+  const [metadataExplained, setMetadataExplained] = useState(false);
+  const feedback = metadataExplained && batch.action.error
+    ? { ...batch, action: { ...batch.action, error: tmmSourceCopy.feedback(batch.action.error) } } : batch;
   const dirty = useDirtyForm(root);
   useLayoutEffect(() => {
     leaveGuard.current = target => {
@@ -154,28 +159,32 @@ export function SettingsPage({ page, version: versionName, username, changePassw
     return () => { leaveGuard.current = null; };
   }, []);
   const title = settingsPages[page] || t('settings');
-  const summary = state.value && summaries(state.value, detection.value?.services, cost.value, versionName, username, storage.value?.library);
+  const summary = state.value && summaries(state.value, detection.value?.services, cost.value, versionName, username, storage.value, connections);
   const edits = ['models', 'system', 'downloader', 'media', 'account'].includes(page);
   const footer = (targetGuard, retargets) => html`
     ${page === 'models' && !batch.dirty && html`<${Feedback} action=${batch.action} />`}
-      ${edits && (page !== 'models' || batch.dirty) && html`<${PageSave} batch=${batch} writable=${state.value.data.file.writable && !state.saving} />`}
+      ${edits && (page !== 'models' || batch.dirty) && html`<${PageSave} batch=${feedback} writable=${state.value.data.file.writable && !state.saving} />`}
       ${page !== 'storage' && html`<${History} matches=${k => page === 'system' || matchesPage(page, k)} prefixes=${page === 'system' ? undefined : sections[page]}
         targetGuard=${targetGuard} retargets=${retargets} dirty=${batch.dirty} settings=${state.value.data.settings}
         writable=${state.value.data.file.writable && !state.saving} save=${state.value.data.save} version=${state.version} />`}`;
   return html`<div class="settings-workspace" ref=${root}>
-    <div class="page-heading"><h1 tabindex="-1" data-route-heading>${title}</h1></div>
+    <div class="page-heading"><h1 tabindex="-1" data-route-heading>${title}</h1>
+      <${SettingsChat} topic=${page || 'overview'} field=${settingField || undefined} available=${available}
+        revealSetting=${revealSetting} refreshOverview=${refreshOverview}
+        refresh=${() => { state.refresh(); connectionsChanged(); }} /></div>
     ${['media', 'automation'].includes(page) && html`<p>${t('scrapeHint')}</p>`}
     <${Notice} message=${state.error || cost.error || detection.error} />
+    ${(detection.error || page === 'media') && html`<button disabled=${detection.loading} onClick=${state.recheck}>${t('healthRecheck')}</button>`}
     ${state.error && html`<button onClick=${state.refresh}>${settingsCopy.reloadSettings}</button>`}
     ${pending && html`<section role="alertdialog" aria-label=${settingsCopy.discardTitle} class="discard panel">
       <strong>${settingsCopy.hasDraft}</strong><p>${settingsCopy.discardOnLeave}</p>
       <button autofocus onClick=${() => setPending(null)}>${settingsCopy.keepEditing}</button>
       <button onClick=${() => { leaveGuard.current = null; pending.leave(); }}>${settingsCopy.discardAndContinue}</button></section>`}
-    ${!state.value ? html`<p role="status">${settingsCopy.readingSettings}</p>` : !page ?
-      html`<${SettingsOverview} summary=${summary} report=${cost.value} />` : html`
+    ${!state.value && state.loading && html`<p role="status">${settingsCopy.readingSettings}</p>`}
+    ${!page ? html`<${SettingsOverview} summary=${summary} report=${cost.value} />` : state.value && html`
       ${descriptions[page] && html`<p class="effective">当前生效：${summary[page]}</p>`}
       <section class="settings-detail"><fieldset class="page-editors" disabled=${state.saving || batch.action.busy}>
-        <${Content} page=${page} modelFooter=${page === 'models' && footer} ...${state.value} data=${{...state.value.data, batch: edits ? batch : null}}
+        <${Content} page=${page} onMetadata=${setMetadataExplained} settingField=${settingField} modelFooter=${page === 'models' && footer} ...${state.value} data=${{...state.value.data, batch: edits ? batch : null}}
           report=${cost.value} discovery=${detection} recheck=${state.recheck} refresh=${state.refresh} version=${state.version} versionName=${versionName} changePassword=${changePassword} />
       </fieldset>
       ${page !== 'models' && footer()}</section>`}</div>`;

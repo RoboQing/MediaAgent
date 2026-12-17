@@ -1,38 +1,54 @@
 import { libraryCopy, serviceInfo, settingsCopy, t } from '../strings.js';
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
-import { Notice, reveal } from '../ui.js';
-import { segment, sourceNames } from './fields.js';
-import { DraftScope, useDraftRegistry } from './page-draft.js';
+import { reveal } from '../ui.js';
+import { segment, servicePrefix, sourceNames } from './fields.js';
+import { DraftOwner, DraftScope, useDraftRegistry } from './page-draft.js';
 import { SettingsRows } from './draft-base.js';
 import { TmmSource } from './services.js';
 import { DownloadFolder, PlexLibraries, ServiceCard } from './service-card.js';
 
-// A retained connection card and its draft base must describe the same discovery result.
-export function useServiceView(detection, data, status, dirty, refresh) {
-  const report = detection.value;
-  const paired = report && report.revision === data.revision && status.revision === data.revision;
-  const view = useRef(null);
-  if (paired && (!dirty || !view.current)) {
-    view.current = { services: report.services, settings: data.settings, revision: data.revision, status };
+// Settings own the editors. Discovery only supplies status and address suggestions.
+export function serviceRows(detection, data, status, registry) {
+  const services = detection.value?.services || [];
+  const rows = new Map();
+  function add(row) {
+    rows.set(servicePrefix(row.kind, row.name), { row, settings: data.settings, status, discoveryRevision: detection.value?.revision });
   }
-  useEffect(() => {
-    if (report && report.revision !== data.revision && status.revision === data.revision &&
-        !detection.loading && !data.loading) refresh();
-  }, [report?.revision, data.revision, status.revision, detection.loading, data.loading]);
-  return view.current;
+  for (const kind of Object.keys(serviceInfo)) {
+    const instances = status.integrations.filter(item => item.kind === kind);
+    if (!instances.length && kind !== 'resource_source') {
+      add(services.find(r => r.kind === kind && !r.configured) ||
+        { kind, name: kind === 'qbittorrent' ? kind : 'default', configured: false, status: 'missing' });
+    }
+    for (const { name } of instances) {
+      add(services.find(r => r.configured && r.kind === kind && r.name === name) ||
+        { kind, name, configured: true, status: 'unverified' });
+    }
+  }
+  for (const entry of registry.entries) {
+    const owner = entry.current.owner;
+    if (!owner || owner.row.configured === undefined) continue;
+    const { kind, name, configured } = owner.row;
+    const key = servicePrefix(kind, name);
+    if (rows.get(key)?.row.configured !== configured) rows.set(key, owner);
+  }
+  return [...rows.values()];
 }
 
 export function statusText(row) {
+  if (row.status === 'failed') return '连接失败 · ' + row.message;
+  if (row.complete === false) return settingsCopy.discoveryIncomplete + ' · ' + row.message;
+  if (row.candidates?.length > 1) return settingsCopy.chooseAddress;
   if (row.status === 'connected') {
     return '✓ 已连接' + (row.libraries == null ? '' : ' · ' + row.libraries + ' 个媒体库');
   }
   if (row.status === 'found') return row.kind === 'qbittorrent' ? '需要登录' : '需要令牌或密钥';
   if (row.status === 'unverified') return settingsCopy.serviceUnverified;
-  if (row.status === 'failed') return '连接失败 · ' + row.message;
   return row.kind === 'tmdb' ? '未设置访问令牌' : '未找到';
 }
 
-function ServiceRow({ row, ...props }) {
+function ServiceRow({ connection, ...props }) {
+  const { row, status } = connection;
   const [opened, open] = useState(false);
   const [endpointDirty, setEndpointDirty] = useState(false);
   const [visited, visit] = useState(false);
@@ -50,28 +66,33 @@ function ServiceRow({ row, ...props }) {
   }, [opened]);
   const [failure, setFailure] = useState(null);
   function testFailed(error) {
-    setFailure({ row, result: { ...row, status: 'failed', message: error.message, choose_libraries: false } });
+    setFailure({ row, message: error.message });
   }
-  const checkedRow = failure?.row === row ? failure.result : row;
-  const showPlex = row.kind === 'plex' && checkedRow.status === 'connected';
+  const checkedRow = failure?.row === row ? { ...row, status: 'failed', message: failure.message, choose_libraries: false } : row;
+  const failedCheck = row.kind === 'plex' && checkedRow.status === 'failed';
+  const result = useRef(null);
+  useLayoutEffect(() => {
+    if (failedCheck) result.current?.scrollIntoView({ block: 'nearest' });
+  }, [row]);
   const [title, purpose] = serviceInfo[row.kind];
   return html`<li><button type="button" class="service-row" aria-expanded=${opened}
     onClick=${() => { open(!opened); visit(true); }}>
     <span><strong>${title}</strong><small>${purpose}</small></span>
-    <span>${statusText(checkedRow)}</span></button>
+    <span ref=${result} role=${failedCheck ? 'alert' : undefined}>${statusText(checkedRow)}</span></button>
     ${row.kind === 'qbittorrent' && (checkedRow.status === 'found' || checkedRow.needs_login) && html`<button type="button"
       onClick=${openLogin}>${t('login')}</button>`}
-    <div ref=${panel} hidden=${!opened}>${visited && html`<${ServiceCard} row=${checkedRow} ...${props}
-      onTestFailed=${testFailed} separatePlexChoices=${showPlex} onConnectionEdit=${setEndpointDirty} />`}</div>
-    ${showPlex && !endpointDirty && html`<${PlexLibraries} ...${props}
-      provisional=${props.connection.status.integrations.find(item => item.kind === 'plex')?.provisional} />`}
-    ${row.kind === 'tmm' && checkedRow.status === 'connected' && html`<${TmmSource} data=${props.data} connection=${props.connection} connectionEdited=${endpointDirty} />`}</li>`;
+    <div ref=${panel} hidden=${!opened}>${visited && html`<${ServiceCard} row=${checkedRow} connection=${connection} ...${props}
+      onTestFailed=${testFailed} onConnectionEdit=${setEndpointDirty} />`}</div>
+    ${row.kind === 'plex' && row.configured && !endpointDirty && html`<${PlexLibraries} ...${props} row=${checkedRow} discoveryRevision=${connection.discoveryRevision}
+      provisional=${status.integrations.find(item => item.kind === 'plex')?.provisional} />`}
+    ${row.kind === 'tmm' && row.configured && html`<${TmmSource} data=${props.data} connection=${connection} connectionEdited=${endpointDirty} />`}</li>`;
 }
 
-export function ServiceGuide({ data, status, refresh, detection, onSummary, continuePlex }) {
+export function ServiceGuide({ data, status, refresh, version, detection, onSummary, discardedPlexRevision }) {
+  const [folder, chooseFolder] = useState(null);
   const report = detection.value;
   const scope = useDraftRegistry();
-  const view = useServiceView(detection, data, status, scope.dirty, refresh);
+  const rows = serviceRows(detection, data, status, scope);
   const roots = sourceNames(data);
   useEffect(() => {
     if (!report || report.revision !== data.revision) {
@@ -94,10 +115,13 @@ export function ServiceGuide({ data, status, refresh, detection, onSummary, cont
       <details><summary>查看存储错误详情</summary><p>${status.storage_error.message}</p></details></div>`}
     <button type="button" onClick=${refresh} disabled=${detection.loading}>重新检查</button>
     ${detection.loading && html`<p role="status">${settingsCopy.checkingServices}</p>`}
-    <${Notice} message=${detection.error} />
-    ${view && html`<ul class="service-list">${view.services.map(row =>
-      html`<${ServiceRow} key=${row.kind + ':' + row.name} row=${row} data=${data} continuePlex=${continuePlex} connection=${view} version=${report?.version} />`)}</ul>`}
-    <${DownloadFolder} data=${data} caption="不使用下载器：选择下载目录" />
+    ${detection.error && html`<p role="alert" class="notice" tabindex="-1" ref=${reveal}>${detection.error} ${libraryCopy.retrySections}</p>`}
+    <ul class="service-list">${rows.map(connection => html`
+      <${DraftOwner.Provider} key=${servicePrefix(connection.row.kind, connection.row.name)} value=${connection}>
+        <${ServiceRow} connection=${connection} data=${data} discardedPlexRevision=${discardedPlexRevision}
+          version=${version} checking=${!detection.ready} />
+      </${DraftOwner.Provider}>`)}</ul>
+    <${DownloadFolder} data=${data} chosen=${folder} choose=${chooseFolder} caption="不使用下载器：选择下载目录" />
     <small>选定的下载目录用于扫描影片，整理结果写入媒体库。</small>
     ${roots.length > 0 && html`<p>下载目录：${roots.map(name => data.settings['sources.' + segment(name)].value).join('、')}</p>`}
   </div></${SettingsRows.Provider}></${DraftScope.Provider}>`;

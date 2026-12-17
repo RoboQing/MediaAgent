@@ -1,6 +1,7 @@
 """qBittorrent Web API client."""
 
 import re
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -9,6 +10,10 @@ from ...domain import MEDIA, VIDEO
 from ...paths.pathspace import PathSpace
 from ...paths.topology import absolute
 from ..http import HTTP, endpoint, secret
+
+
+# Login can issue a second request before the caller gets the adapter back.
+LOGIN_STOP = ContextVar("qbit_login_stop", default=None)
 
 
 def ready(torrent):
@@ -57,11 +62,18 @@ class QBittorrent:
         origin = urlsplit(self.http.url)
         self.headers = {"Referer": f"{origin.scheme}://{origin.netloc}/",
                         "Origin": f"{origin.scheme}://{origin.netloc}"}
+        self._password = None
         if settings.get("username_env") or settings.get("username_file"):
-            payload = urlencode({key: secret(settings, key) for key in ("username", "password")})
+            self._password = secret(settings, "password")
+            payload = urlencode({"username": secret(settings, "username"), "password": self._password})
+            stop = LOGIN_STOP.get()
+            if stop is not None and stop.is_set():
+                raise InterruptedError
             response = self.http.request("/api/v2/auth/login", data=payload.encode(), headers=self.headers)
             if not response.strip():
                 # Some API versions return an empty login response. Verify the authenticated session.
+                if stop is not None and stop.is_set():
+                    raise InterruptedError
                 try:
                     response = self.http.request("/api/v2/app/webapiVersion", headers=self.headers)
                 except AgentError as exc:
@@ -72,7 +84,7 @@ class QBittorrent:
                 raise AgentError("authentication", f"qBittorrent login failed: {name}")
 
     def session_secrets(self):
-        return [cookie.value for cookie in getattr(self.http, "cookies", ())]
+        return [self._password, *(cookie.value for cookie in getattr(self.http, "cookies", ()))]
 
     def api_version(self):
         """The Web API version as read with this client's session, which confirms API access."""
@@ -100,7 +112,10 @@ class QBittorrent:
 
     def default_save_path(self):
         preferences = self.http.json("/api/v2/app/preferences", headers=self.headers)
-        return preferences.get("save_path") if isinstance(preferences, dict) else None
+        # Only an absent preference can mean there is no default location to check.
+        if not isinstance(preferences, dict) or ("save_path" in preferences and not isinstance(preferences["save_path"], str)):
+            raise AgentError("invalid_download_data", "Invalid qBittorrent save path preference")
+        return preferences.get("save_path")
 
     def torrents(self, **query):
         if self.category:

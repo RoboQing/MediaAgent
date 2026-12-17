@@ -167,7 +167,7 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
     if (operation === 'save' && (guard.deferred || name !== resolved || model !== originalModel || changes.url || changes.preset) &&
         !guard.allow('submit', editor)) return;
     action.run(async signal => {
-      setRedirect(null); setListNote('');
+      setListNote('');
       if (operation === 'save') setFailure('');
       const key = keyInput.current?.value || '';
       const bound = key ? credentialTargetKeys('model', name) : [];
@@ -179,6 +179,7 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
           const result = item && !endpointChanged && !key ? await invoke('list_backend_models', { name: item.name }, signal) :
             await request('/api/models/list', { ...args, ...(keyStored ? { name: item.name, expected_revision: expected,
               confirm_redirect: acknowledgement } : {}) }, signal);
+          setRedirect(null);
           setModels(result.models);
           setListNote(result.message || (result.models.length ? copy.listUpdated : '没有可用模型，请填写模型名称。'));
           return;
@@ -194,10 +195,10 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
             expected_revision: revision, use_for_chat: true }, signal), { check, signal });
         clear();
       } catch (error) {
-        if (error.code === 'draft_conflict') throw error;
+        if (error.code === 'draft_conflict' || error.code === 'confirmation_cancelled') throw error;
         if (error.redirect) setRedirect({ ...error.redirect, operation });
         else if (operation === 'list') setListNote(errorText(error));
-        else if (error.code !== 'confirmation_cancelled') {
+        else {
           setFailure(errorText(error) + (error.code === 'invalid_response' ? '请核对服务地址和接口类型。' : ''));
           if (operation === 'save' && item && !edited) refresh();
         }

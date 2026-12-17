@@ -15,7 +15,7 @@
 
 - [群晖和 Unraid 部署](guides/nas-docker.md)
 - [路径与挂载](guides/paths-and-mounts.md)：Docker、宿主机与 SMB/UNC 路径，`collect-mounts`，`path-sample`，硬链接
-- [自动化与审批](guides/automation-and-approval.md)：运行模式、审批与执行方式、权限、触发规则、整理目的地、TMM 刮削
+- [自动化与审批](guides/automation-and-approval.md)：运行模式、审批与执行方式、权限、整理规则、整理目的地、TMM 刮削
 - [链接转换与存量迁移](guides/link-conversion-and-migration.md)：硬链接与符号链接互转，分批迁移已有媒体库
 - [字幕](guides/subtitles.md)：查找缺字幕的视频、上传与匹配字幕、执行字幕计划
 - [授权下载](guides/authorized-downloads.md)：资源服务接口、下载策略与提交

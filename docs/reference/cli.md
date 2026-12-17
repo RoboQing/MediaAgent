@@ -2,18 +2,27 @@
 
 # CLI 命令参考
 
-本页根据 `mediaagent` 的参数解析器生成。单次查询或操作向标准输出写一个 JSON 值。加全局参数 `--json` 时，结果和错误各占一行，适合脚本读取；不加时结果带缩进。应用错误在标准错误的最后一行返回 JSON。`private-input` 成功时标准输出为空。参数解析错误以状态码 2 退出；加 `--json` 时返回 `invalid_arguments` 错误，否则显示用法。各命令的用法说明见[入门](../README.md#入门)和[指南](../README.md#指南)。
+本页根据 `mediaagent` 的参数解析器生成。默认显示便于阅读的文字或带缩进的 JSON。加全局参数 `--json` 时，结果和错误各占一行，适合脚本读取。应用错误在标准错误的最后一行返回 JSON。`private-input` 成功时标准输出为空。参数解析错误以状态码 2 退出；加 `--json` 时返回 `invalid_arguments` 错误，否则显示用法。各命令的用法说明见[入门](../README.md#入门)和[指南](../README.md#指南)。
 
 ## 全局参数
 
 Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent mediaagent config check`。宿主机安装的 CLI 会从不同目录解析相对路径，可能打开另一份状态库或媒体库，因此不支持用它直接操作部署中的 `config/config.toml`。
 
-全局参数写在子命令之前，例如 `mediaagent --config /config/settings/config.toml jobs list`。`--json` 可以写在任意位置。
+全局参数写在子命令之前，例如 `mediaagent --config /config/settings/config.toml jobs list`。`--json` 和 `--confirm-plan-impact TOKEN` 也可以写在命令末尾。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
+| `--confirm-plan-impact` | 选项 | 否 |  |  |
 | `--config` | 选项 | 否 |  | 环境变量 `MEDIAAGENT_CONFIG`，未设置时为 `config.toml` |
 | `--json` | 开关；配置、会话、审计和用量命令使用该开关输出 JSON | 否 |  |  |
+
+## 确认保存对待批准计划的影响
+
+如果保存会使待批准的整理计划失效，交互终端会显示受影响的计划数。输入 `y` 继续保存，直接按回车取消。没有受影响的计划时直接保存。
+
+使用 `--json`，或标准输入、标准错误中任一项未连接终端时，命令不会询问是否继续保存。需要确认时，命令以状态码 1 退出，在标准错误中返回 `error.code` 为 `plan_impact` 的 JSON。核对 `error.count` 后，在原命令中加入 `--confirm-plan-impact TOKEN`，将 `TOKEN` 换成 `error.token` 的值。配置、保存内容或受影响的计划有变化时，请重新核对。
+
+保存后，用 `jobs pending` 查看待批准任务，用 `jobs show` 核对详情，再用 `jobs replan` 重新生成计划。
 
 ## 命令
 
@@ -53,13 +62,16 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent chat`
 
-向配置的聊天模型发送消息，可附文件或继续已有会话。请勿在消息中粘贴凭据。
+发送消息或继续会话。用 --topic guide 询问首次设置进度，或用设置页标识提问。开始引导需单独运行输出中的 update_guide_state 命令。--field 聚焦当前页的设置，--propose 允许本轮生成一项待审提案。设置会话不能附文件。请勿在消息中粘贴凭据。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
 | `message` | 位置参数 | 是 |  |  |
 | `--session` | 选项 | 否 |  |  |
 | `--turn` | 选项 | 否 |  |  |
+| `--topic` | 选项 | 否 | `guide`、`storage`、`automation`、`downloader`、`media`、`models`、`account`、`system`、`overview` |  |
+| `--field` | 选项 | 否 |  |  |
+| `--propose` | 开关 | 否 |  |  |
 | `--files` | 选项 | 否 |  |  |
 | `--execution` | 选项 | 否 | `dry_run`、`apply` | `dry_run` |
 
@@ -96,7 +108,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent config history`
 
-按时间倒序查看配置变更，--limit 指定条数，--offset 跳过已读条目。
+按时间倒序查看设置项、变更前后的值和记录编号。凭据只显示当时的设置状态。--limit 指定条数，--offset 跳过已读条目。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -166,7 +178,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent download-files`
 
-列出关联任务（最新在前）及其状态与策略。列出下载文件并核对已配置的路径映射和大小。
+先用 `mediaagent call list_downloads --args '{"instance":"nas"}'` 查找下载，再用 `mediaagent download-files INSTANCE HASH` 分页核对文件和关联任务（最新在前）。每页都显示整次下载中已整理、剩余和需核对的视频数。需核对的视频已计入剩余数。核对剩余视频、配套字幕和原任务的审批方式后，按清单给出的命令同时传入 `--organize INDEX` 和 `--review-version VERSION`，创建单独的整理任务或查看已有任务。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -174,6 +186,8 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `torrent_hash` | 位置参数 | 是 |  |  |
 | `--limit` | 选项 | 否 | 整数 | `50` |
 | `--offset` | 选项 | 否 | 整数 | `0` |
+| `--organize` | 选项 | 否 | 整数 |  |
+| `--review-version` | 选项 | 否 |  |  |
 
 ### `mediaagent goal`
 
@@ -226,9 +240,15 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | --- | --- | --- | --- | --- |
 | `goal_id` | 位置参数 | 是 |  |  |
 
+### `mediaagent health`
+
+重新检查下载目录、路径映射和媒体库，列出未解决的问题、检查时间和修复步骤。使用 --json 查看结构化结果。
+
+无参数。
+
 ### `mediaagent jobs`
 
-查看和处理整理任务。
+查看和处理整理任务。操作后显示任务状态、文件去向和下一步，批量批准逐项显示结果或错误。加 `--json` 获取原始结果。
 
 子命令：`approve`、`cancel`、`confirm`、`list`、`pending`、`replan`、`resume`、`show`、`skip-scrape`、`status`。
 
@@ -291,7 +311,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent jobs resume`
 
-继续任务，可在任务等待输入或执行前审批时提交映射。修改后须单独批准新整理方案。--approve 可配合 --plan 传入所审整理方案 ID。
+继续任务或提交人工映射。用 --plan 指定 `jobs show` 的 review_version，--mappings 提供映射文件。加 --preview 只预览一条映射，去掉后保存。需要批准时，用 --approve 和 --plan 指定新整理方案 ID。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -299,6 +319,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `--mappings` | 选项 | 否 |  |  |
 | `--plan` | 选项 | 否 |  |  |
 | `--approve` | 开关 | 否 |  |  |
+| `--preview` | 开关 | 否 |  |  |
 
 #### `mediaagent jobs show`
 
@@ -466,6 +487,12 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `instance` | 位置参数 | 是 |  |  |
 | `torrent_hash` | 位置参数 | 是 |  |  |
 
+### `mediaagent overview`
+
+查看待处理的任务、提案、存储问题和最近三个已核实的整理结果。
+
+无参数。
+
 ### `mediaagent path-sample`
 
 在文件使用方的环境中读取视频样本，生成路径、大小和内容摘要收据。
@@ -493,11 +520,12 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 ### `mediaagent private-input`
 
-在交互终端中录入凭据，按引用名保存，成功时标准输出为空。
+用 `mediaagent private-input --proposal PROPOSAL_ID password` 为待审批提案录入或更正密码。其他字段按提案提示填写。终端必须支持隐藏输入。录入后仍需批准并测试，测试通过后才启用。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
-| `reference` | 位置参数 | 是 |  |  |
+| `--proposal` | 选项 | 否 |  |  |
+| `FIELD_OR_REFERENCE` | 位置参数 | 是 |  |  |
 
 ### `mediaagent recognize`
 
@@ -601,6 +629,9 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
+| `--sections` | 开关 | 否 |  |  |
+| `--select` | 选项 | 否 |  |  |
+| `--revision` | 选项 | 否 |  |  |
 | `--folders` | 开关 | 否 |  |  |
 | `target` | 位置参数 | 是 |  |  |
 | `--apply` | 开关 | 否 |  |  |
@@ -609,7 +640,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent services test-scrape`
 
-测试 TMM 能否刮削已整理的视频。--item 接受媒体库相对路径。未生成 NFO 或服务不可用时以状态码 1 退出。
+测试 TMM 能否刮削已整理的视频。--item 接受媒体库相对路径。未生成资料文件（NFO）或服务不可用时以状态码 1 退出。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |

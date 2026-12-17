@@ -29,10 +29,10 @@ export function describeOverride(rule, values) {
   let result;
   if (!rule.event) result = '未选择触发事件，这条规则不会生效';
   else if (mode === 'consult') result = '咨询模式下不会整理';
-  else if (execution === 'dry_run') result = approval === 'manual' ? '等你批准后演练，不动文件' : '直接演练，不动文件';
+  else if (execution === 'dry_run') result = '直接演练，不动文件';
   else {
     result = mode === 'plan' || approval === 'manual' ? '等你批准后整理' : '直接整理，不等你批准';
-    if (!values['permissions.create_links']) result += '（「创建媒体链接」已关闭，无法在媒体库中创建链接）';
+    if (!values['permissions.create_links']) result += `（「${fieldLabels.create_links}」已关闭，无法在媒体库中创建链接）`;
   }
   return subject + '：' + result;
 }
@@ -72,9 +72,9 @@ function Trigger({ row, change, roots, instances }) {
 
 export function AutomationList({ path, raw, edit, disabled, roots, instances }) {
   const field = path.slice('automation.'.length);
-  const title = fieldLabels[field];
   const scan = field === 'scan_sources';
   const trigger = field === 'triggers';
+  const title = trigger ? '整理规则' : fieldLabels[field];
   let rows;
   try {
     const value = JSON.parse(raw || '[]');
@@ -101,6 +101,6 @@ export function AutomationList({ path, raw, edit, disabled, roots, instances }) 
       <button type="button" onClick=${() => write([...rows, newRow()])}>添加${title}</button>` :
       html`<p role="status">请在高级编辑器中修正列表格式。</p>`}
     <details><summary>高级：以 JSON 编辑</summary>
-      <textarea id=${path} aria-label=${title + ' JSON'} rows="4" value=${raw} onInput=${e => edit(e.target.value)} />
+      <textarea id=${path} aria-label=${fieldLabels[field] + ' JSON'} rows="4" value=${raw} onInput=${e => edit(e.target.value)} />
     </details></fieldset>`;
 }

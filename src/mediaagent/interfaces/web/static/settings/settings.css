@@ -3,6 +3,7 @@
 .settings-detail .setting, .settings-detail .settings-block, .change-history {
   border-top: 1px solid var(--line); padding-block: 1rem;
 }
+.setting-comparison { white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings-detail .setting > label { display: block; }
 .setting-meta, .settings-detail small { color: var(--muted); font-size: .85rem; }
 .settings-detail .setting-meta { margin: .25rem 0 .5rem; }

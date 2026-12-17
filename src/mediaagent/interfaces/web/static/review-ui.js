@@ -1,6 +1,6 @@
 import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { errorText, invoke } from './api.js';
-import { taskError, plain, t } from './strings.js';
+import { taskError, plain, t, label } from './strings.js';
 import { Explanation, followRow, reveal, PlanInfo, TechnicalDetails, useModal } from './ui.js';
 
 export const route = (group, id) => '#/workbench/' + group + '/' + encodeURIComponent(id);
@@ -36,12 +36,13 @@ function waitForVisibility(signal) {
 }
 
 // The route (or filter) owns both its reads and any password dialog they trigger.
-export function useReview(load, changed, revision) {
+export function useReview(load, changed, revision, backgroundRead = false) {
   const [controller] = useState(() => new AbortController());
   const signal = controller.signal;
   const [{ data, background }, setData] = useState({ data: null, background: false });
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(true);
+  const [readError, setReadError] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [action, setAction] = useState(null);
@@ -49,12 +50,22 @@ export function useReview(load, changed, revision) {
   const sequence = useRef(0);
   async function reload(readSignal = signal, background = false) {
     const version = ++sequence.current;
-    const result = await load(readSignal);
-    if (!signal.aborted && !readSignal.aborted && version === sequence.current) setData({ data: result, background });
-    return result;
+    const current = () => !signal.aborted && !readSignal.aborted && version === sequence.current;
+    try {
+      const result = await load(readSignal);
+      if (current()) {
+        setReadError('');
+        setData({ data: result, background });
+      }
+      return result;
+    } catch (err) {
+      if (background && current()) setReadError(failureText(err));
+      throw err;
+    }
   }
   async function run(action, at = null) {
     if (locked.current || signal.aborted) return;
+    const trigger = document.activeElement;
     locked.current = true;
     setAction({ at, refreshing: !action });
     setBusy(true);
@@ -62,7 +73,7 @@ export function useReview(load, changed, revision) {
     setMessage('');
     try {
       if (action) {
-        const notice = await action(signal);
+        const notice = typeof action === 'function' ? await action(signal) : action;
         signal.throwIfAborted();
         if (notice === false) return;
         setMessage(notice || '');
@@ -72,6 +83,10 @@ export function useReview(load, changed, revision) {
       if (!action && at && !signal.aborted) setMessage(t('refreshed'));
     } catch (err) {
       if (!signal.aborted) {
+        if (err.code === 'confirmation_cancelled') {
+          requestAnimationFrame(() => trigger?.focus());
+          return;
+        }
         if (err.code === 'busy') {
           setMessage(t('workerBusy'));
           try {
@@ -92,7 +107,8 @@ export function useReview(load, changed, revision) {
           }
           return;
         }
-        setError(failureText(err));
+        if (at === 'refresh') setReadError(failureText(err));
+        else setError(failureText(err));
         if (['plan_changed', 'policy_changed', 'configuration_changed', 'source_changed', 'target_changed'].includes(err.code)) {
           try { await reload(); } catch (loadError) { if (!signal.aborted) setError(failureText(loadError)); }
         }
@@ -104,11 +120,9 @@ export function useReview(load, changed, revision) {
   }
   useEffect(() => {
     let current = true;
-    setReading(true);
-    reload().then(() => {
-      if (current) setError('');
-    }).catch(err => {
-      if (current) setError(failureText(err));
+    setReading(!backgroundRead || !data);
+    reload(signal, backgroundRead).catch(err => {
+      if (current) setReadError(failureText(err));
     }).finally(() => {
       if (current) setReading(false);
     });
@@ -120,7 +134,8 @@ export function useReview(load, changed, revision) {
     setMessage('');
     setError('');
   }
-  return { data, background, origin: action?.at, refreshing: action?.refreshing, clearResult, busy: busy || reading, error, message, run, reload, signal };
+  return { data, background, origin: action?.at, refreshing: action?.refreshing, clearResult,
+    busy: busy || reading, error, readError, message, run, reload, signal };
 }
 
 // The caller keeps this slot mounted even if refreshing the data removes its button.
@@ -139,12 +154,13 @@ export function ActionResult({ review, at, children }) {
 
 export function ReviewStatus({ review, focus = false }) {
   const retrying = review.origin === 'refresh';
-  if (review.origin != null && !retrying) return null;
+  if (review.origin != null && !retrying && !review.readError) return null;
+  const error = review.readError || review.error;
   const ref = !review.busy && (focus || retrying) ? reveal : null;
-  return html`${review.error && html`<div class="notice" role="alert" tabindex="-1" ref=${ref}>${review.error}</div>`}
-    ${(review.error || retrying && review.busy) && html`<button disabled=${review.busy}
+  return html`${error && html`<div class="notice" role="alert" tabindex="-1" ref=${ref}>${error}</div>`}
+    ${(error || retrying && review.busy) && html`<button disabled=${review.busy}
       onClick=${() => review.run(null, 'refresh')}>${t(review.busy ? 'refreshing' : 'refresh')}</button>`}
-    ${(review.busy || review.message && !review.error) && html`<p role="status" tabindex="-1" ref=${ref}>
+    ${(review.busy || review.message && !error) && html`<p role="status" tabindex="-1" ref=${ref}>
       ${review.busy ? t('loading') : review.message}</p>`}`;
 }
 
@@ -182,8 +198,30 @@ export function PlanDecision({ plan, confirmation, actions = [], busy, blocked }
         onClick=${() => { setChecked(false); action.run(); }}>${action.text}</button>`)}</div>`}`;
 }
 
-export function JobLink({ job }) {
-  return html`<a href=${route('jobs', job.id)}>${plain(job.title || job.download_name || job.body?.download?.name || t('jobs'))} <small>${plain(job.id)}</small></a>`;
+export function JobProgress({ job }) {
+  return html`<strong>${job.status_text}</strong> · ${t('currentStep')}：${label('step', job.step)}`;
+}
+
+export function WorkEntry({ job = {}, row, problem, open, actions, children }) {
+  const result = !job.next_step && row?.kind === 'result';
+  const action = row?.action;
+  const direct = action === 'correct' && row.editable || action === 'review' && row.status === 'approval';
+  const tone = { placed: 'reachable', approval: 'configured', failed: 'error', conflict: 'error',
+    uncertain: 'error', review: 'offline', unrecognized: 'offline' }[row?.status] || (job.status === 'FAILED' ? 'error' : 'unknown');
+  const reason = job.next_step || row?.explanation?.what || row?.reason_text;
+  return html`<article class=${result ? 'entry result' : 'entry'}>
+    <div>${children}<strong>${row?.title || job.title}</strong>
+      ${row && html`<p class="path">${row.path.split('/').pop()} <span><b>→</b> ${row.target_text}</span></p>`}</div>
+    <div><span class="status" data-status=${job.next_step ? 'configured' : tone}>${job.next_step ? job.status_text : row?.status_text || job.status_text}</span>
+      <p>${result && when(row.updated) + ' · '}${reason || problem || label('step', job.step)}</p>
+      ${!actions && html`<${Explanation} compact explanation=${row?.explanation} />`}
+      ${row && !job.next_step && job.status && job.status !== 'COMPLETED' && html`<p><${JobProgress} job=${job} /></p>`}
+      ${reason && problem && problem !== reason && html`<p>${problem}</p>`}</div>
+    <div class="actions">${actions || html`${!job.next_step && html`<button class=${direct ? '' : 'link'}
+      onClick=${e => open(job.id, row, direct ? action : 'view', e.currentTarget)}>
+      ${direct ? row.action_text : t('viewJob')}</button>`}
+      ${(job.next_step || direct && action === 'correct') && html`<a href=${route('jobs', job.id)}>${t('fullJob')}</a>`}`}</div>
+  </article>`;
 }
 
 function RollbackDialog({ planId, jobId, close, submit, call, inline, loaded, submitting }) {

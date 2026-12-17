@@ -1,8 +1,7 @@
 import { changedValues, useDraftBase } from './draft-base.js';
-import { useDraftView } from './page-draft.js';
 import { html, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
-import { approvalChoices, fieldLabels, optionLabels, permissionNotes, settingsCopy, automationHelp } from '../strings.js';
+import { approvalChoices, approvalPresets as presets, fieldLabels, optionLabels, permissionNotes, settingsCopy, automationHelp, t } from '../strings.js';
 import { Info, PlanInfo } from '../ui.js';
 import { Feedback, lockReason, parseField, sameFieldInput, sourceNames, useAction } from './fields.js';
 import { AutomationList, describeOverride, inheritRulePolicy, triggerRules } from './automation.js';
@@ -10,11 +9,6 @@ import { AutomationList, describeOverride, inheritRulePolicy, triggerRules } fro
 const controls = { mode: ['consult', 'plan', 'managed', 'autonomous'], approval: ['manual', 'auto'], execution: ['dry_run', 'apply'] };
 const syncKey = 'automation.sync_downloads';
 const linkKey = 'permissions.create_links';
-const presets = {
-  review: { mode: 'plan', approval: 'manual', execution: 'apply' },
-  direct: { mode: 'managed', approval: 'auto', execution: 'apply' },
-  practice: { mode: 'plan', approval: 'manual', execution: 'dry_run' },
-};
 // Only apply presets need library links. Ordinary download jobs use the default task policy.
 export function presetSettings(name) {
   const { mode, approval, execution } = presets[name];
@@ -92,7 +86,7 @@ export function automationDraft(rows, choice, edits, suggestions) {
     warning = '高级设置中' + fields.join('、') + '，保存后按此设置处理。';
   }
   if (['review', 'direct'].includes(selected) && !values[linkKey]) {
-    warning += '「创建媒体链接」已关闭，' + (selected === 'review' ? '即使批准也不会整理文件。' : '下载完成后也不会整理文件。');
+    warning += `「${fieldLabels.create_links}」已关闭，` + (selected === 'review' ? '即使批准也不会整理文件。' : '下载完成后也不会整理文件。');
   }
   return { changes, values, selected, warning };
 }
@@ -129,13 +123,19 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
   const action = useAction();
   const hasEdits = Object.keys(edits).length > 0;
   const editing = choice !== null || hasEdits;
-  const draftRows = useDraftView(data.settings, editing);
-  const rows = recommend ? data.settings : draftRows;
+  const base = useDraftBase(editing, clear, data.settings);
+  const edited = { ...choice?.settings, ...edits };
+  const rows = { ...data.settings };
+  for (const key of Object.keys(edited)) rows[key] = base.rows[key];
+  // A field joins the draft with the value the administrator saw when editing it.
+  function beginEdit(key) {
+    if (!Object.hasOwn(edited, key)) base.accept(key);
+  }
   const waitingForReport = finish && !reportRevision;
   const locked = key => lockReason(data.settings[key], data.file);
   const actions = followUpActions(rows);
   // An endpoint can disappear on reload while its permission is still being edited.
-  for (const [key, caption] of followUpActions(draftRows)) {
+  for (const [key, caption] of followUpActions(base.rows)) {
     if (Object.hasOwn(edits, key) && !actions.some(([path]) => path === key)) actions.push([key, caption]);
   }
   const initial = automationDraft(rows, null, {});
@@ -149,7 +149,6 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
     setChoice(null);
     setEdits({});
   }
-  const base = useDraftBase(changed, clear, draftRows);
   const rules = triggerRules(values['automation.triggers']);
   const overrides = rules.filter(rule => rule.approval || rule.execution);
   const lists = { roots: sourceNames(data), instances: status.integrations.filter(i => i.kind === 'qbittorrent').map(i => i.name) };
@@ -165,6 +164,7 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
       return;
     }
     const preset = choosePreset(name, rows, locked);
+    Object.keys(preset.settings).forEach(beginEdit);
     if (recommend) {
       const settings = guideRecommendations(rows, [], locked, null);
       const original = choice?.original ?? { name: automationDraft(rows, null, {}, settings).selected, settings };
@@ -175,6 +175,7 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
     }
   }
   function edit(key, value) {
+    beginEdit(key);
     setEdits(previous => {
       const next = { ...previous, [key]: value };
       const original = choice?.settings[key] ?? rows[key].value;
@@ -196,11 +197,13 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
       return settingsCopy.saved;
     });
   }
-  const groups = [
-    [settingsCopy.approvalAndExecution, Object.keys(controls).map(k => 'automation.' + k)],
-    [settingsCopy.fileChecks, ['triggers', 'schedules', 'scan_sources', 'scan_min_age'].map(k => 'automation.' + k)],
-    [settingsCopy.allowedActions, Object.keys(permissionNotes).map(k => 'permissions.' + k)],
-  ];
+  const permissions = Object.keys(permissionNotes).map(k => 'permissions.' + k);
+  const needsConfirmation = key => data.settings[key].tier === 'confirm';
+  function advancedField(key) {
+    return html`<${AdvancedField} key=${key} path=${key} row=${data.settings[key]} file=${data.file}
+      value=${edits[key] === null ? null : Array.isArray(values[key]) ? JSON.stringify(values[key], null, 2) : values[key]}
+      edit=${v => edit(key, v)} lists=${lists} />`;
+  }
   return html`<form class="automation-form" data-dirty=${changed} onSubmit=${submit}>
     <div class="automation-sync panel" data-key=${syncKey}>
       <label><input type="checkbox" role="switch" checked=${values[syncKey] ?? true} disabled=${action.busy || Boolean(locked(syncKey))}
@@ -211,7 +214,7 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
         ${edits[syncKey] === null ? settingsCopy.cancelReset : settingsCopy.reset}</button>`}
       ${rows[syncKey].locked && html`<small>${settingsCopy.adminLocked}</small>`}
     </div>
-    <fieldset class="approval-options panel" disabled=${action.busy || !data.file.writable}><legend>${fieldLabels.approval}</legend>
+    <fieldset class="approval-options panel" disabled=${action.busy || !data.file.writable}><legend>${t('policyTitle')}</legend>
     ${Object.entries(approvalChoices).map(([name, [caption, note]]) => html`<div key=${name}><label class="automation-choice">
       <input type="radio" name="handling" aria-label=${caption} aria-describedby=${'note-' + name}
         checked=${selected === name} disabled=${Object.entries(presetSettings(name)).some(([k, v]) => locked(k) && values[k] !== v)}
@@ -236,11 +239,18 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
     </section>`}
     <fieldset disabled=${action.busy}>
     <details><summary>${settingsCopy.advanced}</summary>
-      ${groups.map(([title, keys]) => html`<section><h3>${title}</h3>
-        ${keys.map(key => html`<${AdvancedField} key=${key} path=${key} row=${data.settings[key]} file=${data.file}
-          value=${edits[key] === null ? null : Array.isArray(values[key]) ? JSON.stringify(values[key], null, 2) : values[key]}
-          edit=${v => edit(key, v)} lists=${lists} />`)}
-      </section>`)}
+      <section><h3>${settingsCopy.approvalAndExecution}</h3>
+        ${Object.keys(controls).map(k => advancedField('automation.' + k))}
+      </section>
+      <section><h3>${settingsCopy.fileChecks}</h3>
+        ${['triggers', 'schedules', 'scan_sources', 'scan_min_age'].map(k => advancedField('automation.' + k))}
+      </section>
+      <section><h3>${settingsCopy.allowedActions}</h3>
+        ${permissions.filter(key => !needsConfirmation(key)).map(advancedField)}
+        <fieldset><legend>${settingsCopy.confirmBeforeEnabling}</legend>
+          ${permissions.filter(needsConfirmation).map(advancedField)}
+        </fieldset>
+      </section>
     </details></fieldset>
     <div class="form-actions"><small>${changed ? settingsCopy.hasDraft : settingsCopy.nextJobPolicy}</small><${Feedback} action=${action} />
       ${waitingForReport && html`<small role="status">${settingsCopy.waitForServiceCheck}</small>`}

@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from .catalog import LIBRARY_MESSAGES
+from ..domain import valid_section_id
 from ..errors import AgentError, SettingError
 from ..paths.validation import relative
 
@@ -33,7 +34,7 @@ def validate_layout(layout):
             error("libraries", LIBRARY_MESSAGES["folder"])
         if folder in folders:
             error("libraries", LIBRARY_MESSAGES["duplicateFolder"])
-        if "plex_section" in row and (type(row["plex_section"]) is not int or row["plex_section"] < 1):
+        if "plex_section" in row and not valid_section_id(str(row["plex_section"])):
             error("libraries", LIBRARY_MESSAGES["section"])
         folders.add(folder)
         names[name] = row["type"]
@@ -109,15 +110,12 @@ def library_layout(data):
     if not isinstance(legacy, dict) or legacy.keys() - TYPES.keys() or any(
             type(value) is not int or value < 1 for value in legacy.values()):
         raise SettingError("configuration", "plex.sections", LIBRARY_MESSAGES["section"])
-    if legacy:
-        rows = []
-        for row in layout["libraries"]:
-            kind = row["type"]
-            if row["name"] == layout["defaults"][kind] and kind in legacy and "plex_section" not in row:
-                row = {**row, "plex_section": legacy[kind]}
-            rows.append(row)
-        layout = {**layout, "libraries": rows}
-    return layout
+    rows = []
+    for row in layout["libraries"]:
+        kind = row["type"]
+        section = row.get("plex_section", legacy.get(kind) if row["name"] == layout["defaults"][kind] else None)
+        rows.append({**row, "plex_section": str(section)} if section is not None else row)
+    return {**layout, "libraries": rows}
 
 
 def explicit_layout(data):
@@ -134,9 +132,48 @@ def explicit_layout(data):
     return result
 
 
+def apply_plex_choices(changes, previous, selections):
+    """Apply explicit selections and library edits to the same rows under the setup lock."""
+    rows = changes.get("library.libraries", previous)
+    if not isinstance(rows, list):
+        return {}
+    by_folder = {row["folder"]: row for row in previous}
+    by_name = {row["name"]: row for row in previous}
+    choices = {}
+    libraries = deepcopy(rows)
+    for row in libraries:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not isinstance(row.get("folder"), str):
+            raise SettingError("configuration", "library.libraries", LIBRARY_MESSAGES["fields"])
+        name = row["name"]
+        old = by_folder.get(row["folder"], by_name.get(name, {}))
+        key = selections.get(name, row.get("plex_section"))
+        if key is not None:
+            key = str(key)
+        if (name in selections or row.get("plex_section", False) is None or key != old.get("plex_section")
+                or key and row.get("type") != old.get("type")):
+            choices[name] = key
+        if key is None:
+            row.pop("plex_section", None)
+        else:
+            row["plex_section"] = key
+    if libraries != previous or "library.libraries" in changes:
+        changes["library.libraries"] = libraries
+    return choices
+
+
 def plex_assignments(layout):
-    return {row["name"]: (PLEX_TYPES[row["type"]], str(row["plex_section"])) for row in layout["libraries"]
+    return {row["name"]: (PLEX_TYPES[row["type"]], row["plex_section"]) for row in layout["libraries"]
             if "plex_section" in row}
+
+
+def plex_sections_include(sections, required):
+    """Validate full (type, ID) identities independently of the bounded display catalog."""
+    if not isinstance(sections, (set, frozenset)) or not required <= sections:
+        return False
+    if any(not isinstance(row, tuple) or len(row) != 2 or not isinstance(row[0], str)
+           or not valid_section_id(row[1]) for row in sections):
+        return False
+    return len({key for _, key in sections}) == len(sections)
 
 
 def default_sections(layout):

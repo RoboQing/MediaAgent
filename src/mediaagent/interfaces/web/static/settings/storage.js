@@ -66,6 +66,7 @@ async function saveStorage(data, value, check, signal) {
 export function Storage({ data, status, version, guideStep }) {
   const roots = useLoad(signal => invoke('browse_storage', {}, signal), [version]);
   const [advanced, setAdvanced] = useState(false);
+  const [libraryAdvanced, setLibraryAdvanced] = useState(false);
   const problem = roots.value?.needs_writable_mount;
   const diagnostics = Boolean(advanced || problem);
   const mounts = useLoad(signal => diagnostics ? invoke('suggest_mounts', {}, signal) : Promise.resolve(null), [version, diagnostics]);
@@ -123,6 +124,7 @@ export function Storage({ data, status, version, guideStep }) {
       <p>${settingsCopy.shareLibrary}</p>
       <details><summary>${t('technicalDetails')}</summary><${Compose} snippet=${snippet} /></details></aside>`}
     <${LibraryEditor} data=${data} guideStep=${guideStep} version=${version}
+      onAdvanced=${e => setLibraryAdvanced(e.currentTarget.open)}
       root=${value(libraryKey) || (guideStep ? roots.value?.recommended_library : '') || ''}
       chooseRoot=${p => edit(libraryKey, p)} markerEdits=${changes(true)} onSaved=${() => clear(true)} />
     <${Notice} message=${status?.library_error} />
@@ -157,7 +159,7 @@ export function Storage({ data, status, version, guideStep }) {
       ${mounts.value && html`<${Sample} checked=${mounts.value.verification} />`}
       <details><summary>路径证据与部署设置</summary><${Fields} data=${data}
         matches=${key => /^(pathspace|path_evidence)\./.test(key)} /></details>
-      ${!guideStep && html`<${History} matches=${key => matchesPage('storage', key)}
+      ${!guideStep && html`<${History} matches=${key => matchesPage('storage', key)} metadataExplained=${libraryAdvanced}
         prefixes=${[...sections.storage, 'library.path']} settings=${data.settings}
         writable=${data.file.writable} save=${data.save} version=${version} />`}
     </details>`;

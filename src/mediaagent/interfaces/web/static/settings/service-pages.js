@@ -1,34 +1,38 @@
-import { useDraftBase } from './draft-base.js';
-import { html, useEffect, useState } from '../vendor/htm-preact.module.js';
+import { DraftOwner } from './page-draft.js';
+import { SettingsRows, useDraftBase } from './draft-base.js';
+import { html, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
-import { libraryCopy, serviceInfo, settingsCopy } from '../strings.js';
-import { Feedback, Field, Fields, sourceNames, servicePrefix, useAction } from './fields.js';
+import { libraryCopy, serviceInfo, settingsCopy, t } from '../strings.js';
+import { Feedback, Field, Fields, mappingInstance, sourceNames, servicePrefix, useAction } from './fields.js';
 import { ServiceCard } from './service-card.js';
-import { statusText, useServiceView } from './service-guide.js';
-import { MappingEditor, PlexSettings, TmmSource, TestScrape } from './services.js';
+import { statusText, serviceRows } from './service-guide.js';
+import { MappingEditor, TmmSource, TestScrape } from './services.js';
 
-function Connection({ row, data, status, refresh, recheck, version, connection }) {
+function Connection({ data, onMetadata, refresh, recheck, version, connection, discovery }) {
+  const { row, status, settings } = connection;
   const action = useAction();
   const [removing, remove] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
   const [connectionEdited, setConnectionEdited] = useState(false);
   const prefix = servicePrefix(row.kind, row.name);
-  const base = useDraftBase(removing, () => remove(false), connection.settings);
+  const base = useDraftBase(removing, () => remove(false), settings);
   const mappingKey = prefix + '.mappings';
-  const mapping = { Editor: MappingEditor, setting: data.settings[mappingKey], key: mappingKey,
+  const mapping = { Editor: MappingEditor, setting: settings[mappingKey], key: mappingKey,
     roots: sourceNames(data), refresh, revision: data.revision, instance: row.name, connectionEdited, batch: data.batch };
   const item = status.integrations.find(i => i.kind === row.kind && i.name === row.name);
+  const discovered = row.kind === 'qbittorrent' && !row.configured && row.status === 'found' && !!row.address;
   const keepExecutable = row.kind === 'tmm' && data.settings['tmm.executable']?.value;
-  // Discovery can see a newly saved service before setup_status returns its connection fields.
-  if (row.configured && !item) return html`<p role="status">${settingsCopy.readingSettings}</p>`;
   return html`<section class="settings-block panel"><header><h3>${serviceInfo[row.kind][0]}${row.kind === 'qbittorrent' && row.configured && ' · ' + row.name}</h3>
-    <p>${serviceInfo[row.kind][1]} · ${statusText(row)}</p></header>
-    <${ServiceCard} ...${{row, data, connection, version}} onConnectionEdit=${setConnectionEdited} />
+    <p>${serviceInfo[row.kind][1]} · ${discovered ? settingsCopy.discoveredDownloader : statusText(row)}</p></header>
+    <${ServiceCard} ...${{row, data, connection, version, discovered}} checking=${discovery.loading || discovery.error || data.loading} onConnectionEdit=${setConnectionEdited} />
     ${row.kind === 'plex' && html`<p><a href="#/settings/storage?field=library.libraries">${libraryCopy.manageSections}</a></p>`}
     ${data.batch.dirty && html`<small>${settingsCopy.verifyOnSave}</small>`}
     ${row.configured && row.kind === 'qbittorrent' && html`<details><summary>${settingsCopy.manualMappings}</summary>
-      <p>${settingsCopy.manualMappingsHelp}</p><${Fields} data=${data} matches=${k => k === mappingKey} mapping=${mapping} /></details>`}
-    ${row.configured && row.kind === 'plex' && html`<details><summary>${settingsCopy.detectionDetails}</summary>
-      <${PlexSettings} connectionEdited=${connectionEdited} data=${data} test=${version} provisional=${item?.provisional} /></details>`}
+      <p>${settingsCopy.manualMappingsHelp}</p>
+      ${mapping.setting ? html`<${SettingsRows.Provider} value=${settings}>
+        <${Field} path=${mappingKey} row=${mapping.setting} file=${data.file} batch=${data.batch} mapping=${mapping} />
+      </${SettingsRows.Provider}>`
+        : html`<p class="lock-note" tabindex="-1" data-key=${mappingKey}>${t('missingMapping')}</p>`}</details>`}
     ${row.configured && html`<button type="button" disabled=${action.busy || data.batch.dirty} onClick=${() => action.run(async signal => {
       try {
         await invoke('test_service', {kind: row.kind, name: row.name}, signal);
@@ -37,8 +41,8 @@ function Connection({ row, data, status, refresh, recheck, version, connection }
         if (!signal.aborted) recheck();
       }
     })}>${settingsCopy.testConnection}</button>`}
-    ${row.kind === 'tmm' && html`<${TmmSource} data=${data} connection=${connection} connectionEdited=${connectionEdited} />`}
-    ${row.kind === 'tmm' && item && html`<${TestScrape} key=${item.test_scrape_stamp} availability=${item.test_scrape} libraryWide=${!item.path_confirmed} draftPending=${data.batch.dirty}
+    ${row.kind === 'tmm' && html`<${TmmSource} onOpen=${setSourceOpen} data=${data} connection=${connection} connectionEdited=${connectionEdited} />`}
+    ${row.kind === 'tmm' && item && html`<${TestScrape} onMetadata=${onMetadata} explained=${sourceOpen} key=${item.test_scrape_stamp} availability=${item.test_scrape} libraryWide=${!item.path_confirmed} draftPending=${data.batch.dirty}
       allowed=${status.permissions.scrape_metadata && status.automation.mode !== 'consult'} />`}
     ${row.configured && html`<details><summary>${settingsCopy.manageConnection}</summary>
       ${removing ? html`<p>${keepExecutable ? settingsCopy.removeTmmQuestion : settingsCopy.removeQuestion}</p><button type="button" onClick=${() => remove(false)}>取消</button>
@@ -53,27 +57,31 @@ function Connection({ row, data, status, refresh, recheck, version, connection }
 
 export function ServicePage(props) {
   const { page, data, discovery } = props;
-  const [adding, add] = useState(false);
-  const view = useServiceView(discovery, data, props.status, data.batch.dirty, props.refresh);
-  const waiting = !data.batch.dirty && (!view || view.revision !== data.revision || view.revision !== discovery.value?.revision);
-  const rows = view?.services || [];
+  const [extra, add] = useState(null);
+  const rows = serviceRows(discovery, data, props.status, data.batch);
   const kinds = page === 'downloader' ? ['qbittorrent'] : ['plex', 'tmdb', 'tmm'];
-  const configured = rows.filter(row => row.kind === 'qbittorrent' && row.configured);
-  useEffect(() => { add(false); }, [configured.length]);
-  let suffix = configured.length + 1;
-  while (configured.some(r => r.name === 'qbit-' + suffix)) suffix++;
-  const extra = {kind: 'qbittorrent', name: 'qbit-' + suffix, status: 'missing'};
-  const connection = row => html`<${Connection} key=${servicePrefix(row.kind, row.name)} row=${row} connection=${view} ...${props} />`;
+  const configured = rows.map(c => c.row).filter(row => row.kind === 'qbittorrent' && row.configured);
+  const target = page === 'downloader' ? mappingInstance(props.settingField) : null;
+  function addDownloader() {
+    let suffix = configured.length + 1;
+    while (configured.some(r => r.name === 'qbit-' + suffix)) suffix++;
+    add({kind: 'qbittorrent', name: 'qbit-' + suffix, status: 'missing'});
+  }
+  const manual = row => ({ row, settings: data.settings, status: props.status });
+  const connection = item => html`<${DraftOwner.Provider} key=${servicePrefix(item.row.kind, item.row.name)} value=${item}>
+    <${Connection} connection=${item} ...${props} /></${DraftOwner.Provider}>`;
   return html`
     ${discovery.loading && html`<p role="status">${settingsCopy.checkingServices}</p>`}
-    ${waiting && html`<p role="status">${settingsCopy.readingSettings}</p>`}
-    <div hidden=${waiting}>${kinds.map(kind => html`${rows.filter(row => row.kind === kind).map(connection)}
+    ${target !== null && !configured.some(row => row.name === target) && html`<details class="panel">
+      <summary class="instance">${serviceInfo.qbittorrent[0]} · ${target || JSON.stringify(target)} · ${settingsCopy.manualMappings}</summary>
+      <p class="lock-note" tabindex="-1" data-key=${props.settingField}>${t('missingDownloader')}</p></details>`}
+    ${kinds.map(kind => html`${rows.filter(c => c.row.kind === kind).map(connection)}
     ${kind === 'plex' && html`<section class="panel"><${Field} path="permissions.refresh_plex" title=${settingsCopy.refreshPlex}
       row=${data.settings['permissions.refresh_plex']} file=${data.file} batch=${data.batch} /></section>`}`)}
     ${page === 'downloader' && html`<details class="panel"><summary>${settingsCopy.downloadPolicy}</summary>
       <${Fields} data=${data} matches=${k => k.startsWith('download_policy.')} />
-      ${configured.length > 0 && (adding ? connection(extra) :
-        html`<button onClick=${() => add(true)}>${settingsCopy.addDownloader}</button>`)}
-      ${view && connection(rows.find(row => row.kind === 'resource_source') || {kind: 'resource_source', name: 'default', status: 'missing'})}
-    </details>`}</div>`;
+      ${extra ? connection({ ...manual(extra), onAdded: () => add(null) }) : configured.length > 0 &&
+        html`<button onClick=${addDownloader}>${settingsCopy.addDownloader}</button>`}
+      ${connection(rows.find(c => c.row.kind === 'resource_source') || manual({kind: 'resource_source', name: 'default', status: 'missing'}))}
+    </details>`}`;
 }

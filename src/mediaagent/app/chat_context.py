@@ -11,6 +11,7 @@ class OperatorTurn:
     message: str
     execution: str | None
     key: str
+    settings: dict | None = None
 
 
 CHAT_TURN: ContextVar[OperatorTurn | None] = ContextVar("mediaagent_operator_turn", default=None)

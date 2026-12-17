@@ -1,7 +1,7 @@
 import errno
 import os
 import stat
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from itertools import islice
 from tempfile import TemporaryFile
 from collections import defaultdict
@@ -98,14 +98,28 @@ def stage_library_marker(library, marker_name, *, source=False):
             raise
 
 
+def probe_library_write(folder):
+    try:
+        with TemporaryFile(dir=folder, prefix=".mediaagent-write-probe-") as stream:
+            stream.write(b"0")
+    except OSError as exc:
+        raise library_write_error(exc) from None
+
+
 @contextmanager
-def stage_library_folders(root, libraries, *, temporary=False):
+def stage_library_folders(root, libraries, *, retained=(), temporary=False):
     """Roll back newly created empty folders on failure, or after a temporary probe."""
     created = []
     try:
         for library in libraries:
+            folder = relative(library["folder"])
+            with suppress(FileNotFoundError), open_directory(root / folder):
+                probe_library_write(root / folder)
+                continue
+            if library["folder"] in retained:  # Unchanged default folders may not exist yet.
+                continue
             parent = root
-            for part in relative(library["folder"]).parts:
+            for part in folder.parts:
                 child = parent / part
                 with open_directory(parent) as directory:
                     fd = directory if isinstance(directory, int) else None
@@ -177,12 +191,7 @@ class Files:
             raise SettingError("storage_unavailable", f"sources.{key}", "无法读取待整理文件夹，请检查挂载和读取权限。") from None
 
     def verify_library(self):
-        library = self.root("library")
-        try:
-            with TemporaryFile(dir=library, prefix=".mediaagent-write-probe-") as stream:
-                stream.write(b"0")
-        except OSError as exc:
-            raise library_write_error(exc) from None
+        probe_library_write(self.root("library"))
 
     def verify_roots(self):
         self.verify_sources()
@@ -224,15 +233,19 @@ class Files:
                 raise AgentError("source_changed", f"Source changed: {path}")
         return path
 
-    def organized_link_matches(self, library, item):
+    def organized_link_matches(self, library, item, source=None):
+        """Return None only for an absent directory entry, including a missing parent."""
         path = self.path(library, item.target)
         try:
             info = path.lstat()
+        except FileNotFoundError:
+            return None
+        try:
             if item.mode == "hardlink":
                 return (stat.S_ISREG(info.st_mode) and not reparse(info)
                         and tuple(fingerprint(info)) == item.fingerprint)
             if item.mode == "symlink" and item.root in self.config.roots:
-                source = self.source(item)
+                source = source or self.source(item)
                 return matches(source, path, item.mode, item.details.get("relative_link"))
         except FileNotFoundError:
             return False

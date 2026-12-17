@@ -2,7 +2,7 @@
 
 仅使用 CLI 时，保存下载器后常驻服务即可按配置轮询，也可用 `mediaagent sync` 立即同步一次。如果创建首个 Web 管理员时还没有任务，也没有配置自动化选项，保存下载器后可以立即查看下载，定时轮询和手动同步都会等待确认，这期间不会从下载同步自动创建整理任务。在设置引导的「审批方式」步骤选择整理前是否审批并点「保存并完成」后，即可同步。要提前开始轮询，可在「设置 → 自动整理」打开「下载完成后自动整理」并保存，或运行 `mediaagent config set automation.sync_downloads true`。如只需手动同步，请在引导中关闭此开关，点「保存并完成」，之后可用 `mediaagent sync` 同步。等待期间可用 `mediaagent call setup_status` 查看 `download_sync_wait`。
 
-全新部署在引导第 4 步「审批方式」按推荐点「保存并完成」，会保存「整理前先审批」并允许创建媒体链接。任务会先等你审阅，批准后实际建链。已连接 Plex 时还会预选「通知 Plex 刷新」，已连接 TMM 时会预选「写入海报和影片信息」。可以分别取消勾选。重新检查服务只会更新尚未操作、也没有明确保存过的字段。
+全新部署在引导第 4 步「审批方式」按推荐点「保存并完成」，会保存「整理前先审批」并开启「在媒体库创建链接」。任务会先等你审阅，批准后实际建链。已连接 Plex 时还会预选「通知 Plex 刷新」，已连接 TMM 时会预选「写入海报和影片信息」。可以分别取消勾选。重新检查服务只会更新尚未操作、也没有明确保存过的字段。
 
 选择「直接整理」时，识别结果确定的文件会按规则自动整理。「仅演练」只生成整理方案。展开「高级」可为特定下载单独设置规则，也可以更改扫描和权限。保存时一并应用你的选择。
 
@@ -38,8 +38,8 @@ v0.3.0 已完成引导的部署升级后沿用原同步设置。显式关闭轮�
 任务的策略按以下优先级确定：
 
 1. 创建任务时显式指定的选项（如 `mediaagent goal --approval auto --execution dry_run`）；
-2. 第一条匹配的触发规则；
-3. `[automation]` 中的 `approval` 和 `execution`；
+2. 第一条匹配的整理规则；
+3. 「高级」中的「默认审批方式」和「默认执行方式」，对应 `[automation]` 中的 `approval` 和 `execution`；
 4. 默认值：`managed` 和 `autonomous` 模式下审批方式为 `auto`，其他模式为 `manual`；从 v0.2.0 起，新任务的执行方式默认为 `dry_run`，只演练不建链。v0.1.0 默认 `apply`，演练时请显式设置 `execution = "dry_run"`。要在批准后实际建链，设置 `execution = "apply"`。
 
 已排队的任务沿用保存的策略。没有 `body.task_policy` 的旧任务取生效的 `[automation].execution`，缺省时回退到 `apply`。用 `mediaagent call setup_status` 检查生效配置，批准的自动化变更已写入配置文件。新增或修改生效的 `execution` 可能使旧整理方案或授权下载请求报 `policy_changed`。
@@ -49,6 +49,8 @@ v0.3.0 已完成引导的部署升级后沿用原同步设置。显式关闭轮�
 > 演练任务不会调用 TMM 或 Plex。要实际执行，在任务详情点「按此方案正式整理」，核对新的整理方案后批准。执行前会重新检查权限和整理方案。
 
 ## 权限
+
+在「设置 → 自动整理 → 高级 → 允许的操作」中查看权限。「开启前需确认」分组包含「更改已有文件的链接方式」「添加新的下载任务」和「目标任务可单独选择直接整理」。
 
 `[permissions]` 中的每一项都默认关闭。`consult` 模式下全部视为关闭。
 
@@ -62,14 +64,14 @@ v0.3.0 已完成引导的部署升级后沿用原同步设置。显式关闭轮�
 | `submit_downloads` | 向 qBittorrent 提交授权下载 |
 | `auto_execute_tasks` | 允许普通或 harness 目标用 `auto` + `apply` 覆盖对应触发器的有效默认策略 |
 
-只需建链时，可开启 `create_links` 并用 `mediaagent apply PLAN_ID` 直接执行整理方案。有文件要整理的 `apply` 任务则在建链后依次刮削、刷新和核验。任务会跳过未配置的 TMM 或 Plex。已连接 TMM 时需要勾选「用 TMM 写入海报和影片信息」，已连接 Plex 时需要勾选「整理后通知 Plex 刷新」。缺少相应权限时，文件链接可能已经创建，任务会在调用该服务时报告 `permission_denied`。配置媒体库后还可勾选「复制字幕」，以便执行已确认的字幕整理方案。
+只需建链时，可开启 `create_links` 并用 `mediaagent apply PLAN_ID` 直接执行整理方案。有文件要整理的 `apply` 任务则在建链后依次刮削、刷新和核验。任务会跳过未配置的 TMM 或 Plex。已连接 TMM 时需要勾选「写入海报和影片信息」，已连接 Plex 时需要勾选「通知 Plex 刷新」。缺少相应权限时，文件链接可能已经创建，任务会在调用该服务时报告 `permission_denied`。配置媒体库后还可勾选「复制补充字幕到媒体库」，以便执行已确认的字幕整理方案。
 
 ## 任务来源（事件）
 
 | 事件 | 来源 |
 |---|---|
 | `download_completed` | `mediaagent notify`，或常驻服务轮询 qBittorrent（`sync_downloads`） |
-| `download_added` | 轮询发现新添加的种子（需要有对应的触发规则） |
+| `download_added` | 轮询发现新添加的种子（需要有对应的整理规则） |
 | `file_changed` | 扫描 `scan_sources` 中的投递目录 |
 | `scheduled` | 按 `[[automation.schedules]]` 定时扫描 |
 | `manual` | `mediaagent goal`（不带 `--harness`）、聊天、MCP 提交的目标 |
@@ -86,13 +88,13 @@ v0.3.0 已完成引导的部署升级后沿用原同步设置。显式关闭轮�
 
 ### 新添加的下载
 
-为 `download_added` 配置触发规则后，轮询发现新添加的种子时会创建一个等待中的任务，同一个种子下载完成后开始规划，超过 168 小时未完成则失败。第一次轮询只建立基线，不会为已有的种子创建任务。
+为 `download_added` 配置整理规则后，轮询发现新添加的种子时会创建一个等待中的任务，同一个种子下载完成后开始规划，超过 168 小时未完成则失败。第一次轮询只建立基线，不会为已有的种子创建任务。
 
 ### 投递目录
 
-`scan_sources` 列出需要扫描的源标识，扫描到的文件按目录分组，每组创建一个任务（事件 `file_changed`）。修改时间在 `scan_min_age` 秒（默认 60）以内的文件会等下一轮。扫描源应是稳定的投递位置；正在下载的目录请交给 qBittorrent 的完成状态处理。
+在「每轮检查的下载目录」（`scan_sources`）中选择下载源。扫描到的文件按目录分组，每组创建一个任务（事件 `file_changed`）。「扫描前等待文件稳定（秒）」（`scan_min_age`）默认为 60。文件距上次修改不足指定秒数时，会等到下一轮再检查。请选择稳定的投递目录。正在下载的目录请交给 qBittorrent 的完成状态处理。
 
-也可以按固定间隔扫描某个源（每个源一条，间隔至少 60 秒）：
+也可以用「定时扫描」按固定间隔检查某个源（每个源一条，间隔至少 60 秒）：
 
 ```toml
 [[automation.schedules]]
@@ -102,7 +104,7 @@ every_seconds = 3600
 
 手动扫描：`mediaagent scan --source nas1` 只列出文件；加 `--enqueue` 则按同样的规则创建任务。
 
-## 触发规则
+## 按事件和来源设置整理规则
 
 ```toml
 [automation]
@@ -120,7 +122,7 @@ approval = "auto"
 execution = "dry_run"
 ```
 
-规则按顺序匹配，第一条匹配的生效。可用的匹配条件有 `instance`（qBittorrent 实例）、`category`、`tags`（种子须包含列出的全部标签）和 `source`（扫描事件的源标识）。未写的条件不参与匹配。规则最多 64 条。
+多条规则同时匹配时，按第一条处理。可用的匹配条件有 `instance`（qBittorrent 实例）、`category`、`tags`（种子须包含列出的全部标签）和 `source`（扫描事件的源标识）。未写的条件不参与匹配。规则最多 64 条。
 
 ## 选择媒体库
 
@@ -156,7 +158,19 @@ mediaagent jobs cancel JOB_ID
 
 还没有放置文件时，在原任务中修正识别即可。选择「整理前先审批」时，核对更新后的方案并点「批准」。
 
-原任务已经放置其他文件时，请核对剩余视频的片名或集数，用文件管理器将剩余视频和配套字幕复制到媒体库对应的文件夹。
+如果一次下载只整理了部分视频，先完成或取消原任务。到「下载」打开这次下载，在剩余视频旁点「单独整理」。核对文件名、配套字幕和审批方式后，点「确认创建任务」，等待识别结果。如需核对，点「修正识别」并确认目标路径后保存。如需审批，点「查看任务」审阅方案并批准。整理进度会在下载详情中自动更新。每次只处理一个视频和明确属于它的可用字幕。已有任务在处理该视频时，直接打开已有任务。
+
+在命令行先查看清单，再复制对应视频下方的完整命令。文件序号由下载器提供，可能不连续。清单发生变化时，请重新查看并核对。
+
+```sh
+mediaagent download-files INSTANCE HASH
+mediaagent download-files INSTANCE HASH --organize INDEX --review-version VERSION
+mediaagent jobs show JOB_ID
+```
+
+新任务沿用原任务的审批和执行方式。需要修正识别时，用新任务的 `review_version` 运行 `mediaagent jobs resume JOB_ID --mappings mappings.json --plan REVIEW_VERSION`。核对整理方案后，用 `mediaagent jobs approve JOB_ID --plan PLAN_ID` 批准。原任务为「仅演练」时，新任务也只演练。要正式整理，运行 `mediaagent jobs replan JOB_ID --formal` 并核对新方案。
+
+如果任务没有关联下载，已放置部分文件后，请先核对剩余视频的片名、集数和字幕归属，再用文件管理器将确认未整理的文件复制到对应的媒体库文件夹。
 
 如果 Plex 多次核验后仍未报告分区文件夹或收录文件，任务显示「还差一步」，自动核验到此暂停。确认 Plex 扫描完成后，点「重新核验」或运行 `mediaagent jobs resume JOB_ID`。
 
@@ -218,3 +232,32 @@ Plex 步骤检查条目路径和 TMDB GUID。实际播放、转码和观看进�
 
 
 在文件清单中点「跳过」，该视频会留在下载目录。下载中有可保留的正片时，样片和花絮默认跳过，配套字幕随所属视频处理。如果只剩样片或花絮，任务会要求人工核对。点「撤销跳过」可将视频放回待复核清单，再确认映射。CLI 的 `jobs resume --mappings` 接受 `{"index": 0, "ignore": true}` 和 `{"index": 0, "ignore": false}`，索引从 0 开始。用 `jobs show 任务号` 查看 `review_version`，通过 `--plan` 提交这个版本。若 `review_files` 中某行标为 `source_changed`，请核对替换后的文件，并将该行的 `source_revision` 复制到对应映射中。
+
+### 预览并保存一项识别修正
+
+先查看任务，再按片名搜索。核对年份和 TMDB 编号，跳过标有 `excluded` 或缺少有效编号的结果。
+
+```sh
+mediaagent jobs show JOB_ID
+mediaagent call search_metadata --args '{"title":"沙丘","kind":"movie"}'
+```
+
+将下面的示例保存为 `mapping.json`。数组中只放一条映射。在 `jobs show` 输出的 `work_rows` 中找到要修正的视频。复制该行的 `index` 和 `source_revision`，把 `root` 和 `path` 填入 `source`。将搜索结果的 `id` 填入 `tmdb_id`。同一部电影默认保留已核对的版本名，也可用 `edition` 指定。剧集请用 `"type":"tv"`，并填写季号和一集或连续两集，例如 `"season":0,"episodes":[1,2]`。
+
+```json
+[{"index":0,"source":{"root":"downloads","path":"Dune.mkv"},"source_revision":"SOURCE_REVISION","type":"movie","tmdb_id":438631}]
+```
+
+用任务的 `review_version` 代替 `REVIEW_VERSION`。预览不会保存或建链。核对影片、字幕目标和冲突后，去掉 `--preview` 保存。若文件或版本已变化，请重新查看任务并更新映射。
+
+```sh
+mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings mapping.json --preview
+mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings mapping.json
+mediaagent jobs show JOB_ID
+```
+
+仅当新方案需要批准时，核对目标后用新方案的 `plan` 值批准。
+
+```sh
+mediaagent jobs approve JOB_ID --plan NEW_PLAN_ID
+```

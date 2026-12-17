@@ -12,9 +12,9 @@ from .files import reparse
 RACY_NS = 2_000_000_000
 
 
-def find_scopes(library, store, matches, season_pattern, work_pattern):
+def find_scopes(library, store, matches, season_pattern, work_pattern, listing=None):
     key = f"work_directories:{library}"
-    saved = store.recall(key) or {}
+    saved = listing or store.recall(key) or {}
     now = time.time()
     entries = {}
     scopes = {}
@@ -35,7 +35,7 @@ def find_scopes(library, store, matches, season_pattern, work_pattern):
         # A listing taken within the filesystem's timestamp granularity of the last change can miss a
         # later change that leaves the same mtime (racy-clean); list such directories again.
         racy = entry and entry["stamp"][2] >= int(entry["checked"] * 1e9) - RACY_NS
-        if not entry or entry["stamp"] != stamp or now - entry["checked"] >= 300 or racy:
+        if not entry or entry["stamp"] != stamp or now - entry["checked"] >= 300 or (racy and saved is not listing):
             metadata = []
             if directory != library:
                 for filename, tags in (("tvshow.nfo", ("tvshow", "tv")), ("movie.nfo", ("movie", "movie"))):
@@ -70,6 +70,8 @@ def find_scopes(library, store, matches, season_pattern, work_pattern):
                 visit(directory / name)
 
     visit(library)
-    if entries != saved:
+    if listing is not None:
+        listing.update(entries)
+    elif entries != saved:
         store.remember(key, entries)
     return scopes

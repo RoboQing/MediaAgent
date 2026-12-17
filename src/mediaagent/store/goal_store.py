@@ -64,8 +64,19 @@ class GoalStore:
             rows = db.execute("SELECT * FROM goal_proposals WHERE goal=? ORDER BY rowid", (goal,)).fetchall()
         return [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
 
+    @staticmethod
+    def proposal_id(goal, identity):
+        return uuid.uuid5(uuid.UUID(goal), identity).hex
+
+    def proposed_job(self, goal, identity):
+        with self.store.connect() as db:
+            row = db.execute("""SELECT p.id AS proposal, p.job, j.status FROM goal_proposals p
+                                JOIN jobs j ON j.id=p.job WHERE p.id=?""",
+                             (self.proposal_id(goal, identity),)).fetchone()
+        return dict(row) if row else None
+
     def add(self, goal, identity, kind, payload, job=None):
-        key = uuid.uuid5(uuid.UUID(goal), identity).hex
+        key = self.proposal_id(goal, identity)
         with self.store.connect() as db:
             db.execute("INSERT OR IGNORE INTO goal_proposals (id, goal, kind, payload, state, job) "
                        "VALUES (?, ?, ?, ?, ?, ?)",

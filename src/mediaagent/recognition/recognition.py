@@ -132,16 +132,17 @@ def recognize(tmdb, parsed):
 
 def identity(tmdb, mapping, tmdb_id):
     kind = mapping.get("type")
-    if kind not in {"movie", "tv"} or type(tmdb_id) is not int or tmdb_id <= 0:
+    if kind not in ("movie", "tv") or type(tmdb_id) is not int or tmdb_id <= 0:
         raise AgentError("invalid_mapping", "Mapping requires a TMDB movie or TV identifier")
     record = tmdb.get(f"/{kind}/{tmdb_id}")
-    if record.get("id") != tmdb_id:
+    if (not isinstance(record, dict) or type(record.get("id")) is not int or record["id"] != tmdb_id
+            or record.get("excluded")):
         raise AgentError("invalid_mapping", "TMDB identifier could not be verified")
     key = "title" if kind == "movie" else "name"
     date = "release_date" if kind == "movie" else "first_air_date"
-    title = safe_name(record.get(key, ""))
-    year = record.get(date, "")[:4]
-    if not title or not year.isdigit():
+    title = safe_name(record[key]) if isinstance(record.get(key), str) else ""
+    year = record[date][:4] if isinstance(record.get(date), str) else ""
+    if not title or not re.fullmatch(r"[0-9]{4}", year):
         raise AgentError("invalid_mapping", "TMDB title or release year is unavailable")
     aliases = ()
     season, episodes, edition = None, (), None
@@ -151,10 +152,11 @@ def identity(tmdb, mapping, tmdb_id):
     if kind == "tv":
         season, episodes = mapping.get("season"), mapping.get("episodes")
         if (type(season) is not int or season < 0 or not isinstance(episodes, list)
-                or not 1 <= len(episodes) <= 2 or any(type(n) is not int for n in episodes)
+                or not 1 <= len(episodes) <= 2 or any(type(n) is not int or n < 1 for n in episodes)
                 or episodes != list(range(episodes[0], episodes[0] + len(episodes)))):
             raise AgentError("invalid_mapping", "Expected a season and one or two consecutive episodes")
-        valid = {entry["episode_number"] for entry in tmdb.episodes(tmdb_id, season)}
+        valid = {entry["episode_number"] for entry in tmdb.episodes(tmdb_id, season)
+                 if isinstance(entry, dict) and type(entry.get("episode_number")) is int}
         if not set(episodes) <= valid:
             raise AgentError("invalid_mapping", "Episodes are missing from TMDB")
     if mapping.get("edition"):
@@ -203,6 +205,16 @@ def target_for(path, match, existing=None, folder=None):
     return f"{folder or 'TV'}/{label}/Season {season:02d}/{label} - S{season:02d}{numbers}{path.suffix.lower()}"
 
 
+def video_candidates(entries):
+    """Index every video, including excluded siblings that can claim a subtitle."""
+    videos = {}
+    for root, name, value in entries:
+        path = Path(name)
+        if path.suffix.lower() in VIDEO:
+            videos.setdefault((root, path.parent, path.stem.casefold()), []).append((path.stem, value))
+    return videos
+
+
 def subtitle_owner(root, path, videos):
     """Prefer the longest delimited stem, even when its video is excluded."""
     stem = path.stem
@@ -220,17 +232,13 @@ def subtitle_owner(root, path, videos):
 
 def make_items(files, refs, mapping, mode, destinations=(), existing=None, libraries=()):
     refs = [MediaRef.from_record(ref) for ref in refs]
-    videos = {}
-    items = []
+    planned = {}
     for index, ref in enumerate(refs):
         path = Path(ref.path)
         if path.suffix.lower() not in VIDEO:
             continue
-        key = (ref.root, path.parent, path.stem.casefold())
-        candidates = videos.setdefault(key, [])
         decision = mapping.get(index)
         if decision is None or decision == "ignore":
-            candidates.append((path.stem, None))
             continue
         work = (existing or {}).get((decision.kind, decision.tmdb_id))
         folder = None
@@ -253,11 +261,12 @@ def make_items(files, refs, mapping, mode, destinations=(), existing=None, libra
             raise AgentError("source_changed", f"Discovered file changed: {ref.path}")
         if ref.size is not None and item.fingerprint[2] != ref.size:
             raise AgentError("storage_unavailable", f"Download size has not stabilized: {ref.path}")
-        items.append(item)
-        candidates.append((path.stem, item))
+        planned[index] = item
+    videos = video_candidates((ref.root, ref.path, planned.get(i)) for i, ref in enumerate(refs))
+    items = list(planned.values())
     for ref in refs:
         path = Path(ref.path)
-        if path.suffix.lower() not in SUBTITLE:
+        if path.suffix.lower() not in SUBTITLE or ref.fingerprint is None:
             continue
         video, suffix = subtitle_owner(ref.root, path, videos)
         if video is not None:
@@ -266,7 +275,7 @@ def make_items(files, refs, mapping, mode, destinations=(), existing=None, libra
             item = files.item(ref.root, ref.path, target + suffix,
                               mode, type=video.details["type"], video_target=video.target,
                               **{k: video.details[k] for k in ("library",) if k in video.details})
-            if ref.fingerprint is not None and item.fingerprint != ref.fingerprint:
+            if item.fingerprint != ref.fingerprint:
                 raise AgentError("source_changed", f"Discovered subtitle changed: {ref.path}")
             if ref.size is not None and item.fingerprint[2] != ref.size:
                 raise AgentError("storage_unavailable", f"Subtitle size has not stabilized: {ref.path}")

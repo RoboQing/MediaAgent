@@ -36,7 +36,7 @@ timeout_hours = 168               # 等待下载完成的上限
 submit_downloads = true
 ```
 
-在「设置 → 下载器」配置资源源、下载器和下载策略，再到「自动整理 → 高级」开启「提交下载」，保存时确认管理员密码。CLI 可用 `mediaagent config set permissions.submit_downloads true`。
+在「设置 → 下载器」配置资源源、下载器和下载策略，再到「自动整理 → 高级 → 允许的操作」的「开启前需确认」分组中开启「添加新的下载任务」，保存时确认管理员密码。CLI 可用 `mediaagent config set permissions.submit_downloads true`。
 
 ## 从已完成的下载建整理任务
 

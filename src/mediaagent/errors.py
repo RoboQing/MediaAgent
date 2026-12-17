@@ -54,6 +54,7 @@ class ErrorCode(StrEnum):
     PAL_PROBE_FAILED = "pal_probe_failed"
     PAL_REVISION = "pal_revision"
     PERMISSION_DENIED = "permission_denied"
+    PLAN_IMPACT = "plan_impact"
     PLAN_CHANGED = "plan_changed"
     PLEX_PENDING = "plex_pending"
     POLICY_CHANGED = "policy_changed"
@@ -85,6 +86,19 @@ class AgentError(Exception):
         super().__init__(message)
         self.details = details
         self.code = ErrorCode(code)
+
+
+class SourceOwned(AgentError):
+    def __init__(self, owner):
+        self.owner_job_id = owner
+        super().__init__("invalid_state", settings_catalog()["taskMessages"]["sourceOwned"].format(job=owner),
+                         details={"owner_job_id": owner, "hint": "source_owned"})
+
+
+class PlanImpact(AgentError):
+    def __init__(self, count, token):
+        super().__init__("plan_impact", settings_catalog()["planImpact"]["warning"].format(count=count),
+                         details={"count": count, "token": token})
 
 
 class HardlinkCrossMount(AgentError):

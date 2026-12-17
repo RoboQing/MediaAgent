@@ -1,5 +1,5 @@
 import { useDraftBase } from './draft-base.js';
-import { fieldLabels, libraryCopy, settingsCopy, tmmSourceCopy } from '../strings.js';
+import { fieldLabels, healthMessages, libraryCopy, metadataFile, metadataText, settingsCopy, tmmSourceCopy } from '../strings.js';
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { Notice, reveal } from '../ui.js';
 import { invoke, request } from '../api.js';
@@ -107,11 +107,59 @@ function Suggestion({ row, rows, keys, edit, disabled }) {
     <small>示例：<code>${row.example.qbittorrent}</code> → <code>${row.example.mediaagent}</code></small></li>`;
 }
 
+// The connection card and the manual editor share the same loaded setting row.
+// Keep one folder check per card and never reuse it across revisions or instances.
+const folderViews = new WeakMap();
+export function useFolderView(setting) {
+  if (setting && !folderViews.has(setting)) folderViews.set(setting, { listeners: new Set() });
+  const view = folderViews.get(setting);
+  const [, redraw] = useState(0);
+  useLayoutEffect(() => {
+    if (!view) return;
+    const update = () => redraw(n => n + 1);
+    view.listeners.add(update);
+    return () => view.listeners.delete(update);
+  }, [view]);
+  return view;
+}
+
+const locations = healthMessages.locations;
+
+export function DownloadLocations({ report, retry, action, choices }) {
+  // Keep the keyed editor and its review baseline if a location drops out of a check.
+  const missing = new Map(choices);
+  const folders = report.folders.map(folder => {
+    const assessment = report.assessments?.[folder.remote];
+    missing.delete(assessment?.location_id);
+    return { folder, assessment };
+  });
+  for (const [location_id, folder] of missing) folders.push({ folder, assessment: { location_id, missing: true } });
+  return html`<div aria-label=${locations.title}>
+    ${folders.map(({ folder, assessment }, index) => {
+      if (folder.hidden) return html`<p key=${index}>${locations.hidden}</p>`;
+      return html`<div key=${assessment.location_id}>
+        <p class="instance">${folder.adopted ? settingsCopy.downloadPath(folder.remote, folder.local) :
+          folder.matched ? settingsCopy.downloadSuggestion(folder.remote, folder.local) : folder.remote}</p>
+        <p>${assessment.message}</p>
+        ${assessment.state === 'unknown' && !folder.local && html`<small>${locations.optional}</small>`}
+        ${(folder.adopted || folder.matched) && html`<small>${folder.adopted ? locations.adopted : locations.suggestion}</small>`}
+        ${action?.(folder, assessment)}
+      </div>`;
+    })}
+    ${report.complete && !folders.length && html`<p>${locations.empty}</p>`}
+    ${(!report.complete || missing.size > 0) && html`<p>${locations.incomplete} <button type="button" onClick=${retry}>${locations.retry}</button></p>`}
+  </div>`;
+}
+
 function MappingDetection({ mapping, rows, keys, edit, disabled, keysReady, report, setReport }) {
   const action = useAction();
   const ranInGuide = useRef(false);
+  const folders = useFolderView(mapping.setting);
+  const resultRef = useRef(null);
+  const retry = () => folders.reload?.(resultRef);
   const detect = () => action.run(async signal => {
     setReport(null);
+    folders.reload?.();
     const result = await invoke('detect_qbit_mappings', { instance: mapping.instance }, signal);
     if (signal.aborted) return;
     setReport(result);
@@ -123,25 +171,30 @@ function MappingDetection({ mapping, rows, keys, edit, disabled, keysReady, repo
       detect();
     }
   }, [mapping.autoDetect]);
+  useEffect(() => { if (report || action.error) reveal(resultRef.current); }, [report, action.error]);
   const stale = report && mapping.revision !== report.revision;
   return html`<button type="button" disabled=${action.busy} onClick=${detect}>${settingsCopy.detectMappings}</button>
     ${action.busy && html`<p role="status">正在核对已完成的下载…</p>`}
-    <${Notice} message=${action.error} />
-    ${report && html`<div class="mapping-report" aria-label="路径映射检测结果" role="group">
+    ${(report || action.error) && html`<div class="mapping-report" ref=${resultRef} tabindex="-1" aria-label="路径映射检测结果" role="group">
+      ${folders.report && html`<${DownloadLocations} report=${folders.report} retry=${retry} />`}
+      <strong>${locations.samples}</strong>
+      <${Notice} message=${action.error} />
+      ${report && html`
       ${stale && html`<p>配置已更改。要继续采用建议，请重新检测。</p>`}
       ${!report.complete && html`<p>检测结果不完整，仅显示已核对的文件。</p>`}
       ${report.unverified_roots.length > 0 && html`<p>无法核对的下载源：${report.unverified_roots.join('、')}。</p>`}
       ${report.mode === 'pathspace' && html`<p>此实例使用 PathSpace 视图，映射表不会生效。</p>`}
       ${report.reason && html`<p>${{
-        no_completed_torrents: '暂无已完成的种子。请先完成一个下载，或手动填写映射。',
+        no_completed_torrents: locations.noSamples,
         unverified_roots: '部分下载源无法核对，暂时无法确定映射。',
-        no_matches: '在下载源中没有找到匹配的文件，可手动填写映射。',
+        no_matches: locations.noMatches,
         time_budget: '检测已超时，可重试或手动填写映射。',
       }[report.reason]}</p>`}
       ${report.suggestions.length > 0 && html`${report.mode === 'mappings' && !disabled && !stale &&
         html`<p>勾选建议填入表格，核对后点击保存。</p>`}
         <ul>${report.suggestions.map(row => html`<${Suggestion} key=${JSON.stringify([row.remote, row.source])}
           row=${row} rows=${rows} keys=${keys} edit=${edit} disabled=${disabled || !keysReady || stale || report.mode === 'pathspace'} />`)}</ul>`}
+      `}
     </div>`}`;
 }
 
@@ -239,6 +292,28 @@ export function MappingEditor({ mapping, rows, edit, syncRows, disabled, needsRe
     <${MappingTable} rows=${rows} roots=${mapping.roots} edit=${edit} disabled=${disabled} />`;
 }
 
+export function SectionChoice({ row, catalog, value, locked, onChange, hint, manualEntry }) {
+  const caption = libraryCopy.sectionLabel(row.name);
+  const change = e => onChange(e.target.value);
+  if (manualEntry && catalog && !catalog.complete) return html`<label class="field">${caption}
+    <input type="text" inputmode="numeric" pattern="[1-9][0-9]{0,17}" aria-label=${caption} disabled=${locked}
+      value=${value} onInput=${change} /></label>`;
+  const kind = row.type === 'movie' ? 'movie' : 'show';
+  const options = catalog?.sections.filter(s => s.type === kind) || [];
+  const labels = libraryCopy.sectionOption(options);
+  const selected = options.find(s => s.id === value);
+  return html`${!value && catalog?.candidates?.[row.name]?.length > 1 && html`<p>${libraryCopy.pickSection}</p>`}
+    <label class="field">${caption}
+      <select aria-label=${caption} value=${value} disabled=${locked || !catalog} onChange=${change}>
+        <option value="">${!catalog || options.length ? libraryCopy.unselectedSection : libraryCopy.noSection[row.type]}</option>
+        ${value && !selected && html`<option value=${value}>${libraryCopy.unavailableSection} · ${value}</option>`}
+        ${options.map((s, i) => html`<option value=${s.id} title=${s.locations.join(' · ')}>${labels[i]}</option>`)}
+      </select>
+      ${value && html`<small>${libraryCopy.sectionId(value, selected?.locations)}</small>`}
+      ${hint && html`<small>${hint}</small>`}
+    </label>`;
+}
+
 const plexTypes = { movie: '电影', show: '剧集' };
 function sectionLabel(row) {
   const type = plexTypes[row.type] || row.type;
@@ -276,42 +351,30 @@ export function PlexPathReview({ data, provisional, suggestion, accepted, onAcce
       <button type="button" disabled=${disabled || action.busy || !data.file.writable || provisional.revision !== data.revision}
         onClick=${() => data.batch ? selectDetected({ endpoint: provisional.endpoint, apply_detected: true, reviewed_path: provisional.detected }) : action.run(async signal => {
           await data.save(expected_revision => invoke('save_plex_libraries', { sections: {}, expected_revision,
-            apply_detected: true, reviewed_path: provisional.detected }, signal), { reviewedRevision: provisional.revision, check: base.guard({}, { keys: ['plex.visible_root'] }), signal });
+            endpoint: provisional.endpoint, apply_detected: true, reviewed_path: provisional.detected }, signal), { reviewedRevision: provisional.revision, check: base.guard({}, { keys: ['plex.visible_root'] }), signal });
           return '已保存检测结果。';
         })}>改用检测结果</button><${Feedback} action=${action} />` :
       !provisional && !accepted && html`<button type="button" disabled=${disabled || !data.file.writable} onClick=${onAccept}>${libraryCopy.acceptPath}</button>`}`;
 }
 
-export function PlexSettings({ data, test, provisional, connectionEdited }) {
-  const [attempt, retry] = useState(0);
-  const detect = test > 0 || attempt > 0;
-  // The config revision tracks credential references without exposing them to the page.
-  const connection = JSON.stringify([data.settings['plex.url']?.value, data.revision,
-    data.settings['plex.token_file']?.updated]);
-  const result = useLoad(async signal => ({
-    connection, report: await invoke(detect ? 'detect_plex_paths' : 'list_plex_sections', {}, signal),
-  }), [test, attempt, connection]);
-  const report = !connectionEdited && !result.loading && result.value?.connection === connection && result.value?.report;
+export function PlexSettings({ data, report, loading, canAdopt, editing }) {
   const key = 'plex.visible_root';
-  const stale = report?.status && report.revision !== data.revision;
-  const changed = report && (report.same_path ? report.current != null : report.current !== report.visible_root);
   const [review, setReview] = useState(null);
-  useEffect(() => { if (connectionEdited) setReview(null); }, [connectionEdited]);
+  useEffect(() => { if (editing) setReview(null); }, [editing]);
   const base = useDraftBase(Boolean(review), () => setReview(null));
-  useContribution(data.batch, !connectionEdited && Boolean(review), (_changes, _credentials, options) => {
+  const ready = canAdopt && review?.endpoint === report.endpoint && review?.path === report.visible_root;
+  useContribution(data.batch, Boolean(review), ready ? (_changes, _credentials, options) => {
     if (options.plex_review) throw { message: settingsCopy.plexReviewConflict };
-    options.plex_review = { endpoint: review.endpoint, sections: {}, reviewed_path: review.path, accept_suggestion: review.provisional };
+    options.plex_review = { endpoint: review.endpoint, sections: {}, reviewed_path: review.path, accept_suggestion: false };
     return base.guard({}, { keys: [key] });
-  }, () => setReview(null));
+  } : null, () => setReview(null), !ready);
   return html`<div role="group" aria-label="Plex 路径检测结果" data-dirty=${Boolean(review)}>
-    <button type="button" disabled=${connectionEdited || result.loading} onClick=${() => retry(attempt + 1)}>检测 Plex 媒体库路径</button>
-    <${Notice} message=${result.error} />
-    <p role="status">${result.loading ? '正在读取 Plex 分区…' :
-      stale ? '配置已更改，请重新检测以核对当前路径。' :
+    <button type="button" disabled=${editing || loading} onClick=${data.refresh}>检测 Plex 媒体库路径</button>
+    <p role="status">${loading ? '正在读取 Plex 分区…' :
       report?.status === 'matched' ? `已用 ${report.matched_files} 个 Plex 已收录的文件确认路径对应关系。每次整理任务都会再次核对 Plex 是否已收录本次整理的文件。` :
       report?.suggestion ? '媒体库还没有已收录的条目。' : plexMessages[report?.reason === 'empty_section' ? 'no_items' : report?.status || report?.reason] || 'Plex 媒体库路径未核对。'}</p>
-    ${!stale && report?.status === 'matched' && html`<p>${report.same_path ? '路径相同，无需设置 visible_root' : '建议的媒体库根目录'}：<code>${report.visible_root}</code></p>`}
-    ${!stale && report?.status === 'conflict' && html`<ul>${report.conflicts.map(row => html`<li>
+    ${report?.status === 'matched' && html`<p>${report.same_path ? '路径相同，无需设置 visible_root' : '建议的媒体库根目录'}：<code>${report.visible_root}</code></p>`}
+    ${report?.status === 'conflict' && html`<ul>${report.conflicts.map(row => html`<li>
       <code>${row.visible_root}</code>（示例：<code>${row.example}</code>）</li>`)}</ul>`}
     ${report && !report.complete && html`<p>${report.reason === 'timeout' ? libraryCopy.sectionTimeout : libraryCopy.incompleteSections}</p>`}
     ${Object.entries(report?.libraries || {}).map(([name, match]) => html`<p>${name} → ${match.title}</p>`)}
@@ -319,13 +382,14 @@ export function PlexSettings({ data, test, provisional, connectionEdited }) {
       const section = report?.sections?.find(s => s.id === String(row.plex_section));
       return html`<p>${row.name} → ${section ? sectionLabel(section) : row.plex_section}</p>`;
     })}
-    ${!provisional && report?.status === 'matched' && changed && !stale && html`<button type="button"
+    ${review && !ready && html`<button type="button" onClick=${() => setReview(null)}>${settingsCopy.discardDraft}</button>`}
+    ${!editing && canAdopt && html`<button type="button"
       disabled=${Boolean(lockReason(data.settings[key], data.file))}
-      onClick=${() => setReview({ endpoint: report.endpoint, path: report.visible_root, provisional: false })}>${review ? settingsCopy.selectedDetection : settingsCopy.adoptDetection}</button>`}
+      onClick=${() => setReview(ready ? null : { endpoint: report.endpoint, path: report.visible_root })}>${ready ? settingsCopy.selectedDetection : settingsCopy.adoptDetection}</button>`}
     </div>`;
 }
 
-export function TmmSource({ data, connection, connectionEdited }) {
+export function TmmSource({ onOpen, data, connection, connectionEdited }) {
   const key = 'tmm.visible_root';
   const { settings, status } = connection;
   const item = status.integrations.find(service => service.kind === 'tmm');
@@ -382,7 +446,10 @@ export function TmmSource({ data, connection, connectionEdited }) {
     });
   }
 
-  return html`<details onToggle=${e => { if (e.currentTarget.open) form.current?.scrollIntoView({block: 'nearest'}); }}>
+  return html`<details onToggle=${e => {
+    onOpen?.(e.currentTarget.open);
+    if (e.currentTarget.open) form.current?.scrollIntoView({block: 'nearest'});
+  }}>
     <summary>${tmmSourceCopy.advanced} · ${fieldLabels[key]} ${(storedRoot || item?.path_managed) && html`<span>${Object.values(saved || {}).join('、') || storedRoot || item.path_managed} · ${item?.path_confirmed ? tmmSourceCopy.confirmed : tmmSourceCopy.unverified}</span>`}</summary>
     <form ref=${form} aria-label=${fieldLabels[key]} onSubmit=${confirm} data-key=${key} data-dirty=${draft !== null} aria-busy=${action.busy}><fieldset><legend>${fieldLabels[key]}</legend>
     <p>${tmmSourceCopy.help}</p>
@@ -399,13 +466,20 @@ export function TmmSource({ data, connection, connectionEdited }) {
       disabled=${(!mapping && !useStored && !item?.path_managed) || locked || action.busy || data.batch?.action.busy || confirmed || (draft === null && data.batch?.dirty)}>${tmmSourceCopy.confirm}</button>
     ${(storedRoot || item?.path_confirmed) && html`<button type="button" disabled=${locked || action.busy || draft !== null || data.batch?.dirty}
       onClick=${restoreLibraryWide}>${tmmSourceCopy.restore}</button>`}
-    <${Feedback} action=${action} /></form></details>`;
+    <${Feedback} action=${{ ...action, error: tmmSourceCopy.feedback(action.error) }} /></form></details>`;
 }
 
-export function TestScrape({ availability, allowed, draftPending, libraryWide }) {
+export function TestScrape({ onMetadata, explained, availability, allowed, draftPending, libraryWide }) {
   const action = useAction();
   const [confirming, confirm] = useState(false);
   const [latest, setLatest] = useState(null);
+  const question = libraryWide ? settingsCopy.testScrapeWideQuestion : settingsCopy.testScrapeQuestion;
+  const message = latest && tmmSourceCopy.result(latest.status);
+  const mentioned = explained || confirming || !!message?.includes(metadataFile);
+  useLayoutEffect(() => {
+    onMetadata(mentioned);
+    return () => onMetadata(false);
+  }, [mentioned]);
   const opened = useRef(false);
   useEffect(() => {
     const controller = new AbortController();
@@ -436,10 +510,10 @@ export function TestScrape({ availability, allowed, draftPending, libraryWide })
     onClick=${() => confirm(true)}>${settingsCopy.testScrape}</button>
     ${reason && html`<p>${reason}</p>`}
     ${confirming && html`<div ref=${reveal} class="panel" role="group" aria-label=${settingsCopy.confirmTestScrape}>
-      <p>${libraryWide ? settingsCopy.testScrapeWideQuestion : settingsCopy.testScrapeQuestion}</p>
+      <p>${metadataText(question, explained)}</p>
       <button type="button" disabled=${draftPending || !!reason} onClick=${run}>${settingsCopy.confirmTestScrape}</button>
       <button type="button" onClick=${() => confirm(false)}>取消</button></div>`}
-    ${latest && html`<p role="status" key=${latest.status} ref=${opened.current ? reveal : undefined}>${latest.message} ${latest.folder}
+    ${latest && html`<p role="status" key=${latest.status} ref=${opened.current ? reveal : undefined}>${message ? metadataText(message, explained || confirming) : latest.message} ${latest.folder}
       ${latest.status === 'queued' && latest.owner && html`<a href=${'#/workbench/jobs/' + encodeURIComponent(latest.owner)}>${settingsCopy.openQueuedTask}</a>`}</p>`}
     <${Feedback} action=${action} /></div>`;
 }

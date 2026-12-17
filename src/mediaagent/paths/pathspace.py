@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PureWindowsPath
 import os
 import re
 
@@ -131,15 +131,27 @@ class PathSpace:
         """The storage locations a path seen by a service maps to, from its most specific views."""
         return sorted(self._physical(service, absolute(str(path))), key=str)
 
+    def source_location(self, root, path):
+        """Local sources can be longer than the limit on external absolute paths."""
+        local = Path(os.path.normpath(root / source_relative(path)))
+        locations = self._physical("mediaagent", local)
+        return next(iter(locations)) if len(locations) == 1 else None
+
+    def _projections(self, coordinates, target):
+        return [(len(mount.physical.parts), mount.visible.joinpath(*physical.relative_to(mount.physical).parts))
+                for storage, physical in coordinates for mount in self.mounts
+                if mount.service == target and mount.storage == storage and physical.is_relative_to(mount.physical)]
+
+    @staticmethod
+    def _preferred(options):
+        depth = max((row[0] for row in options), default=-1)
+        return {path for size, path in options if size == depth}
+
     def _translate(self, origin, path, target, required=False):
         coordinates = self._physical(origin, path)
         if len(coordinates) > 1:
             raise AgentError("configuration", f"Path maps to multiple storage locations for {origin}")
-        options = [(len(mount.physical.parts), mount.visible.joinpath(*physical.relative_to(mount.physical).parts))
-                   for storage, physical in coordinates for mount in self.mounts
-                   if mount.service == target and mount.storage == storage and physical.is_relative_to(mount.physical)]
-        depth = max((row[0] for row in options), default=-1)
-        visible = {path for size, path in options if size == depth}
+        visible = self._preferred(self._projections(coordinates, target))
         if len(visible) > 1:
             raise AgentError("configuration", f"Multiple {target} paths match the same storage location")
         if not visible and required:
@@ -167,13 +179,25 @@ class PathSpace:
         return [{"service": item.service, "storage": item.storage, "physical": str(item.physical),
                  "visible": str(item.visible)} for item in self.mounts]
 
+    def download_folder(self, service, save, roots, mappings):
+        """Resolve a save folder with the same rules used for the files inside it."""
+        name, relative = self.download_ref(service, save, "sample.mkv", roots, mappings)
+        return name, Path(relative).parent
+
     def download_ref(self, service, save, filename, roots, legacy_mappings=()):
         relative = parts(filename.replace(chr(92), "/"))
         if not relative:
             raise AgentError("invalid_path", "Expected a torrent file path")
         saved = absolute(save)
         if self.has_view(service):
-            local = self.from_service(service, saved.joinpath(*relative))
+            try:
+                local = self._translate(service, saved.joinpath(*relative), "mediaagent")
+            except AgentError as exc:
+                if exc.code != "configuration":
+                    raise
+                raise AgentError("unmapped_download", "Ambiguous downloader view for this file") from exc
+            if local is None:
+                raise AgentError("unmapped_download", "No downloader view covers this file")
             matches = [(name, absolute(str(root))) for name, root in roots.items()
                        if local.is_relative_to(absolute(str(root)))]
             if len(matches) == 1:
@@ -196,16 +220,50 @@ class PathSpace:
         if source_mount and target_mount:
             hardlink = ("same_mount_requires_write_check" if source_mount["id"] == target_mount["id"]
                         else "different_mounts")
-        relative = os.path.relpath(source, target.parent)
+        relative = Path(os.path.relpath(source, target.parent)).parts
+        origin = self.locate("mediaagent", source)
+        destination = self.locate("mediaagent", target)
+
+        def layout(consumer, targets):
+            if len(destination) != 1 or len(origin) != 1:
+                return "unverified"
+            # Follow the relative link in the consumer's namespace. Its preferred
+            # source alias may differ, and a nested bind can shadow the shared tree.
+            reachable = False
+            blocked = []
+            for depth, visible in targets:
+                actual = self.locate(consumer, visible)
+                if len(actual) != 1:
+                    return "unverified"
+                if actual != destination:
+                    # A more specific bind hides this library alias. No link starts here.
+                    continue
+                projected = _normalize(visible.parent.joinpath(*relative))
+                reached = self.locate(consumer, projected)
+                if len(reached) > 1:
+                    return "unverified"
+                accessible = reached == origin
+                if not accessible and isinstance(projected, PureWindowsPath):
+                    # Reverse translation can carry Windows casing into a POSIX coordinate.
+                    # Compare the visible spelling, then rule out an overriding bind.
+                    accessible = any(alias == projected and self.locate(consumer, alias) == origin
+                                     for _, alias in self._projections(origin, consumer))
+                if accessible:
+                    reachable = True
+                else:
+                    blocked.append((depth, visible))
+            # Conflicting results or equally preferred failing views are inconclusive.
+            if reachable and not blocked:
+                return "same_layout"
+            if not reachable and len(self._preferred(blocked)) == 1:
+                return "unreachable_source"
+            return "unverified"
+
         views = {}
         for consumer in consumers:
-            visible_target = self._translate("mediaagent", absolute(str(target)), consumer)
-            visible_source = self._translate("mediaagent", absolute(str(source)), consumer)
-            if visible_target is None:
-                continue
-            projected = visible_target.parent.joinpath(*Path(relative).parts)
-            normalized = _normalize(projected)
-            views[consumer] = "same_layout" if normalized == visible_source else "unreachable_source"
+            targets = self._projections(destination, consumer)
+            if targets:
+                views[consumer] = layout(consumer, targets)
         return {"hardlink": hardlink, "symlink_in_consumer": "unverified" if not views else views}
 
 

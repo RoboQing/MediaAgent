@@ -26,7 +26,7 @@ from urllib.request import OpenerDirector
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-from .guide_demo import ANSWER, FILES, MODEL, MODEL_URL, demo, fail_scrape, seed_reviews
+from .guide_demo import ANSWER, FILES, MODEL, MODEL_URL, NAS_DOWNLOADS, NAS_MEDIA, demo, fail_scrape, seed_reviews
 from .live_server import live_server, startup_code
 
 TESTS = Path(__file__).resolve().parents[1]
@@ -45,6 +45,14 @@ class Guide:
     def button(self, name):
         return self.page.get_by_role("button", name=name, exact=True)
 
+    def check_paths(self, name):
+        visible = self.page.locator("body").inner_text()
+        values = self.page.locator('input:visible:not([type=password]), textarea:visible').evaluate_all(
+            "fields => fields.map(field => field.value)")
+        for text in [visible, *values]:
+            for private in ("guide-nas-", str(self.directory.parent), "guide-admin-password", "guide-model-key", "first-password"):
+                assert private not in text, name
+
     def shot(self, name, subject, *, center=False):
         expect(subject).to_be_visible()
         if center:
@@ -53,6 +61,7 @@ class Guide:
             subject.scroll_into_view_if_needed()
         expect(subject).to_be_in_viewport()
         self.page.mouse.move(0, 0)
+        self.check_paths(name)
         raw = self.page.screenshot(animations="disabled", caret="hide")
         with Image.open(io.BytesIO(raw)) as original:
             assert original.size == (1440, 900)
@@ -85,11 +94,19 @@ class Guide:
 
         self.button("选择文件夹").click()
         dialog = page.get_by_role("dialog", name="选择文件夹")
-        dialog.get_by_role("button", name=str(library)).click()
+        expect(dialog.get_by_role("button", name=NAS_DOWNLOADS)).to_be_visible()
+        dialog.get_by_role("button", name=NAS_MEDIA).click()
+        dialog.get_by_role("button", name="电影").click()
+        dialog.get_by_role("button", name="已有电影 (2018)").click()
+        expect(dialog.get_by_text("已有电影.mkv", exact=True)).to_be_visible()
+        self.check_paths("folder preview")
+        dialog.get_by_role("button", name=NAS_MEDIA, exact=True).click()
         dialog.get_by_role("button", name="选择此文件夹").click()
         form = page.get_by_role("form", name="媒体库")
+        expect(form.get_by_text(NAS_MEDIA, exact=True)).to_be_visible()
         expect(form.get_by_text("检测到 1 部电影")).to_be_visible()
-        self.shot("03-library", form.get_by_text("检测到 1 部剧集"), center=True)
+        expect(form.get_by_text("检测到 1 部剧集")).to_be_visible()
+        self.shot("03-library", form.get_by_role("textbox", name="名称 剧集"), center=True)
         mode = form.get_by_role("group", name="整理方式")
         mounts = [{"path": str(path), "id": str(n), "filesystem": "ext4"}
                   for n, path in enumerate((downloads, library), 1)]
@@ -98,7 +115,8 @@ class Guide:
             expect(form.locator(".link-result")).to_contain_text("✗")
             layout = form.locator("details").filter(has_text="共享上级文件夹的设置示例")
             layout.get_by_text("技术详情", exact=True).click()
-            self.shot("04-separate-mounts", layout, center=True)
+            expect(form.locator(".link-result")).to_contain_text(f"{NAS_DOWNLOADS} 与 {NAS_MEDIA}")
+            self.shot("04-separate-mounts", form.locator(".link-result"), center=True)
         mode.get_by_role("radio", name=re.compile("^软链接")).check()
         self.button("保存并检查").click()
         expect(form.get_by_text("媒体库已保存，可以写入。")).to_be_visible()
@@ -108,13 +126,17 @@ class Guide:
         expect(row).to_contain_text("需要登录")
         row.click()
         form = page.get_by_role("form", name="qBittorrent 连接设置")
+        self.button("测试并保存").evaluate("el => el.scrollIntoView({block:'end', behavior:'instant'})")
+        expect(self.button("让 AI 帮我设置")).to_be_in_viewport()
         self.shot("05-downloader-login", form.get_by_label("密码", exact=True))
         form.get_by_label("用户名").fill("operator")
         form.get_by_label("密码", exact=True).fill("first-password")
         self.button("测试并保存").click()
         expect(row).to_contain_text("已连接")
         folders = page.locator('[aria-label="下载文件夹"]')
-        expect(folders).to_contain_text(str(downloads))
+        expect(folders).to_contain_text("qBittorrent 把文件下载到 /downloads")
+        expect(folders).to_contain_text(NAS_DOWNLOADS)
+        expect(self.button("设为下载目录")).to_be_enabled()
         self.shot("06-download-paths", page.get_by_role("listitem").filter(has=row), center=True)
         self.button("设为下载目录").click()
         expect(folders).to_contain_text("已是下载目录")
@@ -123,24 +145,33 @@ class Guide:
         practice.check()
         self.shot("07-approval-mode", practice)
         self.button("保存并完成").click()
-        expect(page.get_by_role("heading", name="工作台", exact=True)).to_be_visible()
+        expect(page.get_by_role("heading", name="首页", exact=True)).to_be_visible()
+        expect(page.get_by_role("heading", name="最近完成", exact=True)).to_be_visible()
+        self.check_paths("saved storage")
 
     def review(self, service):
         page = self.page
-        jobs = seed_reviews(service)
+        seed_reviews(service)
         page.goto("/#/workbench/pending")
-        expect(page.get_by_role("row").filter(has_text="沙丘")).to_contain_text("需要你确认")
-        self.shot("08-pending", page.get_by_role("table", name="整理任务"), center=True)
-        page.goto("/#/workbench/jobs/" + jobs[FILES[1]])
+        tasks = page.get_by_role("group", name="整理任务")
+        movie = tasks.get_by_role("article").filter(has_text="沙丘")
+        expect(movie.get_by_role("button", name="修正识别")).to_be_visible()
+        self.shot("08-pending", tasks, center=True)
+        movie.get_by_role("link", name="查看完整任务").click()
         table = page.get_by_role("table", name="文件清单")
-        self.shot("09-recognition", table.get_by_role("button", name="确认识别"), center=True)
-        self.button("改为其他影片").click()
+        correct = table.get_by_role("button", name="修正识别")
+        expect(correct).to_be_visible()
+        table.evaluate("el => el.scrollIntoView({block:'end', behavior:'instant'})")
+        self.shot("09-recognition", correct)
+        correct.click()
         page.get_by_label("搜索片名").fill("沙丘")
         self.button("搜索").click()
-        results = page.get_by_role("list", name="搜索结果")
-        expect(results.get_by_role("button")).to_have_count(4)
+        results = page.get_by_role("group", name="搜索结果")
+        expect(results.get_by_role("radio")).to_have_count(4)
+        results.get_by_role("radio", name=re.compile("2021")).click()
+        expect(page.get_by_role("dialog")).to_contain_text("电影/沙丘 (2021)/沙丘 (2021).mkv")
+        expect(self.button("保存识别结果")).to_be_enabled()
         self.shot("10-movie-search", results, center=True)
-        results.get_by_role("button", name=re.compile("2021")).click()
         self.button("保存识别结果").click()
         expect(self.button("按此方案正式整理")).to_be_visible()
         self.shot("11-approved", page.get_by_text("演练完成：如果正式整理，将会这样放置", exact=True))
@@ -148,6 +179,8 @@ class Guide:
         page.goto("/#/workbench/jobs/" + job)
         explanation = page.get_by_role("region", name="问题说明")
         expect(explanation).to_contain_text("等待刮削已达到设定时限")
+        expect(explanation).to_contain_text("资料文件（NFO）")
+        expect(explanation).to_contain_text(f"{NAS_MEDIA}/电影")
         expect(explanation.get_by_role("link", name="TMM 数据源设置")).to_be_visible()
         skip = self.button("跳过刮削，继续")
         title = page.get_by_role("heading", name="盗梦空间 (2010)", exact=True)
@@ -172,11 +205,23 @@ class Guide:
             nav.get_by_role("link", name=name, exact=True).click()
             expect(page.get_by_role("heading", name=name, exact=True)).to_be_visible()
             if name == "媒体库":
-                expect(subject.locator("code")).to_contain_text("downloads")
+                expect(subject.locator("code")).to_have_text(NAS_DOWNLOADS)
+                expect(subject.get_by_text(NAS_MEDIA, exact=True)).to_be_visible()
                 expect(page.get_by_text("检测到 1 部剧集")).to_be_visible()
                 expect(page.get_by_role("combobox", name="Plex 分区 电影")).to_be_enabled()
             self.shot(filename, subject)
+            if name == "媒体库":
+                page.get_by_text("高级 · 挂载详情", exact=True).click()
+                snippet = page.get_by_role("textbox", name="Compose 挂载片段")
+                expect(snippet).to_have_value(re.compile(f'target: "{NAS_MEDIA}"'))
+                self.check_paths("Compose mounts")
             page.get_by_role("link", name="设置总览").click()
+        nav.get_by_role("link", name="下载器", exact=True).click()
+        page.get_by_text("高级 · 手动路径映射", exact=True).click()
+        self.button("自动检测路径映射").click()
+        report = page.get_by_role("group", name="路径映射检测结果")
+        expect(report).to_contain_text(f"/downloads/{FILES[0]} → {NAS_DOWNLOADS}/{FILES[0]}")
+        self.check_paths("mapping example")
         page.get_by_role("link", name="对话", exact=True).click()
         message = page.get_by_role("textbox", name="消息", exact=True)
         expect(message).to_be_editable()
@@ -226,6 +271,7 @@ def capture(staging, root):
         page.goto("/")
         guide = Guide(page, staging)
         guide.setup(code, library, downloads)
+        assert service.config.library == library and service.config.roots["downloads"] == downloads
         guide.review(service)
         guide.settings_and_chat(service)
         guide.access(origin)

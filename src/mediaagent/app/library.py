@@ -15,10 +15,11 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 from ..config.catalog import SETTINGS_CATALOG
-from ..config.libraries import PLEX_TYPES, default_sections, owner_for, requires_legacy_routing
+from ..config.libraries import PLEX_TYPES, owner_for, requires_legacy_routing
 from .explanations import TASK_MESSAGES, explain
-from .inspection import PLEX_INDEX_MATCH, section_roots
+from .inspection import PLEX_INDEX_MATCH, accepts_plex_root, plex_mapped, plex_projection, section_roots
 from ..paths.topology import absolute
+from ..jobs.job_steps import policy_changed
 from ..domain import LinkItem, VIDEO
 from ..paths.directories import open_directory
 from ..paths.validation import relative
@@ -41,7 +42,7 @@ TMM_PATH_MESSAGE = TASK_MESSAGES["tmmFailure"]
 
 @dataclass
 class SectionProbe:
-    matching_roots: list[str]
+    matching_roots: list[str | None]
     missing: set[str]
     complete: bool
 
@@ -184,7 +185,7 @@ class LibraryService:
 
     def _check_plan_policy(self, plan_id):
         self.executor.check_configuration()
-        if self.store.plan(plan_id)["policy"] != self.config.policy_version:
+        if policy_changed(self.store.plan(plan_id), self.config):
             raise AgentError("policy_changed", "Plan policy has changed. Generate a plan with the current configuration.")
 
     @capability('read', audiences=('mcp',))
@@ -316,10 +317,10 @@ class LibraryService:
                 catalog = self.list_plex_sections()
             except (AgentError, OSError):
                 return locations
-            sections = {str(row["id"]): row["locations"] for row in catalog["sections"]}
+            sections = {row["id"]: row["locations"] for row in catalog["sections"]}
             for entry in folders.values():
                 match = catalog["libraries"].get(entry["name"], {})
-                locations["plex"].extend(sections.get(str(match.get("section")), []))
+                locations["plex"].extend(sections.get(match.get("section"), []))
         return locations
 
     def _organized_videos(self, item=None):
@@ -589,47 +590,60 @@ class LibraryService:
     def _plex_plan_items(self, plan_id):
         items = self._verified_organization(plan_id)["items"]
         libraries = self.config.layout["libraries"]
-        catalog = self.list_plex_sections()
+        catalog, owners = self.plex_catalog(full=True)
         matches = catalog["libraries"]
-        available = {int(row["id"]) for row in catalog["sections"]}
         # A retained untyped or mixed destination has no single typed library row.
         legacy = self.config.data.get("destinations", []) if requires_legacy_routing(self.config.data) else []
-        defaults = default_sections(self.config.layout)
         groups, skipped = defaultdict(list), set()
         for item in items:
+            kind = item["type"]
             row = owner_for(item["target"], libraries)
-            name = row["name"] if row else None
-            match = matches.get(name) or {}
-            section = match.get("section")
-            folder = row["folder"] if row and row["type"] == item["type"] else None
-            manual = bool(match.get("manual"))
+            name = row["name"] if row and row["type"] == kind else None
+            folder = row["folder"] if name else None
             legacy_folder = next((rule["path"] for rule in legacy if item["target"].startswith(rule["path"] + "/")
-                                  and rule.get("type", item["type"]) == item["type"]), None)
-            if legacy_folder:
-                explicit = row.get("plex_section") if folder else None
-                section = explicit or defaults.get(item["type"])
+                                  and rule.get("type", kind) == kind), None)
+            choice = name
+            if legacy_folder and not name:
+                # A mixed destination inherits the actual type's explicit choice, never its folder evidence.
+                choice = self.config.layout["defaults"][kind]
                 folder = legacy_folder
-                manual = section is not None
-            if section in available:
-                groups[name, folder, item["type"], section, match.get("visible_root"), manual].append(item)
+            match = matches.get(choice, {})
+            manual = match.get("manual", False)
+            section = match.get("section") if name or manual else None
+            if choice in catalog["omitted"] or choice in catalog["saved"] and not manual:
+                skipped.add(choice)
+                continue
+            # A nested mount may route a file outside its library's projected folder.
+            nested = None
+            if not manual and self.config.path_space.has_view("plex"):
+                target = plex_projection(self.config, item["target"])
+                base = plex_projection(self.config, folder) if folder else None
+                if target is None or folder and base is None:
+                    skipped.add(choice or kind)
+                    continue
+                if base and target != base / Path(item["target"]).relative_to(folder):
+                    nested = target.parent
+                    section = None
+            if section:
+                groups[name, folder, kind, section, match.get("visible_root"), manual, None].append(item)
             elif not catalog["complete"]:
                 raise AgentError("remote_error", TASK_MESSAGES["incompleteSections"])
-            elif any(s["type"] == PLEX_TYPES[item["type"]] for s in catalog["sections"]):
-                groups[name, folder, item["type"], None, None, False].append(item)
+            elif any(row["type"] == PLEX_TYPES[kind] for row in catalog["sections"]):
+                groups[name, folder, kind, None, None, False, nested].append(item)
             else:
-                skipped.add(name or item["type"])
-        return catalog, groups, sorted(skipped)
+                skipped.add(choice or kind)
+        return catalog, groups, sorted(skipped), owners
 
     @capability('mutate')
     def refresh_library(self, plan_id: str):
         with self.store.lock():
-            catalog, groups, skipped = self._plex_plan_items(plan_id)
+            catalog, groups, skipped, _ = self._plex_plan_items(plan_id)
             sections = set()
-            for _, _, kind, section, _, _ in groups:
+            for _, _, kind, section, *_ in groups:
                 if section is not None:
                     sections.add(section)
                 else:
-                    sections.update(int(s["id"]) for s in catalog["sections"] if s["type"] == PLEX_TYPES[kind])
+                    sections.update(s["id"] for s in catalog["sections"] if s["type"] == PLEX_TYPES[kind])
             if sections:
                 self.config.require("refresh_plex")
                 adapter = self.plex_adapter()
@@ -643,13 +657,18 @@ class LibraryService:
                                                  self.config.path_space)
         return adapter.verify(section, items, self.files.root("library"))
 
-    def _indexed_section_matches(self, section, kind, folder, items):
+    def _indexed_section_matches(self, section, kind, folder, items, owners):
         # The local journal already checked each target, including links back into a download directory.
         # Match complete relative paths and byte sizes, then check the media identities in Plex.
         wanted = {item["target"]: item["fingerprint"][2] for item in items if Path(item["target"]).suffix.lower() in VIDEO}
         if not wanted:
             return SectionProbe([], set(), False)
-        index = self.plex_adapter().indexed_files(kind, int(section["id"]))
+        videos = [{**item, "plex_expected_bytes": wanted[item["target"]]} for item in items if item["target"] in wanted]
+        if plex_mapped(self.config):
+            # The adapter projects each actual file, including nested mounts. Never infer a replacement root.
+            missing = self._verify_section(section["id"], videos, None)
+            return SectionProbe([] if missing else [None], set(missing), True)
+        index = self.plex_adapter().indexed_files(kind, section["id"])
         roots = set()
         if index.sensitive:
             return SectionProbe([], set(wanted), False)
@@ -662,11 +681,11 @@ class LibraryService:
         # An indexed file can supply a prefix even when the section advertises a parent directory.
         if folder:
             roots.update(section_roots(section, folder))
-        videos = [{**item, "plex_expected_bytes": wanted[item["target"]]} for item in items if item["target"] in wanted]
+            roots = {root for root in roots if accepts_plex_root(self.config, folder, root, owners)}
         missing = set(wanted)
         matching_roots = []
         for root in sorted(roots):
-            absent = self._verify_section(int(section["id"]), videos, root)
+            absent = self._verify_section(section["id"], videos, root)
             missing.intersection_update(absent)
             if not absent:
                 matching_roots.append(root)
@@ -674,10 +693,10 @@ class LibraryService:
 
     @capability('read', audiences=('mcp',))
     def verify_library(self, plan_id: str):
-        catalog, groups, skipped = self._plex_plan_items(plan_id)
+        catalog, groups, skipped, owners = self._plex_plan_items(plan_id)
         missing, confirmed, pending = [], {}, set()
-        sections = {int(row["id"]): row for row in catalog["sections"]}
-        for (name, folder, kind, section, root, manual), group in groups.items():
+        sections = {row["id"]: row for row in catalog["sections"]}
+        for (name, folder, kind, section, root, manual, nested), group in groups.items():
             if section is not None:
                 if manual:
                     locations = sections[section]["locations"]
@@ -691,21 +710,21 @@ class LibraryService:
                         continue
                 else:
                     absent = self._verify_section(section, group, root)
-                    if absent and folder:
+                    if absent and folder and not plex_mapped(self.config):
                         unchecked = [item for item in group if item["target"] in absent]
-                        probe = self._indexed_section_matches(sections[section], kind, folder, unchecked)
+                        probe = self._indexed_section_matches(sections[section], kind, folder, unchecked, owners)
                         absent = [target for target in absent if target in probe.missing]
                 missing.extend(absent)
                 continue
-            probes = [(row, self._indexed_section_matches(row, kind, folder, group))
+            probes = [(row, self._indexed_section_matches(row, kind, folder, group, owners))
                       for row in sections.values() if row["type"] == PLEX_TYPES[kind]]
             hits = [(row, probe) for row, probe in probes if not probe.missing]
             if not hits:
                 missing.extend(item["target"] for item in group if Path(item["target"]).suffix.lower() in VIDEO)
-            elif len(hits) == 1 and name and folder and all(probe.complete for _, probe in probes):
+            elif len(hits) == 1 and name and folder and not nested and all(probe.complete for _, probe in probes):
                 row, probe = hits[0]
                 if len(probe.matching_roots) == 1:
-                    confirmed[name] = {"stamp": catalog["stamp"], "match": {"section": int(row["id"]),
+                    confirmed[name] = {"stamp": catalog["stamp"], "match": {"section": row["id"],
                                        "title": row["title"], "visible_root": probe.matching_roots[0], "indexed": True,
                                        "manual": False, "mismatch": False}}
         return {"verified": not (skipped or missing or pending), "missing": missing, "skipped": skipped,

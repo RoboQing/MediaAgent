@@ -5,7 +5,9 @@ causes and how to fix it, and names the settings page and field when the fix is 
 JSON records; these texts are only added beside them.
 """
 
+import json
 import re
+import shlex
 from pathlib import Path
 
 from ..config.catalog import SETTINGS_CATALOG, display, key_parts, lookup, setting_label, setting_page
@@ -14,6 +16,7 @@ from ..errors import ErrorCode
 
 # The settings UI imports the same labels and field-to-page sections from this catalog.
 TASK_MESSAGES = SETTINGS_CATALOG["taskMessages"]
+HEALTH_MESSAGES = SETTINGS_CATALOG["healthMessages"]
 SETTINGS_PAGES = SETTINGS_CATALOG["settingsPages"]
 HOST_ACCESS = SETTINGS_CATALOG["hostAccess"]
 
@@ -77,6 +80,60 @@ def web_change_note(key, row, writable, data):
 
 def field_location(field):
     return setting_page(field), setting_label(field)
+
+
+def explain_health(row, cli="mediaagent", space=None):
+    """Attach the same diagnosis, settings location and shell-safe commands for both interfaces."""
+    def command(*args):
+        return cli + " " + shlex.join(args)
+
+    def show_views(service):
+        if space:
+            for mount in space.mounts:
+                if mount.service == service:
+                    for key in ("path", "visible"):
+                        view = display(("pathspace", "storages", mount.storage, "views", service, key))
+                        if view != field:
+                            commands.append(command("config", "show", view))
+
+    code, advice = row["code"], row["advice"]
+    field = row["settings"]["field"]
+    page, breadcrumb = field_location(field)
+    commands = [command("config", "show", field)]
+    example = HEALTH_MESSAGES["examplePath"]
+    note = HEALTH_MESSAGES["cliNotes"].get(advice)
+    if advice in {"deployment_pathspace", "separate_pathspace_root"}:
+        breadcrumb = breadcrumb.rpartition(" → ")[0] + " → " + HEALTH_MESSAGES["deploymentSection"]
+    if code == "qbittorrent_path":
+        instance = row["instance"]
+        subject = f"{instance} · {row['remote']}" if row.get("remote") else instance
+        if advice == "deployment_pathspace":
+            show_views("qbit." + instance)
+        else:
+            prefix, _, label = breadcrumb.rpartition(" → ")
+            breadcrumb = f"{prefix} → {instance} → {label}"
+        check = HEALTH_MESSAGES["checks"][row["evidence"]]
+        commands.append(command("services", "detect-paths", "qbittorrent." + instance, "--folders"))
+        if advice == "configure_mapping" and row.get("remote"):
+            commands.append(command("services", "adopt-download-folder", example, "--instance=" + instance,
+                                    "--remote", row["remote"]))
+        elif advice == "merge_duplicate_mappings":
+            commands.append(command("config", "set", field, HEALTH_MESSAGES["mappingPlaceholder"]))
+    else:
+        subject = row["source"] + (" → " + row["library"] if row["library"] else "")
+        check = HEALTH_MESSAGES["checks"][code]
+        if code == "hardlink_cross_mount":
+            commands.append(command("config", "set", "library.link_mode", "symlink"))
+        elif code == "plex_unreachable_source":
+            commands.append(command("config", "show", "path_evidence.mounts"))
+            show_views("plex")
+            commands.append(command("services", "detect-paths", "plex"))
+        elif advice == "separate_download_directory":
+            commands.append(command("config", "set", field, json.dumps(example, ensure_ascii=False)))
+    return {**row, **check, "subject_text": subject, "impact": check["impact"].format(**row),
+            "fix": HEALTH_MESSAGES["fixes"][advice],
+            "settings": {"page": page, "field": field, "label": SETTINGS_PAGES[page], "breadcrumb": breadcrumb},
+            "commands": commands, "cli_note": note}
 
 
 LINK_MODE_PAGE, LINK_MODE_LOCATION = field_location("library.link_mode")
@@ -206,6 +263,16 @@ def work_title(item):
     original = aliases[0] if aliases and isinstance(aliases[0], str) else None
     name = item["title"] + (" " + original if original and original != item["title"] else "")
     return name + (f" ({item['year']})" if item.get("year") else "")
+
+
+def file_title(item, path):
+    title = work_title(item) or Path(path).name
+    if item and item.get("season") is not None and item.get("episodes"):
+        episodes = "-".join(str(n) for n in item["episodes"])
+        title += f" · S{item['season']}E{episodes}"
+    if item and item.get("edition"):
+        title += f" · {item['edition']}"
+    return title
 
 
 def job_title(job, plan=None, decision=None):

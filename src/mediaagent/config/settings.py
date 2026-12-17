@@ -393,6 +393,12 @@ class Config:
             kind, settings = item["kind"], item["settings"]
             if kind == "qbittorrent":
                 data.setdefault(kind, {})[item["name"]] = settings
+            elif kind == "tmdb":
+                # A connection proposal replaces only the endpoint and authentication.
+                section = data.setdefault(kind, {})
+                for key in ("url", "url_env", "token_file", "token_env"):
+                    section.pop(key, None)
+                section.update(settings)
             elif kind == "storage":
                 data["sources"] = settings["sources"]
                 data["library"] = {**data.get("library", {}), "path": settings["library"]}
@@ -604,6 +610,13 @@ class Config:
                 raise AgentError("configuration", "automation.triggers uses an unknown source or downloader")
         if any("source" in rule and rule["source"] not in self.roots for rule in self.destinations):
             raise AgentError("configuration", "destinations uses an unknown source")
+
+    def download_path_mode(self, instance):
+        if self.path_space.has_view("qbit." + instance):
+            return "pathspace"
+        if self.data.get("qbittorrent", {}).get(instance, {}).get("mappings"):
+            return "mappings"
+        return None
 
     def require(self, permission):
         if self.mode == "consult" or self.permissions.get(permission) is not True:

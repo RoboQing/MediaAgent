@@ -9,7 +9,7 @@ from .nfo import seed_nfo
 from ..config.file_service import SNAPSHOT
 from ..errors import AgentError, HardlinkCrossMount
 from ..paths import topology
-from ..domain import VIDEO, LinkItem, LinkPlan
+from ..domain import VIDEO, LinkItem, LinkPlan, Placement, valid_journal
 from .duplicates import validate_additions
 from .files import fingerprint
 from .subtitles import MAX_SUBTITLE, TEXT, language as subtitle_language
@@ -246,10 +246,13 @@ class Executor:
                 continue
         return record
 
-    def validate(self, plan, preview=False, full_scan=False):
+    def validate(self, plan, preview=False, full_scan=False, *, listing=None):
         plan = self.link_plan(plan)
         if plan.status in {"rolling_back", "rolled_back"}:
             raise AgentError("invalid_state", "Plan is already being rolled back")
+        library = self.files.root("library") if plan.items else None
+        if not valid_journal(plan.status, len(plan.items), plan.operations):
+            raise AgentError("target_changed", "Inconsistent link journal")
         for ref in plan.ignored_sources:
             try:
                 path = self.files.file(self.files.root(ref.root), ref.path)
@@ -263,13 +266,14 @@ class Executor:
         keys = set()
         videos, additions = [], []
         conflicts = {}
+        sources = [(item.root, item.source) for item in plan.items] if plan.kind == "organization" else []
+        prior = self.placements(sources, exclude_plan=plan.id)
         mount_warning = None
-        library = self.files.root("library") if plan.items else None
         mounts = topology.local_mounts() if any(item.mode == "hardlink" for item in plan.items) else []
         for ordinal, item in enumerate(plan.items):
             key = item.target.casefold()
             if key in keys:
-                raise AgentError("target_conflict", "Multiple sources map to the same target")
+                raise AgentError("target_conflict", f"多个文件对应同一个目标，请核对识别结果：{item.target}")
             keys.add(key)
             try:
                 operation, desired = self.inspect(plan, ordinal, item)
@@ -279,6 +283,14 @@ class Executor:
                     raise
                 conflicts[item.target] = [item.target]
                 continue
+            if plan.kind == "organization":
+                if plan.operations.get(ordinal) == "preexisting" and not desired:
+                    raise AgentError("target_changed", f"Recorded link changed: {item.target}")
+                if not desired and (placement := prior.get((item.root, item.source))):
+                    if placement.state == "uncertain" and not preview:
+                        raise AgentError("target_changed", f"Cannot verify prior placement: {placement.target}")
+                    conflicts[item.target] = [placement.target]
+                    continue
             try:
                 self.check_hardlink_mount(operation, desired, mounts)
             except HardlinkCrossMount as exc:
@@ -293,7 +305,7 @@ class Executor:
             parts = key.split("/")
             if any("/".join(parts[:index]) in keys for index in range(1, len(parts))):
                 raise AgentError("target_conflict", "One target is another target's parent")
-        for target, paths in validate_additions(library, videos, additions, self.store, full_scan).items():
+        for target, paths in validate_additions(library, videos, additions, self.store, full_scan, listing).items():
             conflicts[target.relative_to(library).as_posix()] = sorted(path.relative_to(library).as_posix() for path in paths)
         if conflicts and not preview:
             target, paths = next(iter(conflicts.items()))
@@ -323,8 +335,8 @@ class Executor:
                 operation, desired = self.inspect(plan, ordinal, item)
                 state = plan.operations.get(ordinal)
                 if desired:
-                    self.store.mark(plan_id, "applied" if state in {"applying", "applied"}
-                                    else "preexisting", ordinal)
+                    created = state == "applied" or state == "applying" and isinstance(operation, ConvertLink)
+                    self.store.mark(plan_id, "applied" if created else "preexisting", ordinal)
                     continue
                 if automatic and operation.safety != Safety.CREATE:
                     raise AgentError("permission_denied", "Explicit apply is required")
@@ -340,27 +352,52 @@ class Executor:
             self.store.mark(plan_id, "applied")
         return self.store.plan(plan_id)
 
+    def item_placement(self, item, state, storage):
+        if storage != self.config.storage_version or state not in {"applied", "preexisting", "reverted"}:
+            return "uncertain"
+        try:
+            link = LinkItem.from_record(item)
+            library = self.files.root("library")
+            if state == "reverted":
+                if self.files.organized_link_matches(library, link) is None:
+                    return "absent"
+            elif self.files.organized_link_matches(library, link, self.files.source(link)):
+                return "placed"
+        except (AgentError, OSError, KeyError):
+            pass
+        return "uncertain"
+
+    def placements(self, sources, exclude_plan=None, *, with_times=False, check=None):
+        """Any uncertain operation blocks placement, even alongside a verified link."""
+        keys = set(sources)
+        check = check or self.placement_lookup(keys, exclude_plan, with_times=with_times)
+        return {key: result for key in keys if (result := check(key))}
+
+    def placement_lookup(self, sources, exclude_plan=None, *, with_times=False):
+        """Scan the journal once, then check disk only for the sources the caller needs."""
+        checks = {}
+        for keys, *attempt in self.store.link_operations(sources, exclude_plan, with_times=with_times):
+            for key in keys:
+                checks.setdefault(key, []).append(attempt)
+
+        def check(key):
+            result = None
+            for item, state, storage, job, at in checks.get(key, ()):
+                evidence = self.item_placement(item, state, storage)
+                if evidence == "absent":
+                    continue
+                if not result or evidence == "uncertain":
+                    result = Placement(evidence, item["target"], job, item=item, at=at)
+            return result
+
+        return check
+
     def has_placement(self, record):
-        """Include a link created just before an interrupted operation could record success."""
         if record.get("blocking_plan"):
             record = self.store.plan(record["blocking_plan"])
-        return any(self.item_placed(record, ordinal) for ordinal in record["operations"])
-
-    def item_placed(self, record, ordinal):
-        state = record["operations"].get(ordinal)
-        if state != "applying":
-            return state in {"applied", "reverting"}
-        if record.get("storage") and record["storage"] != self.config.storage_version:
-            return True
-        try:
-            target = self.files.path(self.files.root("library"), record["items"][ordinal]["target"])
-            target.lstat()
-        except FileNotFoundError:
+        if record["status"] in {"ready", "stale"} and not record["operations"]:
             return False
-        except (AgentError, OSError):
-            # An unavailable mount cannot establish that an interrupted write never happened.
-            return True
-        return True
+        return bool(self.placements((item["root"], item["source"]) for item in record["items"]))
 
     def _rollback_entry(self, library, link, kind):
         path = link.target.relative_to(library).as_posix()
@@ -392,20 +429,23 @@ class Executor:
                 raise AgentError("temporary_conflict", f"Unexpected recovery file: {recovery.target}")
         return entries
 
-    def _rollback_work(self, record, plan):
+    def _rollback_work(self, record, plan, superseded):
         if plan.status == "rolled_back":
             return
         for seed in self.rollback_seeds(record):
             yield None, None, seed
         for ordinal, state in sorted(plan.operations.items(), reverse=True):
-            if state in {"applying", "applied", "reverting"}:
+            if state in {"applying", "applied", "reverting"} and ordinal not in superseded:
                 yield ordinal, state, plan.items[ordinal]
 
     def _inspect_rollback(self, library, plan, ordinal, state, item):
         if ordinal is None:
             operation = item  # Seed sidecar.
         else:
-            if plan.kind == "organization" and state in {"applying", "reverting"}:
+            if plan.kind == "organization" and state == "applying":
+                # Intent alone does not prove this plan created the link.
+                return None, []
+            if plan.kind == "organization" and state == "reverting":
                 target = self.files.path(library, item.target)
                 try:
                     target.lstat()
@@ -438,9 +478,12 @@ class Executor:
                 raise AgentError("invalid_state", "Only the executing job can roll back this plan")
             library = self.files.root("library")
             changed = AgentError("rollback_changed", "Rollback targets changed. Preview the rollback again.")
+            if not valid_journal(plan.status, len(plan.items), plan.operations):
+                raise changed
             try:
+                superseded = self.store.later_link_targets(plan.id)
                 work = [(ordinal, state, item, *self._inspect_rollback(library, plan, ordinal, state, item))
-                        for ordinal, state, item in self._rollback_work(record, plan)]
+                        for ordinal, state, item in self._rollback_work(record, plan, superseded)]
             except (AgentError, FileNotFoundError) as exc:
                 if preview:
                     raise
@@ -477,8 +520,10 @@ class Executor:
             if record["executing_job"] and plan.kind == "organization":
                 self.store.remember(confirmation, {entry["path"]: entry for entry in targets})
             self.store.mark(plan_id, "rolling_back")
+            for ordinal in superseded:
+                self.store.mark(plan_id, "preexisting", ordinal)
             for ordinal, state, item, operation, entries in work:
-                if ordinal is not None:
+                if ordinal is not None and entries:
                     self.store.mark(plan_id, "reverting", ordinal)
                 check(ordinal, state, item, entries)
                 if entries:

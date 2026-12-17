@@ -47,12 +47,16 @@ COMMAND_DESCRIPTIONS = {
     "library remove": "移除未被引用的媒体库，保留已有文件。",
     "library set-default": "设为该内容类型的默认媒体库。",
     "preview-subtitles": "核对字幕整理方案的目标状态并返回确认摘要。",
-    "download-files": "列出关联任务（最新在前）及其状态与策略。列出下载文件并核对已配置的路径映射和大小。",
+    "download-files": "先用 `mediaagent call list_downloads --args '{\"instance\":\"nas\"}'` 查找下载，"
+                      "再用 `mediaagent download-files INSTANCE HASH` 分页核对文件和关联任务（最新在前）。"
+                      "每页都显示整次下载中已整理、剩余和需核对的视频数。需核对的视频已计入剩余数。"
+                      "核对剩余视频、配套字幕和原任务的审批方式后，按清单给出的命令同时传入 `--organize INDEX` 和 "
+                      "`--review-version VERSION`，创建单独的整理任务或查看已有任务。",
     "list-uploads": "分页列出暂存附件、关联记录和身份摘要。",
     "discard-upload": "传入暂存附件路径和已核对的身份摘要，移除该附件。",
     "services": "管理服务连接。",
     "services confirm-tmm-path": "验证已保存的 TMM 路径，或通过 --movie、--tv 指定数据源。--clear 恢复扫描所有数据源。",
-    "services test-scrape": "测试 TMM 能否刮削已整理的视频。--item 接受媒体库相对路径。未生成 NFO 或服务不可用时以状态码 1 退出。",
+    "services test-scrape": "测试 TMM 能否刮削已整理的视频。--item 接受媒体库相对路径。未生成资料文件（NFO）或服务不可用时以状态码 1 退出。",
     "services detect-paths": "检测 plex 的媒体库根或 qbittorrent.<实例名> 的路径映射。Plex 按已收录文件的路径和大小核对媒体库根。加 --apply 保存可信且无冲突的建议。替换可疑映射，或用更长的前缀改变已有文件的解析路径，还需 --replace-suspect。",
     "services detect": "检测已配置的服务，并在默认地址查找本地 qBittorrent、TMM 和 Plex。检测不会保存配置。",
     "services adopt-download-folder": "添加 MediaAgent 可见的待整理文件夹。加 --instance 名称 --remote 下载位置可同时保存 qBittorrent 的路径对应关系。先用 services detect-paths qbittorrent.名称 --folders 查看两个程序看到的位置。",
@@ -76,13 +80,13 @@ COMMAND_DESCRIPTIONS = {
     "credentials set": "用于 qBittorrent 实例、HTTP 模式的 TMM、Plex、TMDB 或资源源。模型凭据使用 model 和后端名称。其他单实例名称为 default。终端隐藏输入，管道按字段顺序每行读取一个值。重复 --field 可只更换指定字段。验证通过后切换引用，历史可撤回。",
     "config unset": "从文件中删除指定的键，恢复其默认行为。",
     "config check": "校验文件，显示错误位置。配置无效时返回非零退出码。",
-    "config history": "按时间倒序查看配置变更，--limit 指定条数，--offset 跳过已读条目。",
+    "config history": "按时间倒序查看设置项、变更前后的值和记录编号。凭据只显示当时的设置状态。--limit 指定条数，--offset 跳过已读条目。",
     "config revert": "撤回指定历史记录。相关键已变化时返回 configuration_changed。",
     "apply": "执行已审阅的整理或链接转换方案。",
     "attach-subtitle": "已弃用，请改用 mediaagent upload。仍可上传支持的字幕文件或压缩包。",
     "upload": "从文件或标准输入流式上传附件，返回 uploads 引用，供聊天或 harness 检查。",
     "call": "按能力名称和 JSON 参数调用应用服务。用 `mediaagent call discard_setup --args '{\"proposal_id\":\"提案ID\"}'` 放弃待审或需重新创建的提案。",
-    "chat": "向配置的聊天模型发送消息，可附文件或继续已有会话。请勿在消息中粘贴凭据。",
+    "chat": "发送消息或继续会话。用 --topic guide 询问首次设置进度，或用设置页标识提问。开始引导需单独运行输出中的 update_guide_state 命令。--field 聚焦当前页的设置，--propose 允许本轮生成一项待审提案。设置会话不能附文件。请勿在消息中粘贴凭据。",
     "check": "分页检查媒体库中的符号链接是否可读。",
     "collect-mounts": "在 Docker 宿主机上收集指定容器的挂载记录。",
     "goal": "创建整理任务，或通过 `--harness` 把目标交给独立的 harness。普通整理任务省略 `--files` 或传入内容为 `[]` 的文件时，会扫描所有配置的源。要限定范围，把所选视频和字幕的引用保存为非空清单，再运行 `mediaagent goal organize_and_scrape --files /config/state/refs.json --execution dry_run`。",
@@ -91,7 +95,7 @@ COMMAND_DESCRIPTIONS = {
     "goals dispatch": "派发指定目标，省略目标 ID 时派发一个排队中的目标。",
     "goals serve": "循环派发排队中的目标。",
     "goals status": "查看目标状态、子任务和待处理事项。",
-    "jobs": "查看和处理整理任务。",
+    "jobs": "查看和处理整理任务。操作后显示任务状态、文件去向和下一步，批量批准逐项显示结果或错误。加 `--json` 获取原始结果。",
     "jobs approve": "逐个批准 `NEEDS_APPROVAL` 任务。`NEEDS_INPUT` 项返回 `invalid_state`。按任务顺序为每项传入一个 --plan 整理方案 ID 可绑定所审整理方案。整理方案已更新时，该项返回 plan_changed 和当前整理方案 ID。",
     "jobs cancel": "取消指定任务。",
     "jobs confirm": "直接确认识别结果：把审阅页中尚未确认、已有建议身份的文件按原样提交，与用 `jobs resume --mappings` 重新提交不变的映射相同。--plan 传入 `jobs show` 返回的 review_version，--index 可只确认指定文件（可重复）。",
@@ -99,7 +103,7 @@ COMMAND_DESCRIPTIONS = {
     "jobs pending": "列出 `NEEDS_APPROVAL` 和 `NEEDS_INPUT` 任务。前者核对后用 `jobs approve` 批准，后者按步骤用 `jobs resume --mappings` 补充映射或修正刮削问题后用 `jobs resume` 重试。",
     "jobs replan": "按当前审批方式为同一任务重新生成整理方案。仅演练生成预览，整理前先审批等待批准，直接整理进入执行队列。对演练任务加 --formal 可为本任务生成待批准的正式方案。全部跳过的任务可用 --restore-index 和 --plan（审阅版本）恢复单个文件。",
     "jobs skip-scrape": "跳过等待中或失败的刮削，继续刷新并核验 Plex。",
-    "jobs resume": "继续任务，可在任务等待输入或执行前审批时提交映射。修改后须单独批准新整理方案。--approve 可配合 --plan 传入所审整理方案 ID。",
+    "jobs resume": "继续任务或提交人工映射。用 --plan 指定 `jobs show` 的 review_version，--mappings 提供映射文件。加 --preview 只预览一条映射，去掉后保存。需要批准时，用 --approve 和 --plan 指定新整理方案 ID。",
     "jobs show": "查看任务详情、待核对的文件清单及每行的 source_revision。",
     "jobs status": "查看指定任务的状态、步骤、整理方案 ID 和识别记录。",
     "mcp": "启动普通 MCP 服务或按目标会话鉴权的 MCP 服务。",
@@ -112,7 +116,7 @@ COMMAND_DESCRIPTIONS = {
     "notify": "按实例和种子哈希处理下载完成通知，返回对应任务。",
     "path-sample": "在文件使用方的环境中读取视频样本，生成路径、大小和内容摘要收据。",
     "plan": "根据源文件清单、文件名规则和可选的人工映射生成整理方案。",
-    "private-input": "在交互终端中录入凭据，按引用名保存，成功时标准输出为空。",
+    "private-input": "用 `mediaagent private-input --proposal PROPOSAL_ID password` 为待审批提案录入或更正密码。其他字段按提案提示填写。终端必须支持隐藏输入。录入后仍需批准并测试，测试通过后才启用。",
     "recognize": "根据源文件清单生成整理方案，用法与 `plan` 相同。",
     "refresh": "根据整理方案刷新 Plex 中对应的媒体库分区。",
     "rollback": "撤回指定整理或链接转换方案已执行的改动。",
@@ -122,6 +126,8 @@ COMMAND_DESCRIPTIONS = {
     "show": "显示整理方案中的文件、目标路径和核对信息。",
     "storage browse": "列出可选文件夹，或预览指定文件夹中的子目录和视频。",
     "storage": "检查源目录与媒体库的在线状态和剩余空间。",
+    "overview": "查看待处理的任务、提案、存储问题和最近三个已核实的整理结果。",
+    "health": "重新检查下载目录、路径映射和媒体库，列出未解决的问题、检查时间和修复步骤。使用 --json 查看结构化结果。",
     "sync": "同步已配置路径映射或视图的下载器，返回任务 ID 和各实例的错误。",
     "tick": "推进一轮已到期任务。",
     "validate": "核验整理方案并检查文件冲突，可选择扫描整个媒体库。",
@@ -132,7 +138,10 @@ CAPABILITY_DESCRIPTIONS = {
     "change_library": "管理媒体库及默认去向。",
     "inspect_library_folders": "检查目录中的作品数量、建议类型和链接条件。",
     "preview_subtitle_plan": "检查字幕整理方案的每个目标，返回写入状态、确认摘要及关联的目标提案。",
-    "inspect_download_files": "分页列出下载器文件，逐项核对映射、源目录可读性和文件大小。",
+    "inspect_download_files": "分页列出下载文件。`summary` 统计整次下载选中的视频，`placed` 为已核实放置的视频数，"
+                              "`remaining` 为剩余数，其中 `needs_review` 为需核对数。"
+                              "视频的 `work_row` 显示整理结果和下一步。修正识别时使用 `work_row.job_id` 和 `work_row.index`。"
+                              "单独整理时核对配套字幕和原任务的审批与执行方式，提交文件的 `index` 和 `selection.review_version`。",
     "list_uploads": "分页列出暂存附件、大小、暂存时长、关联的对话轮次和字幕整理方案，以及上传限制。",
     "discard_upload": "在暂存目录中核对文件身份并移除指定附件。",
     "preview_rollback": "返回待撤回文件的路径、操作类型和身份标记，以及绑定该整理方案和有序清单的摘要 digest。",
@@ -146,8 +155,8 @@ CAPABILITY_DESCRIPTIONS = {
     "worker_busy": "查看后台是否正在处理任务。",
     "inspect_tmm_source": "根据已配置的媒体库核对 TMM 数据源并推导媒体库根目录。",
     "scrape_test_status": "查看最近一次测试刮削的排队状态或结果。",
-    "confirm_tmm_path": "检查 TMM 写入的 NFO 后启用文件夹刮削，或恢复扫描所有数据源。",
-    "test_tmm_scrape": "选择一个已整理的视频，让 TMM 刮削其文件夹并核对匹配的 NFO。",
+    "confirm_tmm_path": "检查 TMM 写入的资料文件（NFO）后启用文件夹刮削，或恢复扫描所有数据源。",
+    "test_tmm_scrape": "选择一个已整理的视频，让 TMM 刮削其文件夹并核对匹配的资料文件。",
     "detect_services": "并行检查服务连接并识别固定地址上的本地服务。",
     "adopt_download_folder": "保存下载目录，可同时保存对应的 qBittorrent 路径。",
     "save_plex_libraries": "按 MediaAgent 媒体库名称提交 Plex 分区编号，连同核对后的媒体库根目录一起保存。接受建议路径时，请提交检测报告中的 reviewed_sections，并将建议路径作为 reviewed_path。",
@@ -168,11 +177,11 @@ CAPABILITY_DESCRIPTIONS = {
     "approve_goal_proposal": "批准指定目标下的一项字幕、链接转换或下载提案。",
     "approve_jobs": "逐个批准等待审批的任务，分别返回任务或错误。",
     "discard_setup": "放弃待审或需重新创建的配置提案。已放弃（DISCARDED）的提案不能再批准。",
-    "approve_setup": "验证并启用指定的配置提案。",
+    "approve_setup": "批准并测试指定的配置提案，测试通过后保存。",
     "cancel_task": "取消指定任务。",
-    "chat": "发送聊天消息，返回回复和本轮工具调用记录。",
+    "chat": "返回回复和本轮工具调用记录。仅 Web 和本机管理员可指定 topic（guide 或设置页标识）和可选的设置键 field。设置会话固定主题，只有 propose 为 true 时才允许生成一项提案。",
     "get_chat_turn": "读取聊天轮次的状态、工具步骤摘要和最终回复。摘要只包含工具名、状态和可公开的对象标识。传入已读事件序号 after 可只取后续事件；较早的事件已截断时会返回 events_truncated。",
-    "start_chat": "在后台开始聊天轮次，立即返回会话和轮次标识，供查询进度。重试时传入相同的 session、turn 和输入可查询原轮次。同一会话已有轮次运行或后台工作线程已满时返回 busy。",
+    "start_chat": "在后台开始聊天轮次，立即返回会话和轮次标识，供查询进度。设置主题和提案权限与 chat 相同。重试时传入相同的 session、turn 和输入可查询原轮次。同一会话已有轮次运行或后台工作线程已满时返回 busy。",
     "check_links": "分页检查符号链接，并对照已执行的整理方案报告失效或发生变化的链接。",
     "compare_episode_titles": "按集 ID 对照 TMDB 两种语言记录中的标题、日期和编号。",
     "create_harness_goal": "创建交给独立 harness 的目标，并记录其执行策略。",
@@ -214,10 +223,11 @@ CAPABILITY_DESCRIPTIONS = {
     "list_sources": "列出已配置的源标识。",
     "mapping_history": "按源和关键词查找以往确认的文件映射。",
     "migrate_links": "为媒体库已有链接生成硬链接或符号链接转换方案。",
+    "organize_download_file": "按下载文件序号和核对版本，为剩余的一个视频及配套字幕创建整理任务，返回新任务或已有任务的编号。",
     "notify_download": "处理指定种子的完成通知，返回对应的整理任务。",
     "probe_source_media": "读取最多四个指定源视频的时长、章节和轨道信息。对于难以辨认的动画，可以对单个视频设置 `include_anidb=true`，用文件哈希查询 AniDB 发行版和分集标题，再核对 TMDB 编号。",
     "probe_subtitle_tracks": "检查媒体库视频的内嵌字幕轨。",
-    "propose_credential_rotation": "为已有集成生成使用新凭据引用的提案，供管理员录入、验证和批准。",
+    "propose_credential_rotation": "提议更换已有服务的凭据。管理员私下录入并批准后，系统测试连接，通过后保存。",
     "propose_service": "提出一项配置变更，供管理员核对和批准。",
     "propose_subtitles": "根据字幕来源、目标视频和语言生成复制整理方案。",
     "queue_harness_goal": "将当前聊天目标按本轮执行策略交给 harness。",
@@ -225,6 +235,7 @@ CAPABILITY_DESCRIPTIONS = {
     "replan_job": "按当前策略重新生成同一任务的整理方案。网页须提交正在核对的整理方案 ID。",
     "confirm_recognition": "按原样确认文件的建议识别结果，与提交不变的映射相同。expected_plan_id 须使用 get_job_status 返回的 review_version；indices 省略时确认全部可确认的文件（见 confirmable）。",
     "skip_scrape": "记录跳过刮削的决定，并从媒体库刷新继续执行。",
+    "preview_recognition": "用 get_job_status 的 review_version 和一条带来源、文件版本的映射核对 TMDB 身份，预览目标和冲突。确认后通过 resume_task 提交返回的 mapping。",
     "resume_task": "继续任务、补充人工映射或批准整理方案。网页提交映射时，expected_plan_id 须使用打开审阅页时 get_job_status 返回的 review_version。",
     "rollback": "撤回已执行的整理或转换。网页确认时须将此次预览返回的 digest 传入 expected_digest；收到 rollback_changed 后须重新预览。",
     "rollback_setup": "撤回指定配置提案的变更。",
@@ -233,9 +244,10 @@ CAPABILITY_DESCRIPTIONS = {
     "scrape_media": "核对作品元数据，按需提交 TMM 更新和刮削。",
     "search_metadata": "按标题、类型和可选年份搜索 TMDB。",
     "search_resources": "向配置的资源服务查询候选资源。",
-    "setup_status": "查看存储、集成、凭据就绪状态及生效策略。",
+    "setup_status": "查看存储、集成、凭据就绪状态及生效策略。管理员可传入 guide=true 读取四步就绪状态 guide_ready 和首个未完成步骤 guide_step（1 至 4，全部完成时为空）。",
     "browse_storage": "列出可选文件夹，或预览指定文件夹中的子目录和视频。",
     "storage_status": "检查各存储根目录的状态（在线、离线或未配置）和剩余空间。",
+    "health_report": "读取最近一次检查发现的未解决问题和修复步骤。传入 refresh=true 可重新检查。检查不完整时保留上次发现的问题。",
     "submit_downloads": "核验授权资源与下载策略并创建下载任务。",
     "submit_goal": "根据目标和可选的源文件清单创建整理任务。",
     "submit_organization": "使用当前聊天轮次的执行策略为指定文件创建整理任务。",
@@ -247,16 +259,18 @@ CAPABILITY_DESCRIPTIONS = {
     "verify_library": "核对 Plex 中的收录路径与 TMDB 身份。",
     "verify_path_sample": "核对消费端路径收据与本地样本，并记录匹配证据。",
     "get_guide_state": "读取管理员的首次使用引导进度。",
-    "update_guide_state": "保存首次使用引导进度。核对服务时须回传页面所见的 serviceVersion，完成引导时须回传 serviceVersion 和 automationVersion。同时保存自动化设置时，传入 automation 键值对象和页面读取的 settings_revision。配置变更后须重新核对。「稍后继续」须提交页面读取的进度修订号，进度已变更时保留最新记录。初始化仅在没有记录时导入进度，返回当前记录与是否首次创建。",
+    "update_guide_state": "保存首次使用引导进度。命令行首次以 initialize=true 启动引导时，尚无自动化配置和任务的新安装会暂缓下载同步。核对服务时须回传 serviceVersion，完成引导时须回传 serviceVersion 和 automationVersion。传入 automation 键值对象和核对过的 settings_revision 可同时保存自动化设置。使用当前策略完成时传入空对象。配置变更后须重新核对。「稍后继续」须提交页面读取的进度修订号，进度已变更时保留最新记录。初始化仅在没有记录时导入进度，返回当前记录与是否首次创建。",
     "task_list_versions": "检查任务列表和相关记录的更新版本。",
     "web_shell_status": "读取待处理数量、聊天可用性、引导进度所需的配置状态和配置文件状态。",
+    "work_summary": "按待确认页顺序汇总任务、提案和未解决的存储问题，按任务创建顺序返回最近三个已核实的整理结果。",
     "web_overview": "汇总自动化策略、聊天模型可用性、集成、任务和存储状态。",
 }
 SCHEMA_DESCRIPTIONS = {
     "Deployment sections require a manual edit and restart.": "部署段须手改配置文件并重启。",
     "Public fields for the chosen integration. For TMM use url and visible_root. The system generates credential references.":
         "所选集成的公开配置字段。TMM 使用 url 和 visible_root，凭据引用由系统生成。",
-    "HTTP base URL for qBittorrent, TMM or Plex": "qBittorrent、TMM 或 Plex 的 HTTP 基础地址",
+    "HTTP base URL for qBittorrent, TMM, Plex or TMDB. Omit for the configured or default TMDB endpoint.":
+        "qBittorrent、TMM、Plex 或 TMDB 的 HTTP 基础地址。TMDB 留空时使用已配置的地址或默认地址。",
     "Absolute path or UNC path as seen by TMM or Plex": "TMM 或 Plex 看到的绝对路径或 UNC 路径",
 }
 
@@ -362,17 +376,28 @@ def render_cli():
     lines = [
         NOTICE, "",
         "# CLI 命令参考", "",
-        "本页根据 `mediaagent` 的参数解析器生成。单次查询或操作向标准输出写一个 JSON 值。加全局参数 `--json` 时，结果和错误各占一行，适合脚本读取；不加时结果带缩进。应用错误在标准错误的最后一行返回 JSON。"
+        "本页根据 `mediaagent` 的参数解析器生成。默认显示便于阅读的文字或带缩进的 JSON。加全局参数 `--json` 时，结果和错误各占一行，适合脚本读取。应用错误在标准错误的最后一行返回 JSON。"
         "`private-input` 成功时标准输出为空。参数解析错误以状态码 2 退出；加 `--json` 时返回 `invalid_arguments` 错误，否则显示用法。"
         "各命令的用法说明见[入门](../README.md#入门)和[指南](../README.md#指南)。", "",
         "## 全局参数", "",
         "Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent mediaagent config check`。宿主机安装的 CLI 会从不同目录解析相对路径，可能打开另一份状态库或媒体库，因此不支持用它直接操作部署中的 `config/config.toml`。",
         "",
         "全局参数写在子命令之前，例如 `mediaagent --config /config/settings/config.toml jobs list`。"
-        "`--json` 可以写在任意位置。", "",
+        "`--json` 和 `--confirm-plan-impact TOKEN` 也可以写在命令末尾。", "",
     ]
     lines += render_arguments(parser, capability_names)
-    lines += ["## 命令", ""]
+    lines += [
+        "## 确认保存对待批准计划的影响", "",
+        "如果保存会使待批准的整理计划失效，交互终端会显示受影响的计划数。输入 `y` 继续保存，直接按回车取消。"
+        "没有受影响的计划时直接保存。", "",
+        "使用 `--json`，或标准输入、标准错误中任一项未连接终端时，命令不会询问是否继续保存。"
+        "需要确认时，命令以状态码 1 退出，"
+        "在标准错误中返回 `error.code` 为 `plan_impact` 的 JSON。核对 `error.count` 后，在原命令中加入 "
+        "`--confirm-plan-impact TOKEN`，将 `TOKEN` 换成 `error.token` 的值。"
+        "配置、保存内容或受影响的计划有变化时，请重新核对。", "",
+        "保存后，用 `jobs pending` 查看待批准任务，用 `jobs show` 核对详情，再用 `jobs replan` 重新生成计划。", "",
+        "## 命令", "",
+    ]
     lines += render_commands(parser, ["mediaagent"], capability_names, 3)
     return "\n".join(lines).rstrip() + "\n"
 

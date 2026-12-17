@@ -6,6 +6,15 @@ from ..errors import AgentError
 from .store import AUDIT_INTERFACE
 
 
+GUIDE_STATE = "web:setup_guide"
+
+
+def defer_fresh_sync(db, automation, now):
+    if not automation and not db.execute("SELECT 1 FROM jobs LIMIT 1").fetchone() and not db.execute(
+            "SELECT 1 FROM memory WHERE scope=?", (GUIDE_STATE,)).fetchone():
+        db.execute("INSERT OR IGNORE INTO memory VALUES ('download-sync:fresh-setup', 'true', ?)", (now,))
+
+
 class WebStore:
     def __init__(self, store, check_mount):
         self.store = store
@@ -69,15 +78,14 @@ class WebStore:
                    (digest, expires, confirmed_until))
         self.store._audit(db, "web_admin", "login_success")
 
-    def create_admin(self, username, credentials, digest, expires, now, confirmation_seconds, *, wait_for_guide=False):
+    def create_admin(self, username, credentials, digest, expires, now, confirmation_seconds, *, automation):
         with self.write() as db:
             created = db.execute("""INSERT INTO web_admin (id, username, salt, scrypt_hash, n, r, p)
                                     VALUES (1, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
                                  (username, *credentials)).rowcount
             if not created:
                 raise AgentError("invalid_state", "An administrator already exists")
-            if wait_for_guide and not db.execute("SELECT 1 FROM jobs LIMIT 1").fetchone():
-                db.execute("INSERT OR IGNORE INTO memory VALUES ('download-sync:fresh-setup', 'true', ?)", (now,))
+            defer_fresh_sync(db, automation, now)
             self.store._audit(db, "web_admin", "admin_created")
             self._save_session(db, digest, expires, now, min(expires, now + confirmation_seconds))
 

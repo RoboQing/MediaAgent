@@ -2,7 +2,7 @@ import { html, render, useLayoutEffect, useRef, useState } from './vendor/htm-pr
 import { t } from './strings.js';
 import { Notice } from './ui.js';
 
-function Confirmation({ verify, errorText, cancel, done }) {
+function Confirmation({ verify, errorText, cancel, done, warning }) {
   const ref = useRef(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -31,6 +31,13 @@ function Confirmation({ verify, errorText, cancel, done }) {
     done();
   }
 
+  if (warning) return html`<dialog ref=${ref} class="confirm-dialog" aria-label=${warning} onCancel=${cancel}>
+    <h2>${warning}</h2><p>${t('planImpactReview')}</p>
+    <div class="form-actions">
+      <button type="button" autoFocus onClick=${cancel}>${t('cancel')}</button>
+      <button type="button" class="primary" onClick=${done}>${t('planImpactContinue')}</button>
+    </div>
+  </dialog>`;
   return html`<dialog ref=${ref} class="confirm-dialog" aria-label=${t('confirmAdmin')} onCancel=${cancel}>
     <h2>${t('confirmAdmin')}</h2>
     <form method="post" onSubmit=${submit}>
@@ -46,20 +53,23 @@ function Confirmation({ verify, errorText, cancel, done }) {
   </dialog>`;
 }
 
-export async function confirmPassword(verify, errorText, signal) {
+export async function confirmDialog(props, signal) {
   signal?.throwIfAborted();
   const host = document.body.appendChild(document.createElement('div'));
   let cancel;
   try {
     await new Promise((resolve, reject) => {
-      cancel = () => reject({ code: 'confirmation_cancelled', message: t('confirmCancelled') });
+      cancel = () => reject({ code: 'confirmation_cancelled',
+        message: t(props.warning ? 'planImpactCancelled' : 'confirmCancelled') });
       signal?.addEventListener('abort', cancel, { once: true });
       window.addEventListener('signin-required', cancel);
-      render(html`<${Confirmation} verify=${verify} errorText=${errorText} cancel=${cancel} done=${resolve} />`, host);
+      window.addEventListener('hashchange', cancel);
+      render(html`<${Confirmation} ...${props} cancel=${cancel} done=${resolve} />`, host);
     });
   } finally {
     signal?.removeEventListener('abort', cancel);
     window.removeEventListener('signin-required', cancel);
+    window.removeEventListener('hashchange', cancel);
     render(null, host);
     host.remove();
   }

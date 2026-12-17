@@ -32,16 +32,29 @@ class TMDB:
         filters = {"query": title, "include_adult": "true" if self.include_adult else "false"}
         if year:
             filters["year" if kind == "movie" else "first_air_date_year"] = year
-        results = self.get(f"/search/{kind}", **filters).get("results", [])[:20]
+        fields = ("id", "title", "original_title", "release_date") if kind == "movie" else (
+            "id", "name", "original_name", "first_air_date")
+
+        def candidates(query):
+            response = self.get(f"/search/{kind}", **query)
+            rows = response.get("results") if isinstance(response, dict) else None
+            if not isinstance(rows, list):
+                return []
+            return [row for row in rows[:20] if isinstance(row, dict)
+                    and type(row.get("id")) is int and row["id"] > 0
+                    and isinstance(row.get(fields[1]), str) and row[fields[1]].strip()
+                    and all(row.get(key) is None or isinstance(row[key], str) for key in fields[2:])]
+
+        results = candidates(filters)
         if not self.include_adult:
-            # Name adult matches without their details, so a planner can recognize the release
-            # and skip it instead of searching on.
-            known = {record.get("id") for record in results}
-            fields = ("id", "title", "original_title", "release_date") if kind == "movie" else (
-                "id", "name", "original_name", "first_air_date")
-            results += [{**{key: record.get(key) for key in fields}, "adult": True, "excluded": ADULT_EXCLUDED}
-                        for record in self.get(f"/search/{kind}", **{**filters, "include_adult": "true"}).get("results", [])[:20]
-                        if record.get("adult") is True and record.get("id") not in known]
+            # Name excluded matches without exposing their details or offering them for selection.
+            restricted = [row for row in results if row.get("adult") is True]
+            results = [row for row in results if row.get("adult") is not True]
+            known = {row["id"] for row in results}
+            for row in [*restricted, *candidates({**filters, "include_adult": "true"})]:
+                if row.get("adult") is True and row["id"] not in known:
+                    results.append({**{key: row.get(key) for key in fields}, "adult": True, "excluded": ADULT_EXCLUDED})
+                    known.add(row["id"])
         return results
 
     def excluded_adult(self, kind, tmdb_id):

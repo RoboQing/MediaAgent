@@ -4,7 +4,7 @@ from itertools import islice
 from pathlib import Path
 from xml.etree import ElementTree
 from ...errors import AgentError, settings_catalog
-from ...domain import VIDEO
+from ...domain import VIDEO, valid_section_id
 from ...paths.pathspace import PathSpace
 from ...paths.topology import absolute
 from .. import IndexedFiles
@@ -23,7 +23,7 @@ class Plex:
 
     @staticmethod
     def section(value):
-        if type(value) is not int or value < 1:
+        if not valid_section_id(value):
             raise AgentError("configuration", settings_catalog()["libraryMessages"]["section"])
         return value
 
@@ -32,7 +32,7 @@ class Plex:
 
     def _section_identity(self, entry):
         kind, key = entry.get("type"), entry.get("key")
-        if kind in SECTION_TYPES and key and not self._contains_token(kind) and not self._contains_token(key):
+        if kind in SECTION_TYPES and valid_section_id(key) and not self._contains_token(kind) and not self._contains_token(key):
             return kind, key
         return None
 
@@ -46,10 +46,7 @@ class Plex:
         complete = True
         limited = False
         rejected_location = False
-        for index, entry in enumerate(islice(root.iterfind("Directory"), 129)):
-            if index == 128:
-                limited = True
-                break
+        for entry in root.iterfind("Directory"):
             identity = self._section_identity(entry)
             if identity is None:
                 complete = False
@@ -79,7 +76,7 @@ class Plex:
             rows.append({"id": key, "type": kind, "title": title, "locations": locations})
         total = root.get("totalSize")
         if total is not None and (not total.isascii() or not total.isdigit() or len(total) > 12
-                                  or int(total) > len(list(islice(root.iterfind("Directory"), 129)))):
+                                  or int(total) > len(root.findall("Directory"))):
             complete = False
         if rejected_location:
             return {"sections": rows, "complete": False, "reason": "sensitive_location"}

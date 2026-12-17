@@ -1,10 +1,24 @@
 import settingsCatalog from './settings-catalog.json' with { type: 'json' };
+export const proposalReview = settingsCatalog.proposalReview;
+export const downloadFiles = settingsCatalog.downloadFiles;
+export const healthMessages = settingsCatalog.healthMessages;
 const strings = {
+  planImpactCancelled: settingsCatalog.planImpact.cancelled,
+  planImpactContinue: '继续保存',
+  planImpactReview: '保存后，请到待确认页面核对任务，重新生成计划。',
+  planImpactSaved: '已保存，查看待处理任务',
+  healthTitle: '健康检查',
+  healthRecheck: '重新检查',
+  healthChecking: '正在检查…',
+  healthUnavailable: '暂时无法获取最新检查结果，请稍后重新检查。',
+  healthRetired: '最新检查结果中已没有这个问题。',
+  missingDownloader: '当前配置中没有这个下载器。请返回总览重新检查。',
+  missingMapping: '此下载器没有可编辑的路径映射。请让管理员核对部署配置中的下载目录和路径映射。',
   unknownOwnerRollback: "整理方案级撤回（执行任务未知）",
   executingJob: "执行任务",
   linkMode: "链接方式",
   planId: "整理方案编号",
-  planChanged: "整理方案已变化，请重新核对整理方案和执行方式后再批准。",
+  planChanged: "文件清单或整理方案已变化，请重新核对文件和执行方式后再继续。",
   writesToLibrary: "将写入媒体库的任务数",
   rollbackChanged: "撤回目标已变化，请重新预览后再确认。",
   rollbackPlan: "撤回整理方案",
@@ -27,15 +41,20 @@ const strings = {
   recreateChat: "在对话中重新提出配置变更",
   changes: "配置变更",
   settingKey: "设置项",
-  before: "变更前",
-  after: "变更后",
-  verifyApprove: "验证并批准",
-  discard: "放弃提案",
-  rollbackProposal: "撤回配置提案",
+  ...settingsCatalog.settingsHistory,
+  verifyApprove: proposalReview.approve,
+  discard: proposalReview.discard,
+  approveProposal: "批准配置提案",
+  rollbackProposal: proposalReview.rollback,
   handle: "去处理",
   tmdbId: "TMDB 编号",
-  chooseMovie: "选择影片",
-  chooseSeries: "选择剧集",
+  correct: settingsCatalog.workRows.actions.correct,
+  chooseWork: "请选择作品版本。",
+  noTitles: "未找到匹配的作品，请更换片名。",
+  matchYear: " 年",
+  checkMapping: settingsCatalog.taskMessages.checkMapping,
+  previewConflict: settingsCatalog.taskMessages.previewConflict,
+  previewFolders: settingsCatalog.taskMessages.previewFolders,
   scrapeHint: "刮削：下载海报、简介等资料",
   auditOperation: (ordinal, state) => `第 ${ordinal + 1} 项操作 · ${state}`,
   skippedScrape: "已跳过刮削",
@@ -44,7 +63,8 @@ const strings = {
   layoutMount: "在 MediaAgent、qBittorrent、Plex 和 TMM 中，将 /volume1/data 挂载到 /data，让各服务通过相同路径访问文件。",
   layoutSoft: "使用软链接时，Plex 和 TMM 都需要能读取下载目录。删除下载文件后，媒体库中的软链接会失效。",
   layoutHard: "使用硬链接时，下载目录和媒体库须位于同一文件系统（Btrfs 须在同一子卷），并在 MediaAgent 中作为一个共同目录挂载。删除下载文件后，媒体库中的文件仍可使用。",
-  fileConflict: "冲突",
+  fileConflict: settingsCatalog.workRows.status.conflict,
+  targetConflict: settingsCatalog.workRows.reasons.target_conflict,
   otherLibrary: "放入其他媒体库",
   exceptionChanged: "识别结果已变化，已清除之前的媒体库选择。请重新核对影片或剧集。",
   mappingChanged: "整理方案已变化，已保留你的草稿。请复制需要的内容，取消后重新核对。",
@@ -60,17 +80,13 @@ const strings = {
   exceptionSaved: "已保存例外。下次生成整理方案时使用所选媒体库。",
   partialLibraryCount: "仅统计了部分作品。",
   legacyLibraryNotice: "旧版例外仍按原目录整理。请在保存新布局前核对媒体库类型和例外。",
-  willOrganize: "将整理",
-  organized: "已整理",
-  notOrganized: "未整理",
-  skippedFile: "已跳过",
-  needsReview: "需复核",
+  organized: downloadFiles.placement.placed,
+  notOrganized: downloadFiles.placement.absent,
+  placementUncertain: downloadFiles.placement.uncertain,
+  skippedFile: downloadFiles.placement.skipped,
   skipFile: "跳过",
-  restoreFile: "撤销跳过",
+  restoreFile: settingsCatalog.workRows.actions.restore,
   mappingSaved: "已按你的选择更新整理方案，请查看。",
-  searchUnverifiedTitle: "还不能确定这个文件是哪部影片或哪一集，请按片名搜索并手动选择。",
-  editMapping: "改为其他影片",
-  editEpisode: "改为其他剧集",
   existingPlacement: "文件已放入媒体库。重新生成方案会核对现有文件，并按当前审批方式处理剩余步骤。",
   pendingJournal: "当前整理或撤回操作尚未结束。请先完成该操作，再重新生成方案。",
   previewPlacement: "演练完成：如果正式整理，将会这样放置",
@@ -84,7 +100,8 @@ const strings = {
   search: "搜索",
   searchResults: "搜索结果",
   season: "季",
-  episodes: "集（多集用英文逗号分隔）",
+  episodes: "集",
+  episodeHint: "例如 1,2",
   submitMapping: "保存识别结果",
   jobUpdated: "任务状态已更新。",
   cancelJob: "取消任务",
@@ -97,6 +114,10 @@ const strings = {
   ruleHints: "文件名规则提示",
   aiDecision: "AI 决策与修正记录",
   libraryMatches: "已有媒体库目录匹配",
+  viewJob: settingsCatalog.workRows.actions.view,
+  fullJob: '查看完整任务',
+  approvalScope: count => `批准后将整理以下 ${count} 个文件`,
+  close: '关闭',
   organization: "整理任务",
   approveSelected: "批准所选",
   setupProposals: "配置提案",
@@ -160,8 +181,8 @@ const strings = {
   product: 'MediaAgent',
   chat: '对话',
   workbench: '工作台',
-  pending: '待处理',
-  history: '进行中和历史',
+  pending: '待确认',
+  history: '整理记录',
   browse: '浏览',
   organize: '整理',
   listMayBeStale: '暂时无法更新，列表可能不是最新状态。',
@@ -169,7 +190,8 @@ const strings = {
   approvalChanged: (title, id) => `《${title}》（${id}）的任务状态已变化，无法按原方案批准。请取消后重新选择。`,
   viewProgress: '查看整理进度',
   guideCompletion: {
-    auto: '首次设置已完成。已有下载会自动创建整理任务。',
+    auto: '首次设置已完成。已设置下载目录的下载器会为已有下载自动创建整理任务。',
+    no_mapping: '首次设置已完成。' + proposalReview.polling.no_mapping + '。',
     manual: ['首次设置已完成。自动整理已关闭，可在“', '”页面为已有下载创建整理任务。'],
     consult: '首次设置已完成。当前为咨询模式，不会自动创建整理任务。',
     no_client: '首次设置已完成。尚未配置下载器，已有下载暂时不会自动整理。',
@@ -242,6 +264,20 @@ const strings = {
   uploading: '正在上传…',
   removeFile: '移除',
   sendMessage: '发送',
+  askSettings: '问 AI',
+  helpSetup: '让 AI 帮我设置',
+  askChange: '生成修改提案',
+  privateInputHint: '请勿在消息里填写密码、令牌或 API 密钥。请使用私密输入框。',
+  proposalHint: '点「发送」只提问。修改设置需生成提案并逐项批准。',
+  settingsQuestion: '想了解或修改哪项设置？',
+  beginSetup: '请检查当前设置，告诉我检测结果和下一步需要确认的信息。',
+  continueSetup: '继续',
+  reviewServices: '已核对服务',
+  skipServices: '全部跳过',
+  finishSetup: '完成设置',
+  savedPolicy: '将使用已保存的设置',
+  guideDraft: '手动表单还有未保存的修改。请关闭对话，先处理这些修改。',
+  reviewOnly: '此页需要手动修改。请按说明使用页面上的控件，部署设置需由管理员修改配置文件。',
   sending: '正在发送…',
   thinking: '正在思考…',
   thought: '已思考',
@@ -277,6 +313,7 @@ const strings = {
   navigation: '页面导航',
   signedOutAccount: '尚未登录',
   recentConnections: '最近检测的连接状态',
+  remainingWork: n => `还有 ${n} 条待处理事项，请在「待确认」中查看。`,
   menu: '导航菜单',
   account: '账户菜单',
   upcoming: '即将推出',
@@ -288,7 +325,11 @@ const strings = {
   storage: '存储状态',
   free: '可用空间',
   emptyStorage: '暂无存储位置',
-  recent: '最近任务',
+  reviewProposal: '审阅提案',
+  todo: '待处理',
+  recent: '最近完成',
+  viewHistory: '查看整理记录',
+  downloadDetail: '下载详情',
   allJobs: '查看任务',
   goal: '任务目标',
   status: '状态',
@@ -348,15 +389,15 @@ const labels = {
     rolling_back: '正在撤回', rolled_back: '已撤回', reverting: '正在撤回', reverted: '已撤回', preexisting: '目标已存在' },
   goalFailure: { timeout: '任务执行超时。', engine_failed: '任务执行引擎未能完成此任务。', missing_engine: '未找到任务执行引擎。' },
   goalPhase: { DISPATCHED: '已分派', QUEUED: '排队中' },
-  proposalStatus: { NEEDS_APPROVAL: '待审批', APPLIED: '已应用', ROLLED_BACK: '已撤回', DISCARDED: '已放弃', SUPERSEDED: '已由其他提案替代', NEEDS_RECREATION: '需重新创建' },
-  credentialStatus: { set: '已设置', from_env: '安装时提供', missing: '未设置' },
+  proposalStatus: proposalReview.status,
+  credentialStatus: settingsCatalog.settingsHistory.credentialStatus,
   mediaType: { tv: '剧集', movie: '电影' },
   decision: { organization: '整理任务', job: '任务', file: '文件', subtitles: '字幕', conversion: '链接转换', download: '下载' },
   mode: { consult: '咨询', plan: '整理方案', managed: '托管', autonomous: '自主' },
   approval: { manual: '人工审批', auto: '自动审批' },
   execution: { dry_run: '演练', apply: '执行' },
   kind: { qbittorrent: 'qBittorrent', tmdb: 'TMDB', tmm: 'TMM', plex: 'Plex', model: '模型' },
-  credentialService: { qbittorrent: 'qBittorrent', tmm: 'tinyMediaManager 刮削器', plex: 'Plex 媒体服务器' },
+  credentialService: { ...settingsCatalog.serviceNames, tmm: 'tinyMediaManager 刮削器', plex: 'Plex 媒体服务器' },
   credentialField: Object.fromEntries(['username', 'password', 'key', 'token'].map(field =>
     [field, settingsCatalog.fieldLabels[field + '_file']])),
   connection: {
@@ -426,6 +467,8 @@ Object.assign(strings, {
   browseTabs: '浏览类别', browseName: '名称', browseSize: '大小', bytes: '字节', instance: '下载器实例',
   noInstances: '尚未配置下载器实例。', keyword: '关键词', category: '分类', completedOn: '完成时间',
   existingJob: '已有任务', openJob: '查看整理任务', mappingCheck: '核对下载文件的位置', mappedPath: '源目录路径',
+  latestDownloadJob: '查看最新整理任务',
+  organizeFile: '单独整理', confirmFile: '确认创建任务', fileJob: '请打开任务查看进度。',
   createDownloadJob: '创建整理任务（按当前策略）', uploadLimit: '单个文件上限', uploadFile: '选择上传文件',
   uploadAction: '上传附件', uploaded: '附件已暂存。', usedBy: '使用位置', stagedAge: '已暂存',
   staleAttachment: '附件已变化，请重新核对后再移除。', unused: '未发现关联记录', chatTurn: '对话轮次', subtitlePlan: '字幕整理方案', confirmRemove: '确认移除附件',
@@ -468,26 +511,34 @@ export const mentionsScrape = row => row.step === 'scrape' ||
   [row.status_text, row.explanation?.what, row.explanation?.fix].some(text => text?.includes(labels.step.scrape));
 export const taskError = code => problemText(code) || browseReason(code);
 export const browseReason = code => Object.hasOwn(browseReasons, code) ? browseReasons[code] : strings.browseFailed;
+export const placementStatus = { placed: 'organized', absent: 'notOrganized', skipped: 'skippedFile', uncertain: 'placementUncertain' };
 
 export const t = key => strings[key];
 export const libraryCopy = {
   sectionNotice: { movie: '还差一步：选择 Plex 电影库', show: '还差一步：选择 Plex 剧集库' },
+  serverChanged: 'Plex 连接已变化，请放弃旧选择，在当前服务器上重新核对。',
+  sectionChanged: settingsCatalog.libraryMessages.sectionChanged,
+  resetSections: '放弃旧选择',
+  guideSection: '这是建议的分区，尚未保存。点击「使用检测结果」确认。',
+  unsavedSection: '这是建议的分区，尚未保存。可单独点击「保存媒体库」确认。',
+  retrySections: '请点击「重新检查」再试。',
   pickSection: '请选择 Plex 中收录这个文件夹的媒体库。',
-  sectionOption: (row, options) => {
-    function label(section, depth) {
-      return [section.title || section.id, ...section.locations.map(path => {
-        const parts = path.split(/[\\/]+/).filter(Boolean);
-        return parts.length <= depth ? path : '…/' + parts.slice(-depth).join('/');
-      })].join(' · ');
+  sectionOption: options => {
+    const locations = options.flatMap(s => s.locations.map(path => ({ id: s.id, path: path.replaceAll('\\', '/') })));
+    function shortPath(id, path) {
+      const parts = path.split(/[\\/]+/).filter(Boolean);
+      for (let depth = 2; depth < parts.length; depth++) {
+        const suffix = '/' + parts.slice(-depth).join('/');
+        if (!locations.some(other => other.id !== id && other.path.endsWith(suffix))) return '…' + suffix;
+      }
+      return path;
     }
-    let depth = 2;
-    const limit = Math.max(depth, ...options.flatMap(s => s.locations.map(path => path.split(/[\\/]+/).length)));
-    while (options.some(s => s.id !== row.id && label(s, depth) === label(row, depth))) {
-      if (depth >= limit) return label(row, depth) + ' · ' + row.id;
-      depth++;
-    }
-    return label(row, depth);
+    const paths = options.map(s => s.locations.map(path => shortPath(s.id, path)).join(' · '));
+    return options.map((row, i) => [
+      options.length > 1 && libraryCopy.sectionId(row.id), row.title || row.id, paths[i],
+    ].filter(Boolean).join(' · '));
   },
+  sectionId: (id, locations = []) => ['Plex 分区编号 ' + id, ...locations].join(' · '),
   sectionLabel: name => 'Plex 分区 ' + name,
   removeSection: name => '清除分区选择 ' + name,
   noSection: { movie: '没有影片库', tv: '没有剧集库' },
@@ -504,7 +555,12 @@ export const libraryCopy = {
   checkPlexSections: 'Plex 分区将按媒体库文件夹匹配，可在媒体库设置中核对',
   destination: name => `放入 ${name}`,
   defaultReference: kind => settingsCatalog.libraryMessages.defaultReference.replace('{kind}', strings[kind]),
-  plexMatch: match => `Plex · ${match.title}${match.indexed ? '（已通过收录文件确认）' : match.verification_pending ? '（手动选择，等待 Plex 返回文件夹后核验）' : match.manual ? '（手动选择）' : '（按路径自动匹配）'}`,
+  plexMatch: match => {
+    const label = 'Plex · ' + match.title;
+    if (match.indexed) return label + '（已通过收录文件确认） · ' + libraryCopy.sectionId(match.section);
+    if (match.verification_pending) return label + '（手动选择，等待 Plex 返回文件夹后核验）';
+    return label + (match.manual ? '（手动选择）' : '（按路径自动匹配）');
+  },
   modeHelp: { hardlink: '两处共用一份文件，删除下载仍可播放。两个文件夹须位于同一磁盘并通过同一个上级文件夹共享',
     symlink: '媒体库只保存指向下载文件的链接，移动或删除下载后将无法播放' },
   mountFix: (source, root, parent) => `${source} 与 ${root} 分别共享给了网页服务，无法创建硬链接。请共享两个文件夹的共同上级目录${parent || '（例如 /data）'}，或改用软链接。`,
@@ -563,6 +619,11 @@ export function plain(value) {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : t('missing');
 }
 
+export function connectionStatus({ kind, status, verified }) {
+  if (kind === 'model' && ['configured', 'reachable'].includes(status)) return verified ? 'reachable' : 'configured';
+  return status;
+}
+
 export function label(group, value, fallback) {
   const key = plain(value);
   return Object.hasOwn(labels[group], key) ? labels[group][key] : fallback ?? key;
@@ -597,10 +658,40 @@ export function pageTitle(page) {
 
 // Settings fields shared with the first-run guide.
 export const fieldLabels = settingsCatalog.fieldLabels;
+export const { metadataFile } = settingsCatalog.taskMessages;
+export function metadataText(text, explained) {
+  return explained ? text.replace(metadataFile, settingsCatalog.taskMessages.metadataShort) : text;
+}
+
+export function metadataDiagnostic(code, text) {
+  const summary = problemText(code);
+  return summary?.includes(metadataFile) && text?.startsWith(summary) ? metadataText(text, true) : text;
+}
+
+// Count only visible, authored labels and explanations, never paths or raw errors.
+export function pageMetadata(explained = false) {
+  return text => {
+    if (!text.includes(metadataFile)) return text;
+    const label = metadataText(text, explained);
+    explained = true;
+    return label;
+  };
+}
+
+export function pageProblems() {
+  const format = pageMetadata();
+  return (code, what = problemText(code)) => problemText(code)?.includes(metadataFile) ? format(what) : what;
+}
+
+const probeSuffix = settingsCatalog.taskMessages.sourceProbe.split('{local}').at(-1);
 export const tmmSourceCopy = {
+  // The open form has already explained NFO. Keep paths and cleanup notices intact.
+  feedback: text => text?.replace(probeSuffix, metadataText(probeSuffix, true)),
+  result: status => Object.hasOwn(settingsCatalog.scrapeTestMessages, status)
+    ? settingsCatalog.scrapeTestMessages[status] : null,
   movie: '电影', tv: '剧集', placeholder: {movie: '例如 TMM 设置 › 电影 › 数据源 中显示的路径', tv: '例如 TMM 设置 › 电视剧 › 数据源 中显示的路径'}, confirmed: '已确认', confirm: '确认数据源路径',
   unverified: '未验证，当前扫描所有数据源', cleanup: path => `请手动删除未清理的临时测试文件夹：${path}`,
-  verifyHelp: '优先测试已整理且尚未刮削的文件夹，其中可以包含 MediaAgent 写入的原始种子 NFO。没有合适的文件夹时，会使用临时测试文件夹。',
+  verifyHelp: `优先测试已整理且尚未刮削的文件夹。MediaAgent 写入的初始${metadataFile}只记录片名、年份和 TMDB 编号，不影响测试。没有合适的文件夹时，会使用临时测试文件夹。`,
   restore: '恢复为扫描所有数据源', help: settingsCatalog.fieldHelp['tmm.visible_root'],
   empty: '请至少填写一个电影或剧集文件夹。',
   sourceLabel: { movie: '电影文件夹', tv: '剧集文件夹' },
@@ -645,7 +736,7 @@ export const permissionNotes = {
   copy_subtitles: '允许任务把字幕复制到对应的媒体目录。',
   scrape_metadata: '允许任务调用刮削器写入媒体信息和图片。',
   refresh_plex: '允许整理任务通知 Plex 重新扫描媒体库。',
-  submit_downloads: '允许向下载器提交下载，会使用网络和磁盘空间。',
+  submit_downloads: '允许在下载器中添加新的下载任务，会使用网络和磁盘空间。',
   auto_execute_tasks: '允许目标任务另行选择直接整理，即使默认设置要求先问你。',
 };
 
@@ -686,7 +777,9 @@ export const settingsCopy = {
   missingInstallValue: name => '安装时未提供' + name + '。请补全后重启服务。',
   manualFolderHelp: '只有两个服务看到的文件夹名称不同时，才需要手动指定它们的对应关系。',
   selectChatService: '请选择用于对话的模型服务。',
-  downloadPath: (remote, local) => local ? `qBittorrent 把文件下载到 ${remote}，MediaAgent 在 ${local} 读取` : `qBittorrent 把文件下载到 ${remote}，MediaAgent 无法读取这个位置。`,
+  downloadPath: (remote, local) => `qBittorrent 把文件下载到 ${remote}，MediaAgent 在 ${local} 读取`,
+  downloadSuggestion: (remote, local) => `qBittorrent 把文件下载到 ${remote}，已完成的文件与 ${local} 中的文件匹配。`,
+  downloadChoice: (remote, local) => remote ? `已为 ${remote} 选择 ${local}，尚未保存。` : `已选择 ${local}，尚未保存。`,
   uncheckedDownloadPath: '已设置，待下载完成后核对。',
   unmatchedDownload: '这个位置的下载不会被整理；如果你从不下载到这里，可以忽略。',
   example: value => '例如 ' + value,
@@ -755,7 +848,12 @@ export const settingsCopy = {
   connectionPassed: '连接成功',
   removed: '已移除',
   checkingServices: '正在检查服务连接…',
+  discoveryIncomplete: '检查未完成，请重新检查',
+  chooseAddress: '发现多个服务地址，请选择要连接的地址。',
+  candidateAddresses: '检测到的地址',
   addDownloader: '添加下载器',
+  discoveredDownloader: '已发现，尚未验证。若允许免登录访问，用户名和密码可以留空。',
+  testAndAddDownloader: '测试并添加下载器',
   enterCredentials: '请填写需要更换的凭据。',
   plexReviewConflict: '请先保存媒体库选择，再核对新的检测结果。',
   plexReviewChanged: '请重新核对 Plex 检测结果。',
@@ -803,9 +901,9 @@ export const settingsCopy = {
   testConnection: "测试连接",
   testScrape: "测试刮削",
   confirmTestScrape: "确认测试刮削",
-  testScrapeWideQuestion: "TMM 将更新所有数据源并刮削尚未刮削的条目。MediaAgent 会检查已整理条目的文件夹中是否生成影片资料。要继续吗？",
+  testScrapeWideQuestion: `TMM 将更新所有数据源并刮削尚未刮削的条目。MediaAgent 会检查已整理条目的文件夹中是否生成匹配的${metadataFile}。要继续吗？`,
   openQueuedTask: "查看正在等待刮削的任务", tmmWaitHelp: "等待超过此时间后，任务会释放文件夹并请你确认下一步。",
-  testScrapeQuestion: "TMM 将刮削一个已整理条目的文件夹，并在媒体库中写入影片资料和图片。要继续吗？",
+  testScrapeQuestion: `TMM 将刮削一个已整理条目的文件夹，并在媒体库中写入${metadataFile}和图片。要继续吗？`,
   testScrapeEmpty: "完成第一次整理后即可验证",
   testScrapeLocal: "本地命令模式无法只刮削单个条目",
   testScrapeOffline: "媒体库存储不可用",
@@ -874,17 +972,13 @@ export const descriptions = {
   system: ['server', '上传、外部编程助手与运行信息'],
 };
 
-export const approvalChoices = {
-  review: ['整理前先审批', '列出目标位置和新文件名，批准后才写入媒体库。'],
-  direct: ['直接整理', '识别完成后直接放入媒体库。识别不确定或需要覆盖、删除文件时仍需审批。'],
-  practice: ['仅演练', '只生成整理方案，不移动或重命名文件。适用于初次试用。'],
-};
+export const approvalPresets = settingsCatalog.approvalPresets;
+export const approvalChoices = Object.fromEntries(Object.entries(approvalPresets).map(([name, policy]) => {
+  const mode = policy.execution === 'dry_run' ? 'dry_run' : policy.approval;
+  return [name, [downloadFiles.modes[mode], settingsCatalog.approvalHelp[mode]]];
+}));
 
-export const fileReviewReasons = {
-  packaged_extra: '样片或花絮', operator: '已手动跳过', supplement: '附加内容',
-  unresolved: '尚未确定对应的影片或剧集', unverified_supplement: '可能是附加内容，需要核对',
-  duplicate_version: '已保留其他版本', adult_content: '已按设置跳过成人内容',
-};
+export const fileReviewReasons = downloadFiles.skipReasons;
 
 export function approvalMode(policy, override = false) {
   const mode = approvalChoices[policy.execution === 'dry_run' ? 'practice' : policy.approval === 'auto' ? 'direct' : 'review'][0];
@@ -892,11 +986,11 @@ export function approvalMode(policy, override = false) {
 }
 
 export const serviceInfo = {
-  qbittorrent: [settingsCatalog.serviceNames.qbittorrent, '下载完成后自动整理', '下载完成后不会自动整理'],
-  plex: [settingsCatalog.serviceNames.plex, '整理后通知刷新媒体库', '整理后不会通知 Plex 刷新'],
-  tmm: [settingsCatalog.serviceNames.tmm, '写入海报和影片信息，可选', '不会通过 TMM 写入海报和影片信息'],
-  tmdb: [settingsCatalog.serviceNames.tmdb, '识别影片，必需', '无法识别和整理影片'],
-  resource_source: [settingsCatalog.serviceNames.resource_source, '搜索可下载的影片', '无法搜索下载资源'],
+  qbittorrent: [settingsCatalog.serviceNames.qbittorrent, '下载完成后自动整理', settingsCatalog.skipService.qbittorrent],
+  plex: [settingsCatalog.serviceNames.plex, '整理后通知刷新媒体库', settingsCatalog.skipService.plex],
+  tmm: [settingsCatalog.serviceNames.tmm, '写入海报和影片信息，可选', settingsCatalog.skipService.tmm],
+  tmdb: [settingsCatalog.serviceNames.tmdb, '识别影片，必需', settingsCatalog.skipService.tmdb],
+  resource_source: [settingsCatalog.serviceNames.resource_source, '搜索可下载的影片', settingsCatalog.skipService.resource_source],
 };
 
 export const credentialHelp = {
@@ -924,7 +1018,7 @@ export const automationHelp = {
   mode: '咨询模式仅回答问题。整理方案模式需审批，托管模式可自动整理，自主模式还可处理获准的下载。',
   approval: '人工审批需批准后执行。自动审批按所选模式处理识别结果确定的文件。',
   execution: '演练只列出文件的去向。执行会在取得所需批准后写入媒体库。',
-  triggers: '可按下载分类、标签或来源，为匹配的文件单独选择是否等待批准、是否写入。',
+  triggers: '可按下载分类、标签或来源，为匹配的文件单独选择是否等待批准、是否写入。多条规则同时匹配时，按第一条处理。',
   schedules: '每隔指定时间检查一次选中的下载文件夹，为其中的影片生成整理方案。',
   scan_sources: '检查所选下载文件夹里新增或变动的文件。',
   scan_min_age: '从文件最后一次修改起等待指定秒数，避免扫描尚未写完的文件。',

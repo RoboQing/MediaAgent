@@ -92,7 +92,7 @@ export function useModal() {
     if (!dialog) return;
     function cycle(event) {
       if (event.key !== 'Tab') return;
-      const controls = dialog.querySelectorAll('button:enabled, input:enabled, a[href]');
+      const controls = dialog.querySelectorAll('button:enabled, input:enabled, textarea:enabled, select:enabled, a[href]');
       const first = controls[0], last = controls[controls.length - 1];
       if (!first) return;
       if (event.shiftKey && document.activeElement === first) {
@@ -138,7 +138,8 @@ export function Explanation({ explanation, compact = false, label, children }) {
     ${causes.length > 0 && html`<h3>${t('likelyCauses')}</h3><ul>${causes.map(cause => html`<li key=${cause}>${cause}</li>`)}</ul>`}
     <h3>${t('howToFix')}</h3><p>${fix}</p>
     ${(go || docs) && html`<div class="explanation-links">${go}
-      ${docs?.panel === 'storage_layout' ? html`<${StorageLayout} />` : docs && html`<a href=${docs.url} target="_blank" rel="noreferrer">${docs.label}</a>`}</div>`}
+      ${[docs, explanation.layout].filter(Boolean).map(doc => doc.panel === 'storage_layout'
+        ? html`<${StorageLayout} />` : html`<a href=${doc.url} target="_blank" rel="noreferrer">${doc.label}</a>`)}</div>`}
     ${children}
   </section>`;
 }

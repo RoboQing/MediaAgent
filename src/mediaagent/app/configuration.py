@@ -8,24 +8,34 @@ import hashlib
 import json
 import os
 from dataclasses import asdict
+from pathlib import Path
 from ..intelligence import CONNECTION_MESSAGES, keyless_model, model_endpoint, usage_provider
 from ..integrations.http import HTTP, secret
 from ..integrations.scrapers.tmm import local_tmm_ready, tmm_language
 from ..capabilities import OFFSET, PAGE_100, SETUP_KINDS, SETUP_SETTINGS, capability
 from ..errors import SettingError
 from ..config import AgentError
-from ..config.settings import default_hosts, listener, require_bearer_token
+from ..config.settings import default_hosts, listener, require_bearer_token, validate_public
 from ..config.web_hosts import lan_host, parse_authority
-from ..config.catalog import LIBRARY_MESSAGES, backend_selection, model_provider, display, key_parts, lookup
+from ..config.catalog import (LIBRARY_MESSAGES, MODEL_DEFAULTS, SETTINGS_CATALOG, SETTINGS_PAGES, SETTINGS_SECTIONS,
+                              backend_selection, model_provider, display, key_parts, lookup, setting_label, setting_page)
 from ..config.document import Document
 from ..config.file_service import (ALLOCATION, CALL_AUDIENCE, CLEANUP, INVALID, PRIVATE_PENDING, SNAPSHOT,
-                                   allocation_record, flattened, record, require_confirmation)
+                                   allocation_record, flattened, hardlink_storage_error, record, require_confirmation)
 from .chat import resolve_chat_backend
-from .settings import credential_status, hardlink_storage_error, verification_stamp, verified_key, tmm_path_stamp, tmm_source_mapping, TMM_VIEW_MESSAGE
-from ..config.proposals import (CREDENTIALS, integration_path, PUBLIC_OPTIONS, PROPOSAL_STATES, can_rollback, downloader_uses_login, change, file_references, get_proposal, list_proposals,
-                                matching_proposals, reviewed_status, proposal_comparison, propose, propose_rotation, live_data, proposal_heads)
+from .chat_context import CHAT_TURN
+from .explanations import web_change_note
+from .settings import (credential_status, display_change, download_sources, named_change, verification_stamp, verified_key,
+                       tmm_path_stamp, tmm_source_mapping, TMM_VIEW_MESSAGE)
+from ..config.proposals import (CREDENTIALS, integration_path, integration_settings, PUBLIC_OPTIONS, PROPOSAL_STATES,
+                                can_rollback, downloader_uses_login, change, file_references, get_proposal, list_proposals,
+                                matching_proposals, reviewed_status, proposal_comparison, propose, propose_rotation, live_data, proposal_heads, resolved_endpoint)
 from ..store.store import AUDIT_INTERFACE
 from . import secrets
+
+
+def project(row, *keys):
+    return {key: row[key] for key in keys if key in row}
 
 
 def integration_instances(config, kind):
@@ -36,6 +46,17 @@ def integration_instances(config, kind):
     if kind == "tmdb" and not (settings.get("token_file") or settings.get("token_env")):
         return {}
     return settings if kind == "qbittorrent" else ({"default": settings} if settings else {})
+
+
+def guide_download_status(config):
+    if config.mode == "consult":
+        return "consult"
+    clients = integration_instances(config, "qbittorrent")
+    if not clients:
+        return "no_client"
+    if not config.roots or not any(config.download_path_mode(name) for name in clients):
+        return "no_mapping"
+    return "auto" if config.automation.sync_downloads else "manual"
 
 
 def guide_versions(config, services=None):
@@ -60,11 +81,56 @@ def with_credentials(proposal, in_use):
         if reference in in_use or reference not in proposal.get("inherited", ())]}
 
 
+REVIEW = SETTINGS_CATALOG["proposalReview"]
+
+
+def proposal_review(draft, comparison, effective):
+    """Use the history presentation alongside the typed, credential-safe comparison."""
+    kind, name = draft["after"]["kind"], draft["after"]["name"]
+    settings = draft["after"]["settings"]
+    comparison = [named_change(row, proposal=True) for row in comparison]
+    keys = [row["key"] for row in comparison]
+    view = [display_change(row) for row in comparison]
+    for row, entry in zip(comparison, view):
+        if row.get("credential") and row["before"] == row["after"] == "set":
+            entry["after"] = REVIEW["replace"]
+    address = None
+    if kind in PUBLIC_OPTIONS:
+        service = SETTINGS_CATALOG["serviceNames"][kind]
+        if kind == "qbittorrent":
+            service += f"（{name}）"
+        address = settings.get("url_env") or settings.get("url")
+        if not address and kind == "tmdb":
+            address = resolved_endpoint({}, draft["key"])
+        rotation = all(row.get("credential") for row in comparison) and any(row["before"] != "missing" for row in comparison)
+        effect = REVIEW["rotation" if rotation else "connection"].format(service=service)
+    else:
+        effect = REVIEW["effects"].get(kind)
+    test = REVIEW["tests"][kind]
+    if kind == "storage" and settings["sources"] and effective.get("library", {}).get("link_mode") == "hardlink":
+        test += REVIEW["hardlink"]
+    return {"comparison": comparison, "review": {"keys": keys, "comparison": view}, "address": address,
+            "effect": effect if keys else REVIEW["unchanged"], "test": test}
+
+
+def can_discard(state, active):
+    return not active and state in {"NEEDS_APPROVAL", "NEEDS_RECREATION"}
+
+
 class ConfigurationService:
     """Configuration, credentials, and adapter construction."""
 
     def reload_setup(self, *, read_only=False):
         self.settings_file.refresh(read_only=read_only)
+
+    @staticmethod
+    def check_verification_stamps(candidate, records):
+        """Only publish successful tests for the endpoints and credential files actually tested."""
+        for kind in CREDENTIALS:
+            for name in integration_instances(candidate, kind):
+                stamp = records.get(verified_key(kind, name))
+                if stamp and stamp != verification_stamp(candidate, kind, name):
+                    raise SettingError("verification_failed", kind, SETTINGS_CATALOG["connectionChanged"])
 
     def tmm_path_confirmed(self):
         mark = self.store.recall("settings:tmm-path") or {}
@@ -209,18 +275,298 @@ class ConfigurationService:
                     pass
                 if problem := hardlink_storage_error(self.config):
                     result["storage_error"] = problem
+            guide = self.get_guide_state() or {}
+            versions = result["guide_versions"]
+            ready = [result["chat_ready"], result["storage_ready"],
+                     guide.get("serviceVersion") == versions["serviceVersion"] and not result.get("storage_error"),
+                     bool(guide.get("completed") and guide.get("automationVersion") == versions["automationVersion"])]
+            result["guide_ready"] = ready
+            result["guide_step"] = next((i for i, done in enumerate(ready, 1) if not done), None)
+            if result["guide_step"] == 4:
+                result["automation_summary"] = [REVIEW["polling"][guide_download_status(self.config)],
+                                                *self._policy_summary(self.config, self.preview_automation(self.config))]
         return result
+
+    def settings_context(self, page, field=None, *, guide_status=None):
+        """Read evidence for one validated topic. Never forward whole inspection or settings responses."""
+        guide = page == "guide"
+        context = {"topic": page}
+        if guide:
+            status = guide_status or self.setup_status(guide=True)
+            if not status["chat_ready"]:
+                raise AgentError("configuration", "请先在首次设置的「模型」步骤选择对话模型，点击「测试并使用」并确认测试通过。")
+            step = status["guide_step"]
+            context.update(guide_ready=status["guide_ready"], guide_step=step)
+            if not step:
+                return context
+            page = ("models", "storage", "services", "automation")[step - 1]
+        else:
+            context["page"] = SETTINGS_PAGES[page]
+        if field:
+            context["field"] = field
+        backend, _ = resolve_chat_backend(self.config.data.get("intelligence", {}))
+        # Reserve at least half of the model context for the request, history and tool results.
+        limit = min(8000, (backend or {}).get("context_chars", MODEL_DEFAULTS["context_chars"]) // 2)
+        remaining = limit - len(json.dumps(context, ensure_ascii=False)) - 100
+
+        def sample(rows, count=10):
+            if len(rows) > count:
+                context["truncated"] = True
+            return rows[:count]
+
+        def add(key, value):
+            # Omit whole records, never shorten an address or a path into a different value.
+            nonlocal remaining
+            size = len(json.dumps({key: value}, ensure_ascii=False))
+            if size <= remaining:
+                context[key] = value
+                remaining -= size
+            else:
+                context["truncated"] = True
+
+        def inspect(operation, *args, **kwargs):
+            try:
+                report = operation(*args, **kwargs)
+            except (AgentError, OSError, ValueError) as exc:
+                report = {"complete": False, "reason": "timeout" if isinstance(exc, TimeoutError) else "unavailable"}
+            if report.get("complete") is False or report.get("truncated") or report.get("partial_counts"):
+                context["retry"] = "检查未完成，请核对连接或挂载后重试。"
+            return report
+
+        if not guide:
+            health = self.health_report(refresh=False)
+            findings = [project(row, "code", "settings", "source", "library", "instance", "remote", "evidence",
+                                "affected", "impact", "fix", "complete") for row in health["findings"]
+                        if (page == "overview" or row["settings"]["page"] == page)
+                        and (not field or field == row["settings"]["field"])]
+            findings = sample(findings, 5)
+            for finding in findings:
+                if "remote" in finding:
+                    finding["remote"] = secrets.public_diagnostic_path(self.config.data, finding["remote"])
+            add("health", {"complete": health["complete"], "findings": findings})
+            if page != "overview":
+                shown = self.settings_show(field)
+                for key, row in shown["settings"].items():
+                    if not field and setting_page(key) != page:
+                        continue
+                    if not field and row.get("value") is None and row.get("status", "missing") == "missing":
+                        continue
+                    item = {"label": setting_label(key), **project(row, "chat_value")}
+                    if row["credential"]:
+                        item["supplied"] = row["status"] != "missing"
+                    elif not key.endswith("_env") and not row.get("override"):
+                        value = row.get("effective_value", row["value"])
+                        item["value"] = secrets.public_setting_value(self.config.data, key,
+                                                                     sample(value, 5) if isinstance(value, list) else value)
+                    if field or row["locked"] or row["deployment"]:
+                        item["change"] = web_change_note(key, row, shown["file"]["writable"], self.config.data)
+                    add(key, item)
+        if page in {"models", "overview"} and not field:
+            models = self.setup_status()
+            add("chat", models["chat_backend"]["name"])
+            add("models", [project(item, "name", "verified", "test_error", "credentials_ready")
+                           for item in models["integrations"] if item["kind"] == "model"])
+        if page == "overview":
+            add("storage", self.storage_status())
+            add("automation", self.verify_automation(self.config)["summary"])
+        storage = page == "storage" and (not field or field in {"library.path", "library.libraries", "library.link_mode"}
+                                         or field.startswith(("library.defaults.", "sources.", "pathspace.", "mount_markers.")))
+        mappings = page == "services" or page == "downloader" and (not field or field.endswith(".mappings"))
+        if storage or mappings:
+            add("sources", {name: str(root) for name, root in self.config.roots.items()})
+        # A root selected from several mounts may only be known after advancing to services.
+        library = str(self.config.library) if page == "services" and self.config.library else None
+        if storage:
+            roots = inspect(self.browse_storage)
+            library = str(self.config.library) if self.config.library else roots.get("recommended_library")
+            add("storage", self.storage_status())
+            add("library", {"path": str(self.config.library) if self.config.library else None,
+                            "link_mode": self.config.link_mode, **self.config.layout})
+            add("roots", {**project(roots, "recommended_library", "truncated", "needs_writable_mount", "reason"),
+                          "folders": sample(roots.get("folders", []))})
+            if guide:
+                add("missing", status.get("library_error") or "请确认媒体库目录并保存检查。")
+        if library:
+            scan = inspect(self.inspect_library_folders, library)
+            defaults = scan.get("defaults", {})
+            suggestions = scan.get("suggestions", [])
+            if len(suggestions) > 10:
+                suggestions = sorted(suggestions, key=lambda r: defaults.get(r["type"]) != r["name"])
+            suggestions = sample(suggestions)
+            counts = scan.get("counts", {})
+            add("scan", {**project(scan, "path", "truncated", "partial_counts", "reason", "defaults"), "suggestions": suggestions,
+                         "counts": {r["folder"]: counts[r["folder"]] for r in suggestions if r["folder"] in counts}})
+            checks = inspect(self.inspect_paths).get("link_checks") if self.config.library else scan.get("link_checks")
+            add("link_checks", checks)
+        if page == "automation" and field == "automation.sync_downloads":
+            add("download_sync_wait", self.download_sync_wait())
+            add("download_status", guide_download_status(self.config))
+        if page == "automation" and field in {None, "automation.mode", "automation.execution", "automation.approval",
+                                              "automation.triggers", "automation.sync_downloads"}:
+            policy = self.verify_automation(self.config, trigger_limit=5)
+            add("verification", policy["summary"])
+            add("permissions", policy["permissions"])
+            add("sync_downloads", self.config.automation.sync_downloads)
+            if guide or field:
+                automation = self.config.automation
+                effective = {**(status["automation"] if guide else {"mode": automation.mode}),
+                             "approval": automation.default_approval,
+                             "execution": automation.default_execution("download_completed")}
+                if field != "automation.triggers":
+                    effective["triggers"] = sample(self.config.data.get("automation", {}).get("triggers", []), 5)
+                add("automation", effective)
+        if page == "automation" and not field:
+            choices = {}
+            for key, preset in SETTINGS_CATALOG["approvalPresets"].items():
+                mode = preset["approval"] if preset["execution"] == "apply" else "dry_run"
+                choices[key] = {"settings": preset, "label": SETTINGS_CATALOG["downloadFiles"]["modes"][mode],
+                                "meaning": SETTINGS_CATALOG["approvalHelp"][mode],
+                                "requires": ["create_links"] if mode != "dry_run" else []}
+            add("choices", choices)
+        dependencies = {"automation.sync_downloads": "qbittorrent", "library.libraries": "plex",
+                        "permissions.refresh_plex": "plex", "permissions.scrape_metadata": "tmm"}
+        if field:
+            path = key_parts(field)
+            kind = dependencies.get(field, path[0])
+            if kind not in CREDENTIALS or kind == "model":
+                return context
+            report = inspect(self.detect_services, kinds=[kind], instance=path[1] if path[0] == "qbittorrent" else None)
+        elif page in {"media", "downloader"}:
+            report = inspect(self.detect_services, kinds=[k for k in SETTINGS_SECTIONS[page] if k in CREDENTIALS])
+        elif page in {"services", "overview", "automation"}:
+            report = inspect(self.detect_services)
+        else:
+            return context
+
+        if guide and page == "services":
+            integrations = {(item["kind"], item["name"]): item for item in status["integrations"]}
+            add("libraries", status["libraries"])
+            add("storage_error", status.get("storage_error"))
+            add("offline_folders", report.get("offline_folders", []))
+        for row in report.get("services", []):
+            kind, name = row["kind"], row["name"]
+            prefix = display(integration_path(kind, name))
+            service = project(row, "kind", "name", "configured", "status", "message", "candidates", "complete", "needs_login", "download_path")
+            if row["status"] == "failed" or not row.get("complete", True):
+                service["retry"] = "请核对服务设置后重新检测。"
+            if page in {"automation", "overview"}:
+                add(prefix, service)
+                continue
+            connected = row["status"] == "connected"
+            if guide:
+                if not connected:
+                    service["if_skipped"] = SETTINGS_CATALOG["skipService"][kind]
+                current = integrations.get((kind, name))
+                if current:
+                    for key, value in project(current["settings"], "url", "mappings", "visible_root", "category").items():
+                        service[key] = secrets.public_setting_value(self.config.data, prefix + "." + key, value)
+                    service["credentials"] = current["credentials_ready"]
+            if kind == "tmm":
+                service["path_confirmed"] = self.tmm_path_confirmed()
+            if kind == "qbittorrent" and connected and mappings:
+                mapping = inspect(self.detect_qbit_mappings, name, setup=True)
+                service["mapping"] = project(mapping, "complete", "inventory_complete", "sample_complete", "reason", "pathspace")
+                if mapping.get("pathspace"):
+                    service["mapping"]["change"] = SETTINGS_CATALOG["healthMessages"]["fixes"]["deployment_pathspace"]
+                folders = []
+                for folder in sample(mapping.get("folders", [])):
+                    remote = folder.get("remote")
+                    if remote and not secrets.public_diagnostic_path(self.config.data, remote):
+                        service["mapping"].update(complete=False, reason="contains_secret")
+                        continue
+                    assessment = mapping.get("assessments", {}).get(remote, {})
+                    item = project(folder, "remote", "local", "matched", "adopted", "hidden", "reason")
+                    if local := item.get("local"):
+                        parents = download_sources(Path(local), self.config.roots)
+                        if len(parents) == 1:
+                            item.update(parents[0])
+                    folders.append({**item, **project(assessment, "state", "affected")})
+                service["mapping"]["folders"] = folders
+            if kind == "plex" and connected and field == "plex.visible_root":
+                paths = inspect(self.detect_plex_paths)
+                service["paths"] = project(paths, "status", "complete", "matched_files", "reason", "same_path")
+                service["paths"]["visible_root"] = secrets.public_diagnostic_path(self.config.data, paths.get("visible_root"))
+            if kind == "plex" and (connected or row.get("choose_libraries")) and field in {None, "library.libraries"}:
+                sections = inspect(self.list_plex_sections)
+                choices = project(sections, "complete", "reason", "saved", "omitted", "choices", "suggested")
+                choices["sections"] = []
+                for section in sample(sections.get("sections", [])):
+                    paths = [path for path in section["locations"] if secrets.public_diagnostic_path(self.config.data, path)]
+                    if len(paths) != len(section["locations"]):
+                        choices.update(complete=False, reason="sensitive_location", suggested={})
+                    choices["sections"].append({**project(section, "id", "type"), "locations": paths})
+                service["section_review"] = choices
+            add(prefix, service)
+        return context
+
+    def assisted_settings(self, kind, name, settings, data=None):
+        """Complete a partial model edit under the same lock as proposal creation."""
+        turn = CHAT_TURN.get()
+        if not turn or not turn.settings:
+            return settings
+        context = turn.settings
+        storage = {"storage", "libraries"}
+        automation = {"automation", "permissions"}
+        services = set(PUBLIC_OPTIONS)
+        topic = context["topic"]
+        if topic == "guide":
+            allowed = {2: storage, 3: storage | services, 4: automation}.get(context["guide_step"], set())
+        elif topic == "overview":
+            allowed = storage | services | automation
+        else:
+            allowed = {"storage": storage, "automation": automation}.get(topic, services.intersection(SETTINGS_SECTIONS[topic]))
+        if kind not in allowed and not (topic == "media" and kind == "permissions" and set(settings) == {"refresh_plex"}):
+            raise AgentError("permission_denied", "Change outside this topic")
+        if settings is None:  # rotation
+            return
+        if not settings.keys() <= SETUP_SETTINGS["properties"].keys() or kind == "permissions" and len(settings) != 1:
+            raise AgentError("invalid_arguments", "Choose one supported change")
+        if kind in automation:
+            return settings
+        if kind == "storage":
+            sources = settings.get("sources", {})
+            if not isinstance(sources, dict):
+                raise AgentError("invalid_arguments", "Expected named download folders")
+            existing = data.get("sources", {})
+            for source, path in sources.items():
+                if source in existing and existing[source] != path:
+                    raise AgentError("invalid_arguments", "Choose an unused source name")
+                if not self.browse_storage(path)["readable"]:
+                    raise AgentError("invalid_path", "Choose a readable download folder")
+            if "library" in settings and not self.browse_storage(settings["library"])["writable"]:
+                raise AgentError("invalid_path", "Choose a writable library folder")
+            return {"library": data.get("library", {}).get("path"), **settings,
+                    "sources": {**existing, **sources}}
+        if kind == "libraries":
+            if not self.config.library:
+                raise AgentError("configuration", "请先选择并保存媒体库根目录。")
+            layout = self.config.layout
+            return {**layout, **settings, "defaults": {**layout["defaults"], **settings.get("defaults", {})}}
+        current = integration_settings(data, kind, name)
+        if kind == "qbittorrent" and "mappings" in settings:
+            validate_public(kind, settings)
+            for row in settings["mappings"]:
+                root = self.config.roots[row["source"]]
+                self.browse_storage(str(root / row.get("subfolder", "")))
+        if current and "url" not in settings and kind != "tmdb":
+            settings = {**settings, "url": resolved_endpoint(data, f"{kind}:{name}")}
+        return settings
 
     @capability('propose', audiences=('mcp', 'chat'), kind=SETUP_KINDS, settings=SETUP_SETTINGS)
     def propose_service(self, kind: str, name: str, settings: dict):
         with self.store.lock("setup"):
-            return propose(self.store, self.config, kind, name, settings, self.guard_proposal)
+            data = live_data(self.store, self.config)
+            settings = self.assisted_settings(kind, name, settings, data)
+            turn = CHAT_TURN.get()
+            return propose(self.store, self.config, data, kind, name, settings, self.guard_proposal,
+                           assisted=bool(turn and turn.settings))
 
     @capability('propose', audiences=('mcp', 'chat'), kind={"enum": list(PUBLIC_OPTIONS)},
                 description="Propose fresh credential references for an existing integration. "
-                            "The operator enters all new values privately and approves after verification.")
+                            "The operator enters new values privately and approves to test and save.")
     def propose_credential_rotation(self, kind: str, name: str):
         with self.store.lock("setup"):
+            self.assisted_settings(kind, name, None)
             return propose_rotation(self.store, self.config, kind, name, self.guard_proposal)
 
     @capability('read', audiences=('mcp', 'chat', 'goal'))
@@ -240,15 +586,20 @@ class ConfigurationService:
                               for key, previous in undo["values"].items()]
             else:
                 comparison = proposal_comparison(effective, draft)
-        for row in comparison:
-            key = key_parts(row["key"])
-            if (spec := lookup(key)) and spec.credential:
-                row["credential"] = True
-                for side in ("before", "after"):
-                    row[side] = credential_status(key[-1], row[side], None)["status"]
-        return with_credentials({**draft, "status": state, "comparison": comparison,
-                                 "can_rollback": can_rollback(self, draft, effective, active, heads),
-                                 "active": heads.get(draft["key"]) == proposal_id}, set(file_references(effective)))
+        current = heads.get(draft["key"]) == proposal_id
+        result = with_credentials(draft, set(file_references(effective)))
+        private_fields = []
+        for item in result["credentials"]:
+            if state == "NEEDS_APPROVAL" and not item["in_use"]:
+                try:
+                    self.credential_owner(item["reference"], [proposal_id])
+                except AgentError:
+                    continue
+                private_fields.append(item["field"])
+        return {**result, "status": state, **proposal_review(draft, comparison, effective),
+                "private_fields": private_fields,
+                "can_rollback": can_rollback(self, draft, effective, active, heads),
+                "can_discard": can_discard(state, current), "active": current}
 
     @capability('read', audiences=('mcp',), status={"enum": list(PROPOSAL_STATES)}, limit=PAGE_100, offset=OFFSET,
                 description="List setup proposals, newest first, with their review status, including configuration drift")
@@ -264,6 +615,14 @@ class ConfigurationService:
 
     def guard_proposal(self, keys):
         self.settings_file.authorize(keys, proposal=True)
+        turn = CHAT_TURN.get()
+        if turn and turn.settings and (field := turn.settings.get("field")):
+            focus = key_parts(field)
+            for key in keys:
+                path = key_parts(key)
+                if path != focus and not (path[:-1] == focus[:-1] and lookup(path).credential
+                                          and (lookup(focus).credential or focus[-1] == "url")):
+                    raise AgentError("permission_denied", "Change outside the selected setting")
 
     def proposal_snapshot(self):
         # Inspect the file even when an editor preserved its size and timestamps.
@@ -289,6 +648,19 @@ class ConfigurationService:
             self.store.remember_many([], forget=[f"setup:staged:{reference}"])
             secrets.retry_private_cleanup(self.store, self.settings_file.path)
 
+    def credential_owner(self, reference, owners):
+        """Existing files may only be corrected by the proposal that staged this exact file."""
+        identity = (secrets.private_file_identity(reference)
+                    if isinstance(reference, str) and secrets.PRIVATE_REFERENCE.fullmatch(reference) else None)
+        if identity is None:
+            if not owners:
+                raise AgentError("not_found", "Unknown pending credential")
+            return owners[0], None
+        marker = self.store.recall(f"setup:staged:{reference}") or {}
+        if marker.get("proposal") not in owners or marker.get("file") != identity:
+            raise AgentError("invalid_state", "Credential file already exists. Propose a credential change.")
+        return marker["proposal"], identity
+
     def provide_credential(self, reference, value):
         # Serialize the eligibility check and write with setup approval and rollback.
         with self.store.lock("setup"):
@@ -304,17 +676,7 @@ class ConfigurationService:
             owners = [proposal["id"] for proposal in pending if reference not in proposal.get("inherited", ())
                       and any(ref == reference for _, ref in credential_fields(proposal))]
             scope = f"setup:staged:{reference}"
-            identity = (secrets.private_file_identity(reference)
-                        if isinstance(reference, str) and secrets.PRIVATE_REFERENCE.fullmatch(reference) else None)
-            if identity is not None:
-                marker = self.store.recall(scope) or {}
-                if marker.get("proposal") not in owners or marker.get("file") != identity:
-                    raise AgentError("invalid_state", "Credential file already exists. Propose a credential change.")
-                owner = marker["proposal"]
-            elif owners:
-                owner = owners[0]
-            else:
-                raise AgentError("not_found", "Unknown pending credential")
+            owner, identity = self.credential_owner(reference, owners)
             if CALL_AUDIENCE.get() != "operator":
                 draft = get_proposal(self.store, owner)
                 after = draft["after"]
@@ -348,7 +710,7 @@ class ConfigurationService:
             heads = self.store.recall("settings:proposal_heads") or {}
             current = proposal_heads(self.store, heads)
             state = reviewed_status(self.store, proposal_id, draft, current, live_data(self.store, self.config), heads)
-            if heads.get(draft["key"]) == proposal_id or state not in {"NEEDS_APPROVAL", "NEEDS_RECREATION"}:
+            if not can_discard(state, heads.get(draft["key"]) == proposal_id):
                 raise AgentError("invalid_state", "Only waiting setup proposals can be discarded")
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
@@ -362,6 +724,43 @@ class ConfigurationService:
                            ("setup:draft:" + proposal_id,))
                 self.store._audit(db, proposal_id, "discard_setup")
             return {"id": proposal_id, "status": "DISCARDED"}
+
+    def verify_proposed_connection(self, candidate, kind, name, verified, rollback):
+        settings = integration_instances(candidate, kind).get(name, {})
+        key = verified_key(kind, name)
+        # Undo may restore a manual connection, remove it or leave only local TMM.
+        if rollback and not (settings and (kind == "tmdb" or settings.get("url") or settings.get("url_env"))):
+            verified[key] = None
+            return None
+        result, verified[key] = self.check_connection(candidate, kind, name, settings, proposal=True)
+        return result
+
+    def verify_automation(self, candidate, *, trigger_limit=None):
+        check = self.preview_automation(candidate)
+        check["triggers"] = check["triggers"][:trigger_limit]
+        status = guide_download_status(candidate)
+        wait = self.download_sync_wait()
+        lines = [] if wait and status == "auto" else [REVIEW["polling"][status]]
+        if wait:
+            lines.append(wait.rstrip("。"))
+        lines.extend(self._policy_summary(candidate, check))
+        return {**check, "sync_downloads": status == "auto" and not wait, "download_sync_wait": wait,
+                "summary": "。".join(lines) + "。"}
+
+    @staticmethod
+    def _policy_summary(candidate, check):
+        modes = {**SETTINGS_CATALOG["downloadFiles"]["modes"], "disabled": REVIEW["disabled"]}
+        lines = [REVIEW["default"] + " · " + modes[check["default"]["outcome"]]]
+        for index, row in enumerate(check["triggers"], 1):
+            lines.append(REVIEW["trigger"].format(index=index, approval=REVIEW["approval"][row["approval"] or "default"],
+                                                  execution=REVIEW["execution"][row["execution"] or "default"]))
+        if not check["permissions"]["create_links"]:
+            lines.append(REVIEW["linksOff"])
+        for kind, permission in (("tmm", "scrape_metadata"), ("plex", "refresh_plex")):
+            service = candidate.data.get(kind, {})
+            if (service.get("url") or service.get("url_env") or service.get("executable")) and not check["permissions"][permission]:
+                lines.append(REVIEW["denied"].format(action=SETTINGS_CATALOG["fieldLabels"][permission]))
+        return lines
 
     @capability('mutate', confirmation="by_setting_tier")
     def approve_setup(self, proposal_id: str):

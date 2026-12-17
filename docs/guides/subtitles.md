@@ -81,7 +81,7 @@ mediaagent call propose_subtitles --args '{"files":[{"root":"uploads","path":"..
 
 人工确认季集、语言和片源版本无误后：
 
-1. 在「设置 → 自动整理」开启复制字幕，或运行 `mediaagent config set permissions.copy_subtitles true`；
+1. 在「设置 → 自动整理」开启「复制补充字幕到媒体库」，或运行 `mediaagent config set permissions.copy_subtitles true`；
 2. 在开启权限之后生成计划（修改权限等配置会使之前的计划失效）；
 3. 执行：
 

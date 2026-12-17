@@ -1,9 +1,9 @@
 import { html, useState } from './vendor/htm-preact.module.js';
 import { errorText, request } from './api.js';
-import { label, t } from './strings.js';
-import { Notice } from './ui.js';
+import { label, proposalReview, t } from './strings.js';
+import { reveal } from './ui.js';
 
-export function Credential({ field, reference, provided, signal, refresh }) {
+export function Credential({ field, reference, provided, editing, edit, signal, refresh }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -32,14 +32,17 @@ export function Credential({ field, reference, provided, signal, refresh }) {
   }
 
   const caption = label('credentialField', field);
-  if (provided) return html`<p class="credential-card" role="status">✓ ${caption} · ${t('credentialSaved')}</p>`;
+  if (provided && editing !== reference) return html`<div class="credential-card">
+    <span role="status">✓ ${caption} · ${t('credentialSaved')}</span>
+    <button type="button" disabled=${!!editing} onClick=${() => edit(reference)}>${proposalReview.edit}${caption}</button></div>`;
   const username = field === 'username';
   return html`<form class="credential-card" onSubmit=${submit}>
     <label class="field">${caption}
-      <input type=${username ? 'text' : 'password'} name="credential"
+      <input type=${username ? 'text' : 'password'} name="credential" ref=${provided ? reveal : null}
         autoComplete=${username ? 'username' : field === 'password' ? 'new-password' : 'off'} required disabled=${busy} />
     </label>
-    <${Notice} message=${error} />
+    ${error && html`<p role="alert" class="notice" ref=${reveal} tabindex="-1">${error}</p>`}
     <button disabled=${busy}>${busy ? t('saving') : t('saveCredential')}</button>
+    ${provided && html`<button type="button" disabled=${busy} onClick=${() => edit('')}>${t('cancel')}</button>`}
   </form>`;
 }

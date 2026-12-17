@@ -8,6 +8,7 @@ from contextvars import copy_context
 from xml.etree import ElementTree
 
 from ..capabilities import capability
+from ..config.catalog import SETTINGS_CATALOG
 from ..config.proposals import CREDENTIALS, downloader_uses_login, verify
 from ..errors import AgentError
 from ..integrations.http import REQUEST_DEADLINE
@@ -42,8 +43,8 @@ def probe_candidate(kind, address):
         info = reply.get("info") if isinstance(reply, dict) else None
         return (isinstance(info, dict) and isinstance(info.get("title"), str)
                 and "tinymediamanager" in info["title"].lower() and "openapi" in reply)
-    except (AgentError, OSError, ValueError, ElementTree.ParseError, RecursionError):
-        return False
+    except (AgentError, OSError, ValueError, ElementTree.ParseError, RecursionError) as exc:
+        return None if isinstance(exc, TimeoutError) or time.monotonic() >= client.deadline else False
 
 
 def configured_check(service, row, settings):
@@ -72,17 +73,22 @@ def configured_check(service, row, settings):
 
 
 class ServiceDiscovery:
-    @capability("read")
-    def detect_services(self):
+    @capability("read", hidden=("kinds", "instance"))
+    def detect_services(self, *, kinds=("qbittorrent", "plex", "tmm", "tmdb", "resource_source"), instance=None):
         """Test configured integrations and identify known local services without saving anything."""
         checks = []
         probes = {}
-        for kind in ("qbittorrent", "plex", "tmm", "tmdb", "resource_source"):
+        for kind in kinds:
             configured = integration_instances(self.config, kind)
             for name, settings in configured.items():
+                if instance and name != instance:
+                    continue
                 environment = {field: settings[field + "_env"] for field in ("url", *CREDENTIALS[kind])
                                if settings.get(field + "_env") and not settings.get(field + "_file")}
                 row = {"kind": kind, "name": name, "configured": True, "environment": environment}
+                if kind == "qbittorrent":
+                    mode = self.config.download_path_mode(name)
+                    row["download_path"] = SETTINGS_CATALOG["downloadPaths"][mode or "missing"]
                 future = POOL.submit(copy_context().run, configured_check, self, row.copy(), settings)
                 checks.append((row, future))
             if not configured and kind != "resource_source":
@@ -104,8 +110,15 @@ class ServiceDiscovery:
             elif future:
                 rows.append({**row, "status": "failed", "message": verification_reason(TimeoutError(), row["kind"])})
             else:
-                address = next((url for url, probe in probes[row["kind"]] if probe in done and probe.result()), None)
-                rows.append({**row, "status": "found" if address else "missing", "address": address})
+                candidates = probes[row["kind"]]
+                results = {url: probe.result() if probe in done else None for url, probe in candidates}
+                addresses = [url for url, found in results.items() if found]
+                complete = None not in results.values()
+                if not complete:
+                    row.update(complete=False, message=verification_reason(TimeoutError(), row["kind"]))
+                address = addresses[0] if complete and len(addresses) == 1 else None
+                rows.append({**row, "status": "found" if addresses else "missing", "candidates": addresses,
+                             "address": address})
         offline = []
         for name in self.config.roots:
             try:

@@ -9,7 +9,7 @@ from contextvars import ContextVar
 
 from ..capabilities import Registry
 from ..config import Config
-from ..config.file_service import CALL_AUDIENCE, INVALID, SettingsFile, file_error
+from ..config.file_service import CALL_AUDIENCE, INVALID, SettingsFile, configuration_error, confirm_plan_impact, file_error
 from ..errors import AgentError
 from ..library.execution import Executor
 from ..library.files import Files
@@ -19,6 +19,7 @@ from ..store.store import AUDIT_INTERFACE, Store
 from ..store.goal_store import GoalStore
 from .chat import ChatSessions, ChatWorkers
 from .goals import GoalService
+from .health import SCHEDULE, HealthService
 from .configuration import ConfigurationService
 from .service_discovery import ServiceDiscovery
 from .settings import SettingsCapabilities
@@ -54,28 +55,46 @@ class CallConfig:
 
 
 class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService, DownloadService, PlanningService,
-              LibraryService, SubtitleService, UploadService, TaskService, WorkerService, GoalService, OverviewService):
+              LibraryService, SubtitleService, UploadService, TaskService, WorkerService, GoalService, OverviewService,
+              HealthService):
     """Shared application entry point for the CLI, MCP, and internal workflows."""
 
-    def __init__(self, config, integrations: Integrations | None = None, *, inspection_only=False):
+    def __init__(self, config, integrations: Integrations | None = None, *, inspection_only=False, health_only=False):
         self.integrations = integrations if integrations is not None else BuiltinIntegrations()
-        self.store = None if inspection_only else Store(config.state)
+        self.store = None
         self.settings_file = SettingsFile(self, config)
         self.call_config = CallConfig(self.settings_file)
         self.files = Files(self.call_config)
         if inspection_only:
             return
+        if health_only:
+            self.settings_file.inspection_config()
+        self.store = self.settings_file.store = Store(config.state, source_locator=self._source_locator)
+        # A full pass by a peer since this service started also covers our first round.
+        self._initial_health = (self.store.recall(SCHEDULE) or {}).get("last_full")
+        self._worker_started = False
         self.goals = GoalStore(self.store)
         self.chat_workers = ChatWorkers()
         self.reload_setup()
+        if health_only:
+            return
         if self.settings_file.error and self.settings_file.fingerprint is None:
-            detail = self.settings_file.error
-            error = AgentError("configuration", detail["message"])
-            error.location = detail["location"]
-            raise error
+            raise configuration_error(self.settings_file.error)
         self.executor = Executor(self.call_config, self.store, self.files)
         self.router = Router(self.call_config, lambda name, arguments: self.invoke(name, arguments, "planner"),
                              REGISTRY.schemas("planner"), record=self.store.record_model_usage)
+
+    def _source_locator(self):
+        """Use one set of declared storage views for the entire lookup, without accessing disk."""
+        roots = self.config.roots
+        space = self._path_inspection()
+
+        def locate(root, path):
+            if space.mounts and root in roots:
+                return space.source_location(roots[root], path) or (root, path)
+            return root, path
+
+        return locate
 
     @property
     def config(self):
@@ -87,9 +106,10 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
         if inspect == "settings_check":
             return cls(Config(path, load=False), integrations, inspection_only=True)
         try:
-            return cls(Config(path), integrations, inspection_only=inspect == "detect_plex_paths")
+            return cls(Config(path), integrations, inspection_only=inspect == "detect_plex_paths",
+                       health_only=inspect == "health_report")
         except INVALID as exc:
-            if inspect != "settings_show":
+            if inspect not in {"settings_show", "health_report"}:
                 if isinstance(exc, AgentError):
                     raise
                 detail = file_error(path, exc)
@@ -135,16 +155,17 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
             raise AgentError("invalid_arguments", "Unknown calling interface")
         if deferred and audience != "operator":
             raise AgentError("invalid_arguments", "Only operator calls may defer argument checks")
-        if self.store is None and name not in {"settings_check", "settings_show", "detect_plex_paths"}:
+        if self.store is None and name not in {"settings_check", "settings_show", "detect_plex_paths", "health_report"}:
             raise AgentError("configuration", "A valid configuration is required")
         item = REGISTRY.validate(name, arguments, audience, deferred)
         context = AUDIT_INTERFACE.set(interface)
         audience_context = CALL_AUDIENCE.set(audience)
         binding = None
         try:
-            if name != "run_worker_once" and (self.call_config.bound.get() is None or audience == "chat"):
+            if (name not in {"run_worker_once", "health_report"}
+                    and (self.call_config.bound.get() is None or audience == "chat")):
                 if name == "detect_plex_paths":
-                    binding = self.call_config.bound.set(self.settings_file.inspection_config())
+                    binding = self.call_config.bound.set(self.settings_file.inspection_config(check_hardlinks=False))
                 else:
                     if self.store is not None and name != "settings_check":
                         self.reload_setup(read_only=item.effect == "read")

@@ -10,11 +10,13 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from email.message import Message
+from functools import partial
 from pathlib import Path
+from threading import Event
 from urllib.request import parse_http_list
 
 import uvicorn
-from anyio import from_thread, sleep, to_thread
+from anyio import create_task_group, from_thread, sleep, to_thread
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
@@ -27,7 +29,8 @@ from ...app.explanations import HOST_ACCESS, PAGE_MESSAGES, failure_explanation
 from ...app.configuration import lan_host, parse_authority
 from ...app.uploads import stage_upload
 from ...app.web_auth import REMEMBER_SECONDS, WebAuth
-from ...errors import AgentError, RedirectConfirmation
+from ...app.service import confirm_plan_impact
+from ...errors import AgentError, PlanImpact, RedirectConfirmation
 from ..http_security import listener
 
 
@@ -125,6 +128,8 @@ class BrowserSecurity(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         try:
             response = await self.checked_response(request, call_next)
+        except PlanImpact as exc:
+            response = error(409, exc.code, str(exc), **exc.details)
         except RedirectConfirmation as exc:
             response = error(403, exc.code, str(exc), redirect=exc.acknowledgement)
         except AgentError as exc:
@@ -194,7 +199,9 @@ class BrowserSecurity(BaseHTTPMiddleware):
                 return error(413, "body_too_large", "Request body exceeds 1 MiB")
             body.extend(chunk)
         request.state.body = body
-        with auth.request_session(token):
+        acknowledgements = request.headers.getlist("X-Plan-Impact")
+        ack = acknowledgements[0] if username and len(acknowledgements) == 1 else None
+        with auth.request_session(token), confirm_plan_impact(ack):
             return await call_next(request)
 
 
@@ -448,11 +455,25 @@ def create_app(service):
     web_listener(service.config.web)
     auth = WebAuth(service)
 
+    async def monitor(stop):
+        startup = True
+        while not stop.is_set():
+            await to_thread.run_sync(partial(service.check_health_due, stop=stop, startup=startup))
+            startup = False
+            await sleep(5)
+
     @asynccontextmanager
     async def lifespan(app):
         await to_thread.run_sync(auth.startup)
         try:
-            yield
+            async with create_task_group() as group:
+                stop = Event()
+                group.start_soon(monitor, stop)
+                try:
+                    yield
+                finally:
+                    stop.set()
+                    group.cancel_scope.cancel()
         finally:
             await to_thread.run_sync(service.chat_workers.shutdown)
 

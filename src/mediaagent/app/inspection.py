@@ -12,19 +12,24 @@ import shutil
 import stat
 import time
 from collections import defaultdict
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
-from ..config.proposals import effective_endpoint, subject_hash
+from .downloads import torrent_summary
+from .secrets import CHAT_CREDENTIALS
+from ..config.proposals import CREDENTIALS, effective_endpoint, plex_connection_stamp, subject_hash
 from ..config.catalog import LIBRARY_MESSAGES, SETTINGS_CATALOG, display
 from ..config.libraries import PLEX_TYPES, default_sections, library_layout
+from ..config.settings import mapping_warnings
 from ..capabilities import OFFSET, PAGE_100, TMDB_ID, capability
 from ..config.file_service import CALL_AUDIENCE, PLEX_PROVISIONAL, require_confirmation
 from ..integrations.media_servers.plex import SECTION_TYPES
+from ..integrations.downloaders.qbittorrent import LOGIN_STOP, ready, selected_media
 from ..integrations.http import REQUEST_DEADLINE, contains_secret, secret, secret_directory
 from ..config import AgentError
 from ..paths.directories import open_directory
 from ..paths.validation import relative, source_relative
-from ..domain import VIDEO
+from ..store.store import Store
+from ..domain import MEDIA, VIDEO, valid_section_id
 from ..library.files import media_files
 from ..recognition import anidb
 from ..recognition.media_evidence import probe_video
@@ -32,6 +37,7 @@ from ..recognition.recognition import parse
 from ..store.store import encode
 from ..paths.topology import absolute, local_mounts, mount_for, remote_key, sample_signature
 from ..paths.pathspace import PathSpace, mapped_download_ref
+from .explanations import PAGE_MESSAGES
 
 
 def mount_candidates(config, mounts=None):
@@ -144,11 +150,13 @@ def classify_library(folder, blocked, deadline=None):
 PLEX_INDEX_MATCH = "plex:indexed-library:v3:"
 
 
-def section_roots(section, folder):
+def section_roots(section, folder, *, exclude=()):
     """Plex roots implied by full named-library folder suffixes in this section."""
     roots = set()
     for value in section["locations"]:
         path = absolute(value)
+        if path in exclude:
+            continue
         suffix = type(path)(folder)
         if len(path.parts) > len(suffix.parts):
             root = path.parents[len(suffix.parts) - 1]
@@ -157,24 +165,89 @@ def section_roots(section, folder):
     return roots
 
 
-def library_sections(config, catalog, visible_root=None):
-    matches = {}
-    if not config.library or not catalog["complete"]:
-        return matches
-    visible_root = visible_root or config.data.get("plex", {}).get("visible_root")
-    for library in config.layout["libraries"]:
-        try:
-            remote = config.path_space.library_path("plex", config.library, library["folder"], visible_root)
-        except AgentError:
+def plex_projection(config, folder):
+    """Only trust a deployed Plex path that resolves back to the local storage coordinate."""
+    space = config.path_space
+    try:
+        remote = space.library_path("plex", config.library, folder, config.data["plex"].get("visible_root"))
+        if space.has_view("plex"):
+            local = space.locate("mediaagent", config.library / folder)
+            if len(local) != 1 or space.locate("plex", remote) != local:
+                return None
+        return remote
+    except AgentError:
+        return None
+
+
+def plex_mapped(config):
+    return config.path_space.has_view("plex") or bool(config.data["plex"].get("visible_root"))
+
+
+def accepts_plex_root(config, folder, root, owners):
+    """Indexed evidence cannot override a mapping or another library's full path."""
+    remote = absolute(root) / folder
+    if plex_mapped(config):
+        return remote == plex_projection(config, folder)
+    return owners.get(remote, folder) == folder
+
+
+def library_sections(service, catalog, endpoint, overrides=None):
+    config = service.config
+    if endpoint != plex_endpoint_stamp(config):
+        raise AgentError("configuration_changed", LIBRARY_MESSAGES["sectionChanged"])
+    rows = config.layout["libraries"]
+    sections = {s["id"]: s for s in catalog["sections"]}
+    locations = {key: {absolute(path) for path in s["locations"]} for key, s in sections.items()}
+    stamp = hashlib.sha256(encode([endpoint, config.storage_version, config.layout, catalog["sections"],
+                                   config.data["plex"].get("visible_root")]).encode()).hexdigest()
+    selected, proofs = service.plex_library_records(endpoint)
+    selected.update({row["name"]: row["plex_section"] for row in rows if "plex_section" in row})
+    selected.update(overrides or {})
+    omitted = [row["name"] for row in rows if selected.get(row["name"], False) is None]
+    saved = {name: key for name, key in selected.items() if key}
+    choices, matches, suggested = {}, {}, {}
+    folders = {row["name"]: plex_projection(config, row["folder"]) for row in rows} if config.library else {}
+    owners = {folders[row["name"]]: row["folder"] for row in rows if folders.get(row["name"])}
+    hints = []
+    for row in rows:
+        name, kind = row["name"], PLEX_TYPES[row["type"]]
+        choices[name] = [key for key, s in sections.items() if s["type"] == kind]
+        if name in selected:
+            key = selected[name]
+            if key in choices[name]:
+                matches[name] = {"section": key, "title": sections[key]["title"], "manual": True,
+                                 "mismatch": False, "verification_pending": not locations[key] or not catalog["complete"]}
             continue
-        rows = [row for row in catalog["sections"] if str(remote) in row["locations"]]
-        manual = [row for row in catalog["sections"] if row["id"] == str(library.get("plex_section"))
-                  and any(remote.is_relative_to(absolute(location)) for location in row["locations"])]
-        if len(rows) == 1 or len(manual) == 1:
-            row = manual[0] if len(manual) == 1 else rows[0]
-            matches[library["name"]] = {"section": int(row["id"]), "title": row["title"], "manual": rows != [row],
-                                        "mismatch": row["type"] != PLEX_TYPES[library["type"]]}
-    return matches
+        remote = folders.get(name)
+        if not catalog["complete"] or remote is None:
+            continue
+        proof = proofs.get(name)
+        if proof and proof["stamp"] == stamp:
+            match = proof["match"]
+            key = str(match["section"])
+            root = match["visible_root"]
+            if key in choices[name] and (not root or accepts_plex_root(config, row["folder"], root, owners)):
+                if root:
+                    owners[absolute(root) / row["folder"]] = row["folder"]
+                matches[name] = {**match, "section": key}
+                continue
+        exact = [key for key, paths in locations.items() if remote in paths]
+        if len(exact) == 1 and exact[0] in choices[name]:
+            key = suggested[name] = exact[0]
+            matches[name] = {"section": key, "title": sections[key]["title"], "manual": False, "mismatch": False}
+        elif not exact and not plex_mapped(config):
+            hints.append(row)
+    # Reserve full paths (including skipped libraries) before offering folder hints.
+    for row in hints:
+        name = row["name"]
+        keys = [key for key in choices[name] if section_roots(sections[key], row["folder"], exclude=owners)]
+        if len(keys) == 1:
+            suggested[name] = keys[0]
+    candidates = {name: ids for name, ids in choices.items()
+                  if catalog["complete"] and ids and name not in matches and name not in omitted}
+    return {"libraries": matches, "omitted": omitted, "candidates": candidates, "choices": choices,
+            "saved": saved, "suggested": suggested, "endpoint": endpoint, "stamp": stamp,
+            "revision": config.fingerprint[2]}, owners
 
 
 def folder_access(path):
@@ -195,13 +268,41 @@ def _qualifying_video(filename, size):
             and not SAMPLE_NAME.search(filename.as_posix()))
 
 
-class MappingProbeBudget:
-    def __init__(self):
+class MappingProbe:
+    def __init__(self, deadline=None, stop=None):
+        self.stop = stop
         self.deadline = time.monotonic() + TIME_LIMIT
+        if deadline is not None:
+            self.deadline = min(self.deadline, deadline)
         self.attempts = 0
+        self.credentials = CHAT_CREDENTIALS.get(set())
+
+    def connect(self, service, instance):
+        self.adapter = service.qbit(instance)
+        settings = service.config.data["qbittorrent"][instance]
+        self.credentials.update(secret(settings, field) for field in (*CREDENTIALS["qbittorrent"], "api_key", "key")
+                                if settings.get(field + "_file") or settings.get(field + "_env"))
+        self.collect_session()
+        return self.adapter
+
+    def collect_session(self):
+        values = self.adapter.session_secrets() if hasattr(self.adapter, "session_secrets") else ()
+        if isinstance(values, (tuple, list)):
+            self.credentials.update(v for v in values if isinstance(v, str))
+
+    def read(self, method, *args, **kwargs):
+        try:
+            return method(*args, **kwargs)
+        finally:
+            # A response can replace the SID even when the read fails.
+            self.collect_session()
+
+    def private_path(self, path):
+        return contains_secret(path, self.credentials, reject_unresolved=False)
 
     def exhausted(self):
-        return self.attempts >= PROBE_LIMIT or time.monotonic() >= self.deadline
+        return (self.stop is not None and self.stop.is_set() or
+                self.attempts >= PROBE_LIMIT or time.monotonic() >= self.deadline)
 
     def matches(self, files, roots, save, filename, size):
         hits = {}
@@ -236,17 +337,225 @@ def _mapping_resolution(instance, save, filename, roots, mappings):
         raise
 
 
-def _session_secrets(adapter):
-    cookies = adapter.session_secrets() if hasattr(adapter, "session_secrets") else ()
-    return cookies if isinstance(cookies, (tuple, list)) else ()
+def subject_id(name, location):
+    return hashlib.sha256(encode([name, location]).encode()).hexdigest()
 
 
-def _private_download_path(path, credentials):
-    return contains_secret(path, [v for v in credentials if isinstance(v, str) and len(v) >= 4],
-                           reject_unresolved=False)
+DOWNLOADING = {"downloading", "forcedDL", "queuedDL", "stalledDL", "metaDL", "forcedMetaDL"}
+FINISHED = {"uploading", "forcedUP", "queuedUP", "stalledUP", "pausedUP", "stoppedUP"}
+PROBE_ERRORS = (AgentError, OSError, ValueError, TypeError, KeyError)
 
 
-def _detect_mappings(service, instance, budget, setup_roots=None, credentials=None):
+def _inventory_state(torrent):
+    state, progress = torrent.get("state"), torrent.get("progress")
+    left = torrent.get("amount_left", 0)
+    added = torrent.get("added_on", 0)
+    if (not isinstance(state, str) or type(progress) not in (float, int) or not 0 <= progress <= 1
+            or type(left) is not int or left < 0 or type(added) is not int or added < 0):
+        return "unknown"
+    if state in DOWNLOADING and progress < 1:
+        return "active"
+    if state in FINISHED and ready(torrent):
+        return "finished"
+    if state in {"pausedDL", "stoppedDL"} and progress < 1:
+        return "unused"
+    return "unknown"
+
+
+def _media_impact(service, instance, save, entries, finished, budget, unreadable, pending_videos=None):
+    if not isinstance(entries, list) or not entries:
+        return "unknown", False
+    complete = len(entries) <= FILE_LIMIT
+    files = {}
+    seen = set()
+    for position, entry in enumerate(entries[:FILE_LIMIT]):
+        if budget.exhausted():
+            complete = False
+            break
+        try:
+            # A second row can contradict selection even if it is itself unselected.
+            index = entry.get("index", position) if isinstance(entry, dict) else None
+            if type(index) is not int or index < 0:
+                complete = False
+                continue
+            if index in seen:
+                files.pop(index, None)
+                complete = False
+                continue
+            seen.add(index)
+            selected = selected_media(entry)
+            name = entry["name"]
+            if not name.isprintable() or PureWindowsPath(name).anchor:
+                complete = False
+                continue
+            filename = source_relative(name.replace("\\", "/"))
+            extension = filename.suffix.lower()
+            if extension not in MEDIA or not entry["priority"]:
+                continue
+            # An active, selected video need not have reached 100% or have its final name on disk.
+            if finished and not selected or type(entry.get("size")) is not int or entry["size"] < 0:
+                complete = False
+                continue
+            files[index] = filename, entry["size"]
+        except PROBE_ERRORS:
+            complete = False
+
+    # No side of a conflicting index can establish a missing file.
+    access = set()
+    video = any(filename.suffix.lower() in VIDEO for filename, _ in files.values())
+    for filename, size in files.values():
+        if budget.exhausted():
+            complete = False
+            break
+        budget.attempts += 1
+        try:
+            result = service._download_access(instance, save, filename, size, finished, unreadable,
+                                              pending_videos=pending_videos)
+            if result is not None:
+                access.add(result)
+        except PROBE_ERRORS:
+            complete = False
+    complete &= not budget.exhausted()
+    if not video or not access:
+        return "unused" if complete else "unknown", complete
+    for problem in ("unmapped", "unreadable"):
+        if problem in access:
+            return problem, complete
+    return "readable" if complete else "unknown", complete
+
+
+def _download_impact(observations):
+    """Keep positive evidence through gaps, but conflicting translations cannot prove impact."""
+    states = {state for state, _ in observations} - {"unknown", "unused"}
+    if len(states) > 1:
+        return "unknown", False
+    return next(iter(states), "unused"), all(complete for _, complete in observations)
+
+
+def _location_impact(service, instance, budget, adapter=None):
+    settings = service.config.data["qbittorrent"][instance]
+    setup = adapter is not None
+    if adapter is None:
+        if budget.exhausted():
+            raise TimeoutError
+        token = LOGIN_STOP.set(budget.stop)
+        try:
+            adapter = budget.connect(service, instance)
+        finally:
+            LOGIN_STOP.reset(token)
+
+    if budget.exhausted():
+        raise TimeoutError
+    torrents = budget.read(adapter.torrents, filter="all", sort="added_on", reverse="true", limit=TORRENT_LIMIT + 1)
+    if not isinstance(torrents, list):
+        raise ValueError
+    inventory_complete = len(torrents) <= TORRENT_LIMIT
+    locations = {}
+
+    def location(raw):
+        save = absolute(raw)
+        if not raw.isprintable() or "\\" in raw and not isinstance(save, PureWindowsPath):
+            raise ValueError
+        # Group Windows aliases for counting, but translate each torrent's own spelling.
+        key = remote_key(save)
+        previous, downloads = locations.setdefault(key, (save, defaultdict(list)))
+        if str(save) < str(previous):
+            locations[key] = save, downloads
+        return save, downloads
+
+    # Setup checks the default with its completed-file sample, even with active downloads.
+    if not torrents and not setup and not budget.exhausted() and hasattr(adapter, "default_save_path"):
+        default = budget.read(adapter.default_save_path)
+        if default is not None:
+            location(default)
+    inventory_complete &= not budget.exhausted()
+    inventory = defaultdict(list)
+    finished = []
+    for torrent in torrents[:TORRENT_LIMIT]:
+        if budget.exhausted():
+            inventory_complete = False
+            break
+        item = torrent_summary(torrent)
+        if not item or not isinstance(torrent.get("category", ""), str):
+            inventory_complete = False
+            continue
+        if settings.get("category") and torrent.get("category") != settings["category"]:
+            if "category" not in torrent:
+                inventory_complete = False
+            continue
+        try:
+            save, downloads = location(torrent.get("save_path"))
+        except PROBE_ERRORS:
+            inventory_complete = False
+            continue
+        state = _inventory_state(torrent)
+        if state == "finished":
+            finished.append(item["hash"])
+        inventory[item["hash"]].append((torrent, save, downloads, state))
+
+    unreadable = defaultdict(set)
+    jobs, videos = service.store.pending_download_work(instance, finished)
+    for digest, records in inventory.items():
+        # One file request per hash, with separate probes for distinct local translations.
+        probes = {}
+        for torrent, save, downloads, state in records:
+            if state == "unused":
+                continue
+            if state == "unknown" or budget.exhausted():
+                downloads[digest].append(("unknown", False))
+                continue
+            by_path = False
+            if state == "finished":
+                pending = service._awaiting_organization(jobs.get(digest, ()), torrent, settings.get("category"))
+                if pending is None:
+                    downloads[digest].append(("unknown", False))
+                if not pending:
+                    try:
+                        if not service._may_contain_pending_video(instance, save, videos):
+                            continue
+                    except PROBE_ERRORS:
+                        downloads[digest].append(("unknown", False))
+                        continue
+                    by_path = True
+            probes[str(save), state == "finished", by_path] = downloads[digest], unreadable[save]
+        if not probes:
+            continue
+        try:
+            if budget.exhausted():
+                raise TimeoutError
+            entries = budget.read(adapter.files, digest)
+        except PROBE_ERRORS:
+            entries = None
+        for (path, completed, by_path), (observations, sources) in probes.items():
+            observations.append(_media_impact(
+                service, instance, path, entries, completed, budget, sources, videos if by_path else None))
+
+    # Setup checks these paths after sampling. Health findings can outlive the credentials.
+    rows = []
+    for key, (save, downloads) in sorted(locations.items()):
+        results = [_download_impact(values) for values in downloads.values()]
+        states = [value for value, _ in results]
+        problems = [value for value in states if value in {"unmapped", "unreadable"}]
+        state = ("unmapped" if "unmapped" in problems else "unreadable" if problems else
+                 "readable" if "readable" in states else "unused")
+        remote = str(save)
+        if not setup and budget.private_path(remote):
+            remote = None
+        rows.append({"remote": remote, "location_id": subject_id(instance, key),
+                     "state": state, "affected": len(problems),
+                     "complete": all(verified for _, verified in results)})
+        if len(unreadable[save]) == 1:
+            rows[-1]["download_source"], = unreadable[save]
+    # A gap in the torrent inventory affects every location. A file-list failure is local.
+    for row in rows:
+        row["complete"] &= inventory_complete
+        if not row["complete"] and not row["affected"]:
+            row["state"] = "unknown"
+    complete = inventory_complete and all(row["complete"] for row in rows)
+    return {"complete": complete, "locations": rows}
+
+
+def _detect_mappings(service, instance, budget, setup_roots=None, adapter=None):
     settings = service.config.data.get("qbittorrent", {}).get(instance)
     if settings is None:
         raise AgentError("not_found", "找不到指定的 qBittorrent 实例。")
@@ -264,35 +573,27 @@ def _detect_mappings(service, instance, budget, setup_roots=None, credentials=No
         "current_mappings": current, "current_keys": current_keys, "unverified_roots": [], "complete": True, "reason": None, "suggestions": [],
     }
     try:
-        adapter = service.qbit(instance)
-        if credentials is None:
-            credentials = set()
-        credentials.update(secret(settings, field) for field in ("password", "api_key", "key")
-                           if settings.get(field + "_file") or settings.get(field + "_env"))
-        credentials.update(_session_secrets(adapter))
+        if adapter is None:
+            adapter = budget.connect(service, instance)
         if budget.exhausted():
             return {**result, "complete": False, "reason": "time_budget"}
-        torrents = adapter.torrents(filter="completed", sort="completion_on", reverse="true", limit=TORRENT_LIMIT)
+        torrents = budget.read(adapter.torrents, filter="completed", sort="completion_on", reverse="true", limit=TORRENT_LIMIT)
     except TimeoutError:
         return {**result, "complete": False, "reason": "time_budget"}
     except AgentError:
         if budget.exhausted():
             return {**result, "complete": False, "reason": "time_budget"}
         raise
-    credentials.update(_session_secrets(adapter))
     if not isinstance(torrents, list):
         raise AgentError("invalid_download_data", "下载器返回的种子列表无效。")
     result["complete"] = len(torrents) < TORRENT_LIMIT and not budget.exhausted()
     if setup_roots is not None:
         result["folders"] = {}
     if not torrents:
-        if setup_roots is not None and hasattr(adapter, "default_save_path"):
-            try:
-                default = absolute(adapter.default_save_path())
-                credentials.update(_session_secrets(adapter))
-                result["folders"][str(default)] = set()
-            except (AgentError, TimeoutError):
-                pass
+        if setup_roots is not None and not budget.exhausted() and hasattr(adapter, "default_save_path"):
+            default = budget.read(adapter.default_save_path)
+            if default is not None:
+                result["folders"][str(absolute(default))] = set()
         result["reason"] = "no_completed_torrents"
         return result
 
@@ -336,8 +637,7 @@ def _detect_mappings(service, instance, budget, setup_roots=None, credentials=No
         if setup_roots is not None:
             result["folders"].setdefault(str(save), set())
         try:
-            entries = adapter.files(torrent["hash"])
-            credentials.update(_session_secrets(adapter))
+            entries = budget.read(adapter.files, torrent["hash"])
         except TimeoutError:
             result.update(complete=False, reason="time_budget")
             break
@@ -363,7 +663,7 @@ def _detect_mappings(service, instance, budget, setup_roots=None, credentials=No
                 result["complete"] = False
                 continue
             qbit_path = save.joinpath(*filename.parts)
-            if _private_download_path(str(qbit_path), credentials):
+            if budget.private_path(str(qbit_path)):
                 continue
             hits, unverified = budget.matches(service.files, roots, save, filename, file["size"])
             if setup_roots and hits:
@@ -395,11 +695,10 @@ def _detect_mappings(service, instance, budget, setup_roots=None, credentials=No
                 except AgentError:
                     invalid_before = True
             for key, local in hits.items():
-                if _private_download_path(local, credentials):
-                    continue
                 remote, name = key
                 sources[remote].add(name)
-                saves[save].add(key)
+                # Windows aliases may match distinct, case-sensitive local subfolders.
+                saves[str(save)].add(key)
                 if key not in evidence:
                     evidence[key] = {"files": set(), "example": {"qbittorrent": str(qbit_path), "mediaagent": local},
                                      "videos": set(), "unverified": offline.copy(),
@@ -428,7 +727,8 @@ def _detect_mappings(service, instance, budget, setup_roots=None, credentials=No
     result["unverified_roots"] = sorted(unverified_roots)
     # A proposed longer prefix can also divert another suggestion's sampled files.
     shadowed = set()
-    for save, keys in saves.items():
+    for path, keys in saves.items():
+        save = absolute(path)
         prefixes = [p for p in (save, *save.parents) if p in sources]
         for key in keys:
             for prefix in prefixes:
@@ -464,12 +764,13 @@ def _detect_mappings(service, instance, budget, setup_roots=None, credentials=No
             "conflicts": conflicts, "shadowing": sorted(hit["shadowing"]), "unverified_roots": sorted(hit["unverified"]),
         })
     if setup_roots is not None:
-        suggestions = {(row["remote"], row["source"]): row for row in result["suggestions"]}
-        for save, keys in saves.items():
+        suggestions = {(row["remote_key"], row["source"]): row for row in result["suggestions"]}
+        for path, keys in saves.items():
+            save = absolute(path)
             for prefix, source in keys:
-                row = suggestions[str(prefix), source]
-                if not row["conflicts"] and row["status"] in {"missing", "matches_current"}:
-                    result["folders"][str(save)].add(str(roots[source].joinpath(*save.relative_to(prefix).parts)))
+                row = suggestions.get((remote_key(prefix), source))
+                if row and not row["conflicts"] and row["status"] in {"missing", "matches_current"}:
+                    result["folders"][path].add(str(roots[source].joinpath(*save.relative_to(prefix).parts)))
     if not evidence and result["reason"] is None:
         result["reason"] = "unverified_roots" if unverified_roots else "no_matches"
     if budget.exhausted():
@@ -485,28 +786,38 @@ def plex_section_choices(sections, libraries):
         if value is None:
             choices[name] = None
             continue
-        if type(value) not in (int, str) or not re.fullmatch(r"[1-9][0-9]{0,17}", str(value)):
+        if not valid_section_id(str(value)):
             raise AgentError("invalid_arguments", LIBRARY_MESSAGES["sectionChoice"])
-        choices[name] = int(value)
+        choices[name] = str(value)
     return choices
 
 
-def _plex_catalog(adapter):
+def _plex_catalog(adapter, *, full=False):
     reply = adapter.libraries(details=True)
     if (not isinstance(reply, dict) or not isinstance(reply.get("sections"), list)
             or type(reply.get("complete")) is not bool):
         raise AgentError("remote_error", "Plex 返回的分区列表无效。")
-    rows = []
-    complete = reply["complete"] and len(reply["sections"]) <= 128
-    limited = reply.get("reason") == "limit" or len(reply["sections"]) > 128
-    for row in reply["sections"][:128]:
-        if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
-                or not re.fullmatch(r"[1-9][0-9]{0,17}", row["id"])
+    # Different rows can describe locations of the same section. Conflicting
+    # types make the ID unusable even for an explicit choice.
+    by_id = {}
+    conflicts = set()
+    truncated = not full and len(reply["sections"]) > 128
+    complete = reply["complete"] and not truncated
+    limited = reply.get("reason") == "limit" or truncated
+    for row in reply["sections"] if full else reply["sections"][:128]:
+        if (not isinstance(row, dict) or not valid_section_id(row.get("id"))
                 or not isinstance(row.get("type"), str) or row["type"] not in SECTION_TYPES
                 or not isinstance(row.get("title"), str)):
             complete = False
             continue
-        locations = []
+        key = row["id"]
+        title = "".join(c for c in row["title"][:160] if c.isprintable())
+        section = by_id.setdefault(key, {"id": key, "type": row["type"], "title": title, "locations": {}})
+        if section["type"] != row["type"]:
+            conflicts.add(key)
+            complete = False
+            continue
+        locations = section["locations"]
         reported = row.get("locations")
         if not isinstance(reported, list):
             reported = []
@@ -515,11 +826,14 @@ def _plex_catalog(adapter):
         complete &= len(reported) <= 32
         for value in reported[:32]:
             try:
-                locations.append(str(absolute(value)))
+                path = absolute(value)
+                locations.setdefault(remote_key(path), str(path))
             except AgentError:
                 complete = False
-        title = "".join(c for c in row["title"][:160] if c.isprintable())
-        rows.append({"id": row["id"], "type": row["type"], "title": title, "locations": locations})
+        limited |= len(locations) > 32
+        complete &= len(locations) <= 32
+    rows = [{**row, "locations": list(row["locations"].values())[:32]}
+            for key, row in by_id.items() if key not in conflicts]
     if reply.get("reason") == "sensitive_location":
         return {"sections": rows, "complete": False, "reason": "sensitive_location"}
     if not complete and limited:
@@ -562,12 +876,7 @@ def legacy_plex_endpoint_stamp(config):
 
 
 def plex_endpoint_stamp(config):
-    try:
-        fingerprint = hashlib.sha256(secret(config.data.get("plex", {}), "token").encode()).hexdigest()
-    except AgentError:
-        fingerprint = None
-    connection = [effective_endpoint(config.data, "plex:default"), fingerprint]
-    return hashlib.sha256(encode(connection).encode()).hexdigest()
+    return plex_connection_stamp(config.data)
 
 
 def plex_layout_stamp(config):
@@ -622,6 +931,8 @@ def _plex_folder_suggestion(library, locations, deadline, libraries):
 
 def _detect_plex_paths(service, adapter, report, deadline, overrides):
     report.update(_plex_catalog(adapter))
+    resolution, _ = library_sections(service, report, report["endpoint"], overrides)
+    report["libraries"] = resolution["libraries"]
     if not report["complete"]:
         if "reason" in report:
             return report["reason"]
@@ -640,30 +951,14 @@ def _detect_plex_paths(service, adapter, report, deadline, overrides):
             return "pathspace_incomplete"
         return "pathspace"
 
-    matches = library_sections(service.config, report)
-    selected = {}
-    reviewed_sections = {}
-    for row in service.config.layout["libraries"]:
-        kind, name = row["type"], row["name"]
-        match = matches.get(name)
-        section = overrides.get(name, row.get("plex_section"))
-        if name in overrides and section is None:
-            continue
-        if not section and match and not match["mismatch"]:
-            section = match["section"]
-        if section:
-            selected[kind, section] = None
-            reviewed_sections[name] = str(section)
-    locations = {}
-    for kind, value in selected:
-        section_type = PLEX_TYPES[kind]
-        section_id = str(value)
-        rows = [row for row in report["sections"] if row["id"] == section_id]
-        if not rows and not any(row["type"] == section_type for row in report["sections"]):
-            continue  # Keep an inaccessible selection in settings, but never query its index.
-        if len(rows) != 1 or rows[0]["type"] != section_type:
-            return "missing_sections"
-        locations[kind, value] = rows[0]["locations"]
+    reviewed_sections = resolution["saved"] | {name: match["section"] for name, match in report["libraries"].items()}
+    sections = {row["id"]: row for row in report["sections"]}
+    # Keep inaccessible types configured, but never substitute another section.
+    unavailable = resolution["saved"].keys() - report["libraries"].keys()
+    if any(resolution["choices"][name] or reviewed_sections[name] in sections for name in unavailable):
+        return "missing_sections"
+    locations = {(row["type"], key): sections[key]["locations"] for row in service.config.layout["libraries"]
+                 if (key := report["libraries"].get(row["name"], {}).get("section"))}
     if not locations:
         return "missing_sections"
 
@@ -718,12 +1013,13 @@ def _detect_plex_paths(service, adapter, report, deadline, overrides):
     status = "not_indexed" if has_items else "no_items"
     if not has_empty_section:
         return status
-    if locations.keys() != selected.keys() or not all(locations.values()):
+    if unavailable or not all(locations.values()):
         report["reason"] = "empty_section"
         return status
     try:
         all_locations = {location for values in locations.values() for location in values}
-        suggestion = _plex_folder_suggestion(library, all_locations, deadline, service.config.layout["libraries"])
+        included = [row for row in service.config.layout["libraries"] if row["name"] in reviewed_sections]
+        suggestion = _plex_folder_suggestion(library, all_locations, deadline, included)
     except TimeoutError:
         raise
     except OSError:
@@ -736,6 +1032,13 @@ def _detect_plex_paths(service, adapter, report, deadline, overrides):
         report["reviewed_sections"] = reviewed_sections
     report["reason"] = "empty_section"
     return status
+
+
+def link_checks(space, source, library, consumers=("tmm", "plex")):
+    """Project a relative link between validated directories without creating a sample."""
+    if source is None or library is None:
+        return {"hardlink": "unverified", "symlink_in_consumer": "unverified"}
+    return space.link_feasibility(Path(source) / "sample.mkv", Path(library) / "sample.mkv", consumers)
 
 
 class InspectionService:
@@ -876,17 +1179,20 @@ class InspectionService:
                     continue
         checks = {}
         for name, source in self.config.roots.items():
-            check = {"hardlink": "unverified", "symlink_in_consumer": "unverified"}
             try:
-                source = self.files.root(name)
+                online = self.files.root(name)
             except AgentError:
-                pass
-            else:
-                check = self.config.path_space.link_feasibility(source / "sample.mkv", root / "sample.mkv")
-            checks[name] = {"source": str(source), **check}
+                online = None
+            checks[name] = {"source": str(source), **link_checks(self.config.path_space, online, root)}
         occupied = {Path(item["path"]).name.casefold() for item in listing["folders"]}
+        suggestions = [] if links_only else guide_libraries(self.config, root, rows, occupied, language or self.config.language)
+        defaults = {}
+        for row in suggestions:
+            kind, name = row["type"], row["name"]
+            if kind not in defaults or self.config.library and self.config.layout["defaults"][kind] == name:
+                defaults[kind] = name
         return {"path": path, "folders": rows, "counts": counts, "truncated": listing["truncated"], "link_checks": checks,
-                "partial_counts": partial, "suggestions": [] if links_only else guide_libraries(self.config, root, rows, occupied, language or self.config.language)}
+                "partial_counts": partial, "suggestions": suggestions, "defaults": defaults}
 
     @capability('read', audiences=('mcp', 'chat', 'goal'))
     def list_sources(self):
@@ -934,10 +1240,7 @@ class InspectionService:
         if library:
             for name in self.config.roots:
                 source = result["roots"][name]
-                result["link_checks"][name] = (
-                    space.link_feasibility(Path(source["local"]) / "sample.mkv", Path(library["local"]) / "sample.mkv")
-                    if "local" in source and "local" in library
-                    else {"hardlink": "unverified", "symlink_in_consumer": "unverified"})
+                result["link_checks"][name] = link_checks(space, source.get("local"), library.get("local"))
         return result
 
     def _resolve_sample(self, base, file):
@@ -998,8 +1301,13 @@ class InspectionService:
                 else:
                     mark.pop("detected", None)
                 mark["library_stamp"] = stamp
-            if mark["library_stamp"] == stamp:
-                return mark
+            if mark["library_stamp"] != stamp:
+                # Older receipts hashed the original TOML rows, including integer IDs.
+                rows = config.data.get("library", {}).get("libraries")
+                if not rows or mark["library_stamp"] != hashlib.sha256(encode(rows).encode()).hexdigest():
+                    return
+                mark["library_stamp"] = stamp
+            return mark
 
     def confirm_plex_path(self):
         mark = self.provisional_plex_path()
@@ -1035,20 +1343,27 @@ class InspectionService:
             if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row.get("plex_section"):
                 continue
             old = previous.get(row["name"])
-            predecessors = [old] if old else [r for r in removed if r.get("plex_section") == row["plex_section"]]
-            if any(root_changed or r["folder"] != row.get("folder") for r in predecessors):
+            predecessors = [old] if old else removed
+            if any(r.get("plex_section") == str(row["plex_section"]) and (root_changed or r["folder"] != row.get("folder"))
+                   for r in predecessors):
                 changed.append(row)
         if not changed:
             return
         candidate = parsed.candidate(target)
-        matches = {}
+        sections = {}
         if parsed.data.get("plex"):
             try:
                 catalog = self._plex_sections(self.integrations.media_server(parsed.data["plex"], parsed.path_space))
-                matches = library_sections(candidate, catalog)
+                if catalog["complete"]:
+                    sections = {(s["type"], s["id"]): s["locations"] for s in catalog["sections"]}
             except (AgentError, OSError):
                 pass  # A carried selection needs current evidence for the new folder.
-        cleared = {row["name"] for row in changed if matches.get(row["name"], {}).get("section") != row["plex_section"]}
+        cleared = set()
+        for row in changed:
+            paths = sections.get((PLEX_TYPES[row["type"]], str(row["plex_section"])), [])
+            remote = plex_projection(candidate, row["folder"]) if paths else None
+            if not remote or not any(remote.is_relative_to(absolute(path)) for path in paths):
+                cleared.add(row["name"])
         target["library"]["libraries"] = [{k: v for k, v in row.items() if k != "plex_section"}
                                           if row["name"] in cleared else row for row in rows]
 
@@ -1058,47 +1373,37 @@ class InspectionService:
             raise AgentError("not_found", "请先添加 Plex 服务。")
         return self.integrations.media_server(settings, self.config.path_space)
 
-    @capability('read')
-    def list_plex_sections(self):
-        """Read section IDs, names, types and locations without scanning any files."""
-        catalog = self._plex_sections(self.plex_adapter())
-        endpoint = plex_endpoint_stamp(self.config)
+    def plex_library_records(self, endpoint):
         layout = self.config.layout
+
+        def recall(prefix):
+            if self.store is None:
+                return Store.recall_existing(self.config.state, prefix, prefix=True)
+            return self.store.recall_all(prefix)
+
         records = {}
-        for scope, stamp, _ in self.store.recall_all(PLEX_OMITTED):
+        for scope, stamp, _ in recall(PLEX_OMITTED):
             key = scope.removeprefix(PLEX_OMITTED)
             # recall_all returns newest first when a type and a name map to the same library.
             records.setdefault(layout["defaults"].get(key, key), stamp)
         records.update({scope.removeprefix(PLEX_LIBRARY_OMITTED): stamp
-                        for scope, stamp, _ in self.store.recall_all(PLEX_LIBRARY_OMITTED)})
+                        for scope, stamp, _ in recall(PLEX_LIBRARY_OMITTED)})
         # Older releases remembered the choice to skip a section for this server URL.
         valid_stamps = (endpoint, legacy_plex_endpoint_stamp(self.config))
-        omitted = [row["name"] for row in layout["libraries"] if records.get(row["name"]) in valid_stamps]
-        matches = library_sections(self.config, catalog)
-        candidates = {}
-        # Receipts expire when the server, its folders or the configured library layout changes.
-        stamp = hashlib.sha256(encode([endpoint, self.config.storage_version, layout, catalog["sections"],
-                                       self.config.data.get("plex", {}).get("visible_root")]).encode()).hexdigest()
-        for row in layout["libraries"]:
-            name = row["name"]
-            sections = [s for s in catalog["sections"] if s["type"] == PLEX_TYPES[row["type"]]]
-            selected = next((s for s in sections if s["id"] == str(row.get("plex_section"))), None)
-            if selected:
-                matches[name] = {"section": int(selected["id"]), "title": selected["title"],
-                                 "manual": True, "mismatch": False,
-                                 "verification_pending": not selected["locations"] or not catalog["complete"]}
-            elif catalog["complete"]:
-                match = matches.get(name)
-                if match and match["mismatch"] and match["section"] != row.get("plex_section"):
-                    del matches[name]
-                if name not in matches and sections:
-                    proof = self.store.recall(PLEX_INDEX_MATCH + name)
-                    if proof and proof["stamp"] == stamp:
-                        matches[name] = proof["match"]
-                    else:
-                        candidates[name] = [s["id"] for s in sections]
-        return {**catalog, "libraries": matches, "omitted": omitted, "candidates": candidates,
-                "stamp": stamp, "revision": self.config.fingerprint[2]}
+        omitted = {name: None for name, stamp in records.items() if stamp in valid_stamps}
+        proofs = {scope.removeprefix(PLEX_INDEX_MATCH): proof for scope, proof, _ in recall(PLEX_INDEX_MATCH)}
+        return omitted, proofs
+
+    @capability('read')
+    def list_plex_sections(self):
+        """Read section IDs, names, types and locations without scanning any files."""
+        return self.plex_catalog()[0]
+
+    def plex_catalog(self, *, full=False):
+        endpoint = plex_endpoint_stamp(self.config)
+        catalog = self._plex_sections(self.plex_adapter(), full=full)
+        resolution, owners = library_sections(self, catalog, endpoint)
+        return {**catalog, **resolution}, owners
 
     def preview_plex_sections(self, url, token):
         require_confirmation()
@@ -1108,25 +1413,28 @@ class InspectionService:
         return self._plex_sections(adapter)
 
     @staticmethod
-    def _plex_sections(adapter):
+    def _plex_sections(adapter, *, full=False):
         token = REQUEST_DEADLINE.set(time.monotonic() + TIME_LIMIT)
         try:
-            return _plex_catalog(adapter)
+            return _plex_catalog(adapter, full=full)
         except TimeoutError:
             raise AgentError("remote_unavailable", "读取 Plex 分区超时。") from None
         finally:
             REQUEST_DEADLINE.reset(token)
 
     @capability('read', audiences=('mcp', 'chat'))
-    def detect_plex_paths(self, sections: dict | None = None):
+    def detect_plex_paths(self, sections: dict | None = None, endpoint: str | None = None):
         """Check indexed Plex files or suggest a provisional root from empty section folders."""
         settings = self.config.data.get("plex")
         if not settings:
             raise AgentError("not_found", "请先连接 Plex。")
+        current = plex_endpoint_stamp(self.config)
+        if endpoint is not None and endpoint != current:
+            raise AgentError("configuration_changed", PAGE_MESSAGES["plex_connection"])
         choices = plex_section_choices(sections, self.config.layout["libraries"]) if sections is not None else {}
         adapter = self.integrations.media_server(settings, self.config.path_space)
         report = {"sections": [], "complete": True, "visible_root": None, "same_path": False,
-                  "current": settings.get("visible_root"), "matched_files": 0, "endpoint": plex_endpoint_stamp(self.config),
+                  "current": settings.get("visible_root"), "matched_files": 0, "endpoint": current,
                   "revision": self.config.fingerprint[2]}
         deadline = time.monotonic() + TIME_LIMIT
         token = REQUEST_DEADLINE.set(deadline)
@@ -1137,30 +1445,80 @@ class InspectionService:
             status = "limit"
         finally:
             REQUEST_DEADLINE.reset(token)
-        report["libraries"] = library_sections(self.config, report, report.get("visible_root"))
+        report.setdefault("libraries", {})
         report["status"] = status
         report["complete"] = report.get("reason") != "timeout" and status not in {
             "limit", "storage_unavailable", "sensitive_location"}
         return report
 
+    def qbit_location_impact(self, instance, *, deadline=None, stop=None):
+        """Bound current inventory separately from the historical mapping suggestion sample."""
+        budget = MappingProbe(deadline, stop)
+        token = REQUEST_DEADLINE.set(budget.deadline)
+        try:
+            return _location_impact(self, instance, budget)
+        except PROBE_ERRORS:
+            return {"complete": False, "locations": []}
+        finally:
+            REQUEST_DEADLINE.reset(token)
+
     @capability('read', audiences=('mcp', 'chat'))
     def detect_qbit_mappings(self, instance: str, setup: bool = False):
         """Compare completed torrent files with configured source roots to suggest path mappings."""
-        budget = MappingProbeBudget()
+        budget = MappingProbe()
         token = REQUEST_DEADLINE.set(budget.deadline)
         try:
             if not setup:
                 return _detect_mappings(self, instance, budget)
             if CALL_AUDIENCE.get() not in {"web", "operator"}:
                 raise AgentError("permission_denied", "Administrator access required")
-            configured = set(self.config.roots.values())
-            mounts = {row["path"]: Path(row["path"]) for row in self.browse_storage()["folders"]
-                      if row["readable"] and Path(row["path"]) not in configured | {self.config.library}}
-            credentials = set()
-            report = _detect_mappings(self, instance, budget, mounts, credentials)
-            folders = []
+            if instance not in self.config.data.get("qbittorrent", {}):
+                raise AgentError("not_found", "找不到指定的 qBittorrent 实例。")
+            impact = {"complete": False, "locations": []}
+            try:
+                adapter = budget.connect(self, instance)
+            except PROBE_ERRORS:
+                report = {"reason": "unavailable"}
+            else:
+                # Spend the shared budget on current work before searching for historical matches.
+                try:
+                    impact = _location_impact(self, instance, budget, adapter)
+                except PROBE_ERRORS as error:
+                    impact["reason"] = "time_budget" if isinstance(error, TimeoutError) or budget.exhausted() else "unavailable"
+                try:
+                    if budget.exhausted():
+                        raise TimeoutError
+                    configured = set(self.config.roots.values()) | {self.config.library}
+                    mounts = {row["path"]: Path(row["path"]) for row in self.browse_storage()["folders"]
+                              if row["readable"] and Path(row["path"]) not in configured}
+                    report = _detect_mappings(self, instance, budget, mounts, adapter)
+                    if budget.exhausted():
+                        report.update(complete=False, reason="time_budget")
+                except PROBE_ERRORS as error:
+                    timed_out = isinstance(error, TimeoutError) or budget.exhausted()
+                    report = {"reason": "time_budget" if timed_out else "unavailable"}
+
+            # Preserve the adoption records. Match current work by path identity, including
+            # active locations which have never appeared in a completed-file sample.
+            paths = {}
+            samples = defaultdict(set)
             for remote, matches in report.get("folders", {}).items():
-                if _private_download_path(remote, credentials):
+                key = remote_key(absolute(remote))
+                if key not in paths or matches and not samples[key]:
+                    paths[key] = remote
+                samples[key].update(matches)
+            current = {remote_key(absolute(row["remote"])): row for row in impact["locations"]}
+            for key, row in current.items():
+                paths.setdefault(key, row["remote"])
+            mappings = self.config.data["qbittorrent"][instance].get("mappings", [])
+            managed = self.config.path_space.has_view("qbit." + instance)
+            locked = ("qbittorrent", instance, "mappings") in self.settings_file.locked_paths()
+            messages = SETTINGS_CATALOG["healthMessages"]["locations"]
+            folders, assessments = [], {}
+            for key, remote in paths.items():
+                matches = samples[key]
+                if budget.private_path(remote):
+                    impact["complete"] = False
                     folders.append({"hidden": True, "reason": "contains_secret"})
                     continue
                 local = next(iter(matches)) if len(matches) == 1 else None
@@ -1168,9 +1526,9 @@ class InspectionService:
                 # Distinguish an existing configuration from a sampled file match.
                 paired = None
                 try:
-                    name, relative = self.config.path_space.download_ref("qbit." + instance, remote, "sample.mkv",
-                                                                         self.config.roots, report["current_mappings"])
-                    paired = str((self.files.root(name) / relative).parent)
+                    name, relative = self.config.path_space.download_folder(
+                        "qbit." + instance, remote, self.config.roots, mappings)
+                    paired = str(self.files.root(name) / relative)
                 except (AgentError, OSError):
                     pass
                 visible = local or paired
@@ -1179,13 +1537,29 @@ class InspectionService:
                         self.browse_storage(visible)
                     except AgentError:
                         visible = None
-                if visible and _private_download_path(visible, credentials):
-                    folders.append({"hidden": True, "reason": "contains_secret"})
-                    continue
-                folders.append({"remote": remote, "local": visible, "adopted": bool(visible and paired == visible),
+                location_id = subject_id(instance, key)
+                folders.append({"remote": remote, "local": visible,
+                                "adopted": bool(visible and paired == visible),
                                 "matched": bool(visible and local == visible)})
-            return {"revision": report["revision"], "folders": folders, "reason": report["reason"],
-                    "pathspace": report["mode"] == "pathspace"}
+                row = current.get(key) or {"state": "unused" if impact["complete"] else "unknown", "affected": 0}
+                state, count = row["state"], row["affected"]
+                advice = "managed_" + state if count and (managed or locked) else state
+                if locked and not managed and advice == "managed_unmapped":
+                    save = absolute(remote)
+                    if mapping_warnings([m for m in mappings if save.is_relative_to(absolute(m["remote"]))]):
+                        advice = "managed_duplicate"
+                # Display spelling can follow the matched sample. Drafts belong to the normalized location.
+                assessments[remote] = {
+                    "location_id": location_id, "state": state, "affected": count,
+                    "message": messages[advice].format(affected=count)}
+            sampled = report.get("complete", False)
+            reason = impact.get("reason") or report["reason"]
+            if not sampled and reason in {None, "no_matches", "no_completed_torrents"}:
+                reason = "incomplete_sample"
+            return {"revision": self.config.fingerprint[2], "folders": folders, "reason": reason,
+                    "pathspace": managed, "assessments": assessments,
+                    "inventory_complete": impact["complete"], "sample_complete": sampled,
+                    "complete": impact["complete"] and sampled}
         finally:
             REQUEST_DEADLINE.reset(token)
 

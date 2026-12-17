@@ -5,6 +5,7 @@ import { settingsCopy } from '../strings.js';
 let revision;
 let effective;
 export const getRevision = () => revision;
+export const settingsEvents = new EventTarget();
 
 export async function readSettings(load, signal) {
   const before = revision;
@@ -52,6 +53,8 @@ export async function saveSettings(write, reviewedRevision, check, signal) {
   if (result?.revision) {
     revision = result.revision;
     effective = result.effective;
+    // Notify once at publication, even if the editor unmounts before its rows reload.
+    if (result.keys?.length) settingsEvents.dispatchEvent(new CustomEvent('saved', { detail: result.keys }));
   }
   return result;
 }

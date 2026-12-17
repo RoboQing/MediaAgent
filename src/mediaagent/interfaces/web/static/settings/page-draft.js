@@ -1,10 +1,12 @@
 import { settingsCopy } from '../strings.js';
 import { createContext, html, useContext, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { request } from '../api.js';
+import { reveal } from '../ui.js';
 import { useAction, Feedback, RedirectPrompt } from './fields.js';
 
 // Standalone guide editors share the same dirty registration without joining a batch save.
 export const DraftScope = createContext(null);
+export const DraftOwner = createContext(null);
 
 export function useDraftView(value, dirty) {
   const lastClean = useRef(value);
@@ -46,7 +48,7 @@ function useRegistration(register, entry, dirty, blocked = false, suggested = fa
 // Each mounted editor contributes only its changed fields. Password inputs are read at submit time.
 export function useContribution(batch, dirty, collect, reset, blocked = false, form = null, connection = null, suggested = false) {
   const latest = useRef(null);
-  latest.current = { collect, reset, blocked, form, connection, suggested };
+  latest.current = { collect, reset, blocked, form, connection, suggested, owner: useContext(DraftOwner) };
   const scope = useContext(DraftScope);
   useRegistration(batch?.register || scope?.register, latest, dirty, blocked, suggested);
   return latest;
@@ -120,9 +122,10 @@ export function usePageDraft(page, data) {
   const action = useAction();
   // Save explicit edits independently of optional Plex suggestions.
   const explicit = [...entries].filter(ref => !ref.current.suggested);
-  const candidates = explicit.length ? explicit : [...entries];
-  const submit = (ack, only = ack && confirmation?.only) => {
-    if (only && !entries.has(only)) return;
+  // A draft awaiting discovery still protects its connection, but has nothing to submit.
+  const candidates = (explicit.length ? explicit : [...entries]).filter(ref => ref.current.collect);
+  const feedback = useRef(null);
+  const save = (ack, only) => {
     const saving = only ? new Set([only]) : new Set(candidates);
     if (!saving.size || [...saving].some(ref => ref.current.blocked)) return;
     return action.run(async signal => {
@@ -143,15 +146,27 @@ export function usePageDraft(page, data) {
       }
     });
   };
-  return { register, entries, dirty, blocked: candidates.some(ref => ref.current.blocked), action, submit, confirmation: confirmation?.prompt, confirm };
+  function submit(ack, only = ack && confirmation?.only) {
+    if (only && !entries.has(only)) return;
+    return save(ack, only);
+  }
+  // An explicit add can submit a pristine form without enrolling its defaults
+  // in the page's ordinary Save or publishing any other drafts.
+  async function submitEditor(editor) {
+    if (!editor.current.form?.current?.isConnected || action.busy) return;
+    await save(null, editor);
+    reveal(feedback.current);
+  }
+  return { register, entries, dirty, blocked: !candidates.length || candidates.some(ref => ref.current.blocked), action, submit,
+    submitEditor, feedback, confirmation: confirmation?.prompt, confirm };
 }
 
 export function PageSave({ batch, writable }) {
   const { action, submit, confirmation, confirm } = batch;
   const dirty = batch.entries.size > 0;
-  return html`<div class="page-save" data-dirty=${dirty}><span>${dirty ? settingsCopy.hasDraft : settingsCopy.effectiveSettings}</span>
+  return html`<div class="page-save" ref=${batch.feedback} tabindex="-1" data-dirty=${dirty}><span>${dirty ? settingsCopy.hasDraft : settingsCopy.effectiveSettings}</span>
     <${Feedback} action=${action} />
-    <button type="button" class="primary" disabled=${!batch.entries.size || !writable || batch.blocked || action.busy}
+    <button type="button" class="primary" disabled=${!writable || batch.blocked || action.busy}
       onClick=${() => submit(null)}>保存</button>
     <${RedirectPrompt} busy=${action.busy || !writable} redirect=${{pending: confirmation, clear: () => confirm(null)}} confirm=${submit} /></div>`;
 }

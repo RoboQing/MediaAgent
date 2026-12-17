@@ -21,7 +21,7 @@
 
 ## 权限与审批
 
-在「设置 → 自动整理」确认管理员密码后开启链接转换，或运行 `mediaagent config set permissions.migrate_links true`。转换需要人工批准。
+在「设置 → 自动整理 → 高级 → 允许的操作」中开启「更改已有文件的链接方式」并确认管理员密码，或运行 `mediaagent config set permissions.migrate_links true`。转换需要人工批准。
 
 在「媒体库」搜索条目、检查链接、选定目标和转换方向，生成计划。逐项核对来源、目标路径和链接方式，在审阅页验证后确认执行。已执行的转换可预览并撤回。CLI 分别使用 `mediaagent call library_search`、`mediaagent check`、`mediaagent migrate`、`mediaagent validate PLAN_ID` 和 `mediaagent apply PLAN_ID`。
 

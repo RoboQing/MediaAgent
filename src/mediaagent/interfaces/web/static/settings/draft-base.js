@@ -56,7 +56,7 @@ export function useDraftBase(dirty, discard, displayedRows) {
       }
     };
   }
-  return { guard, accept: key => accept([key], rows) };
+  return { guard, rows: base.current, accept: key => accept([key], rows) };
 }
 
 function inTable(key, table) {

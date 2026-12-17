@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import secrets
+from contextlib import ExitStack
 from copy import deepcopy
 import tomlkit
 from pathlib import Path
@@ -17,7 +18,7 @@ from ..errors import SettingError
 from ..integrations.http import HTTP, endpoint, secret, secret_directory
 from ..integrations.resources import resource_object
 from ..integrations.scrapers.tmm import probe_tmm, tmm_probe_timeout
-from .libraries import explicit_layout, library_layout, plex_assignments
+from .libraries import apply_plex_choices, explicit_layout, library_layout, plex_assignments, plex_sections_include
 from .catalog import DEPLOYMENT, LIBRARY_MESSAGES, display, key_parts, lookup
 from .file_service import CALL_AUDIENCE, MIGRATED, assign, differences, flattened, setting_errors
 from .settings import PROPOSABLE_PERMISSIONS, AgentError, Automation, Config, parse_destinations, parse_permissions, require_unique_mappings, validate_public
@@ -29,22 +30,26 @@ from ..paths.topology import absolute, translate
 CREDENTIALS = {"qbittorrent": ("username", "password"), "tmm": ("key",), "plex": ("token",),
                "tmdb": ("token",), "resource_source": ("token",), "model": ("key",)}
 
-PUBLIC_OPTIONS = {"qbittorrent": {"mappings", "category"}, "tmm": {"visible_root"}, "plex": {"visible_root"}}
+PUBLIC_OPTIONS = {"qbittorrent": {"mappings", "category"}, "tmm": {"visible_root"}, "plex": {"visible_root"},
+                  "tmdb": set()}
+TMM_RETAINED = {"request_timeout", "pending_wait_minutes", "timeout", "executable"}
 
 
-def validate_storage_root(path, value):
+def validate_storage_root(path, value, *, existing_sources=()):
     if path == ("library", "path"):
         reason = "Invalid library root"
     else:
         key = path[1]
-        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", key) or key in {"library", "uploads"}:
+        # The loader accepts quoted TOML keys. Only new sources need a new identifier.
+        if (not isinstance(key, str) or key in {"library", "uploads"}
+                or key not in existing_sources and not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", key)):
             raise SettingError("invalid_arguments", "sources", "Invalid source name")
         reason = "Invalid source root"
     with setting_errors([display(path)], reason, "invalid_path"):
         absolute(value)
 
 
-def normalize(kind, name, settings, *, rotation=False):
+def normalize(kind, name, settings, *, rotation=False, existing=None):
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", name) or not isinstance(settings, dict):
         raise AgentError("invalid_arguments", "Provide an integration name and settings object")
     if kind == "libraries":
@@ -54,9 +59,13 @@ def normalize(kind, name, settings, *, rotation=False):
     if kind == "storage":
         if set(settings) != {"sources", "library"} or not isinstance(settings["sources"], dict):
             raise SettingError("invalid_arguments", "sources, library.path", "Provide sources and library mount paths")
+        existing = existing or {}
+        sources = existing.get("sources", {})
         for key, value in settings["sources"].items():
-            validate_storage_root(("sources", key), value)
-        validate_storage_root(("library", "path"), settings["library"])
+            if key not in sources or sources[key] != value:
+                validate_storage_root(("sources", key), value, existing_sources=sources)
+        if not settings["library"] or settings["library"] != existing.get("library", {}).get("path"):
+            validate_storage_root(("library", "path"), settings["library"])
         return settings
     if kind == "mounts":
         if set(settings) != {"mounts"}:
@@ -88,7 +97,7 @@ def normalize(kind, name, settings, *, rotation=False):
     if rotation:  # Preserve supported file configuration, including indirect endpoints.
         allowed.add("url_env")
         if kind == "tmm":
-            allowed.update({"request_timeout", "executable", "timeout"})
+            allowed.update(TMM_RETAINED)
     if kind not in PUBLIC_OPTIONS:
         raise AgentError("invalid_arguments", "Expected a supported integration with public settings only")
     section = display((kind, name)) if kind == "qbittorrent" else kind
@@ -101,8 +110,9 @@ def normalize(kind, name, settings, *, rotation=False):
         if not isinstance(settings["url"], str):
             raise SettingError("invalid_arguments", location, "Expected an HTTP service URL")
         with setting_errors([location], "Invalid service URL", "invalid_arguments"):
+            endpoint_key(settings["url"])
             settings = {**settings, "url": HTTP(settings["url"]).url}
-    elif not (rotation and isinstance(settings.get("url_env"), str) and settings["url_env"]):
+    elif kind != "tmdb" and not (rotation and isinstance(settings.get("url_env"), str) and settings["url_env"]):
         raise SettingError("invalid_arguments", location, "Expected an HTTP service URL")
     validate_public(kind, settings, section)
     if kind == "qbittorrent" and "mappings" in settings and not rotation:
@@ -192,14 +202,6 @@ def endpoint_key(url):
     return parts.scheme, parts.hostname, port, parts.path.rstrip("/")
 
 
-def same_endpoint(configured, url):
-    try:
-        current_url = endpoint(configured)
-        return isinstance(current_url, str) and endpoint_key(current_url) == endpoint_key(url)
-    except (AgentError, ValueError):
-        return False
-
-
 def proposal_heads(store, heads=None):
     """The head of each review chain is an ID. Its values never configure the application."""
     if not store.recall(MIGRATED):
@@ -238,45 +240,45 @@ def proposal_paths(kind, integration, settings):
             for key, value in settings.items() for child in (value if isinstance(value, dict) else [None])]
 
 
-def propose(store, config, kind, name, settings, guard):
+def propose(store, config, effective, kind, name, settings, guard, *, assisted=False):
     if not isinstance(kind, str):
         raise AgentError("invalid_arguments", "Invalid integration kind")
     if kind in DEPLOYMENT:
         raise AgentError("permission_denied", "Deployment configuration requires a manual edit and restart")
-    settings = normalize(kind, name, settings)
+    settings = normalize(kind, name, settings, existing=effective)
     current = proposal_heads(store)
     integration = name if kind == "qbittorrent" else "default"
     key = f"{kind}:{integration}"
     previous = current.get(key)
-    effective = live_data(store, config)
 
     def guard_change(proposed):
         change = {"kind": kind, "name": integration, "settings": proposed}
         target = config.overlay(deepcopy(effective), {key: change})
-        if kind == "libraries":
-            config.candidate(target).validate_references()
-        guard(differences(flattened(effective), flattened(target)))
+        before = explicit_layout(effective) if kind == "libraries" else effective
+        guard(differences(flattened(before), flattened(target)))
+        config.candidate(target).validate_references()
 
     if kind in PUBLIC_OPTIONS:
         configured = integration_settings(effective, kind, integration)
         if kind == "tmm" and "executable" in configured:
             settings = {**settings, "executable": configured["executable"]}
-        if same_endpoint(configured, settings["url"]):
-            options = PUBLIC_OPTIONS[kind] | ({"request_timeout"} if kind == "tmm" else set())
-            settings = {**{key: configured[key] for key in options if key in configured}, **settings}
-            if "url_env" in configured:
-                del settings["url"]
-                settings["url_env"] = configured["url_env"]
-            else:
-                settings["url"] = configured["url"]
+        same_endpoint = "url" not in settings or effective_endpoint(effective, key) == list(endpoint_key(settings["url"]))
+        if same_endpoint or assisted:
+            options = PUBLIC_OPTIONS[kind] | (TMM_RETAINED if kind == "tmm" else set())
+            settings = {**{k: configured[k] for k in options if k in configured}, **settings}
+        if same_endpoint:
+            if "url_env" in configured or "url" in configured:
+                settings.pop("url", None)
+                settings.update({k: configured[k] for k in ("url", "url_env") if k in configured})
             for field in CREDENTIALS[kind]:
                 for source in ("file", "env"):
-                    key = f"{field}_{source}"
-                    if configured.get(key):
-                        settings[key] = configured[key]
+                    ref = f"{field}_{source}"
+                    if configured.get(ref):
+                        settings[ref] = configured[ref]
                         break
+        anonymous = kind == "qbittorrent" and same_endpoint and not downloader_uses_login(configured)
         missing = [field for field in CREDENTIALS[kind]
-                   if not (settings.get(f"{field}_file") or settings.get(f"{field}_env"))]
+                   if not anonymous and not (settings.get(f"{field}_file") or settings.get(f"{field}_env"))]
         guard_change({**settings, **{f"{field}_file": "" for field in missing}})
         if missing:
             return stage_credentials(store, effective, kind, name, integration, previous, settings, missing)
@@ -291,7 +293,7 @@ def propose(store, config, kind, name, settings, guard):
 
 def propose_rotation(store, config, kind, name, guard):
     if not isinstance(kind, str) or kind not in PUBLIC_OPTIONS or not isinstance(name, str):
-        raise AgentError("invalid_arguments", "Expected a qBittorrent, TMM or Plex integration")
+        raise AgentError("invalid_arguments", "Expected a qBittorrent, TMM, Plex or TMDB integration")
     integration = name if kind == "qbittorrent" else "default"
     previous = proposal_heads(store).get(f"{kind}:{integration}")
     effective = live_data(store, config)
@@ -299,7 +301,10 @@ def propose_rotation(store, config, kind, name, guard):
     if not settings:
         raise AgentError("not_found", "Unknown integration")
     credential_keys = {f"{field}_{source}" for field in CREDENTIALS[kind] for source in ("env", "file")}
-    public = {key: value for key, value in settings.items() if key not in credential_keys}
+    if kind == "tmdb":
+        public = {key: settings[key] for key in ("url", "url_env") if key in settings}
+    else:
+        public = {key: value for key, value in settings.items() if key not in credential_keys}
     guard(proposal_paths(kind, integration, {key: "" for key in credential_keys
                                               if key in settings or key.endswith("_file")}))
     normalize(kind, name, public, rotation=True)
@@ -312,6 +317,8 @@ def record_proposal(store, effective, kind, integration, previous, settings, *, 
     key = f"{kind}:{integration}"
     change = {"kind": kind, "name": integration, "settings": settings}
     draft = {"key": key, "before": previous, "after": change, "subject_hash": subject_hash(effective, key)}
+    if kind == "libraries" and plex_assignments(settings) != plex_assignments(library_layout(effective)):
+        draft["plex_endpoint"] = plex_connection_stamp(effective)
     if fields is not None:
         draft["fields"] = fields
     if allocated:
@@ -326,7 +333,11 @@ def record_proposal(store, effective, kind, integration, previous, settings, *, 
     if not existing:
         comparison = proposal_comparison(effective, draft)
         store.remember_many([(f"setup:draft:{identifier}", draft), (f"setup:comparison:{identifier}", comparison)])
-    return {"id": identifier, "status": "NEEDS_APPROVAL", **draft}
+        status = "NEEDS_APPROVAL"
+    else:
+        heads = store.recall("settings:proposal_heads") or {}
+        status = reviewed_status(store, identifier, draft, proposal_heads(store, heads), effective, heads)
+    return {"id": identifier, "status": status, **draft}
 
 
 def proposed_change(draft):
@@ -433,27 +444,23 @@ def verify(config, change, integrations, *, require_credentials=True, details=No
         # A previously selected section can disappear from this token's view during an unrelated edit.
         retained = retained_sections or {}
         required = {section for name, section in choices.items() if retained.get(name) != section}
-        if not isinstance(sections, (set, frozenset)) or not required <= sections:
+        if not plex_sections_include(sections, required):
             raise AgentError("configuration", "Provided Plex libraries are unavailable")
         if details is not None:
             # A manual choice may use a section of another content type; match the number only.
-            numbers = {row[1] for row in sections if isinstance(row, tuple) and len(row) == 2}
+            numbers = {key for _, key in sections}
             missing = [name for name, (_, section) in choices.items() if section not in numbers]
             if missing:
-                if any(not isinstance(row, tuple) or len(row) != 2 or not isinstance(row[0], str)
-                       or not isinstance(row[1], str) or not re.fullmatch(r"[1-9][0-9]*", row[1]) for row in sections):
-                    raise AgentError("verification_failed", "Plex 返回的分区编号无效。")
                 # Clear a stored choice only when the server listed every section.
                 listing = server.libraries(details=True)
                 if isinstance(listing, dict) and listing.get("complete") is True:
                     details["unavailable_retained"] = missing
-            details["libraries"] = sum(isinstance(row, tuple) and len(row) == 2 and row[0] in {"movie", "show"}
-                                       for row in sections)
+            details["libraries"] = sum(kind in {"movie", "show"} for kind, _ in sections)
         return "authenticated_sections_remote_path_unverified"
     if kind == "storage":
         Files(config).verify_roots()
         return "local_roots_accessible"
-    if kind in {"permissions", "automation", "destinations", "libraries"}:
+    if kind in {"permissions", "destinations"}:
         return "policy_validated"
     return "mount_evidence_recorded"
 
@@ -601,6 +608,15 @@ def resolved_endpoint(data, subject):
     return endpoint(section, default)
 
 
+def plex_connection_stamp(data):
+    try:
+        fingerprint = hashlib.sha256(secret(data.get("plex", {}), "token").encode()).hexdigest()
+    except AgentError:
+        fingerprint = None
+    connection = [effective_endpoint(data, "plex:default"), fingerprint]
+    return hashlib.sha256(encode(connection).encode()).hexdigest()
+
+
 def effective_endpoint(data, subject):
     if subject.startswith("model:") and not integration_settings(data, *subject.split(":", 1)):
         return None
@@ -661,15 +677,22 @@ def subject_hash(data, subject, *, resolve_endpoint=True):
     elif kind == "plex" and kind in data:
         section = {k: v for k, v in data[kind].items() if k != "sections"}
     elif kind == "libraries":
-        section = library_layout(data)
+        section = {**library_layout(data), "path": data.get("library", {}).get("path", "")}
+        if "pathspace" in data:
+            space = data["pathspace"]
+            root = space["roots"]["library"]
+            section["pathspace"] = [space["storages"][root["storage"]]["local"], root.get("path", ".")]
     elif kind == "model":
         section = data.get("intelligence", {}).get("backends", {}).get(name)
     else:
         section = data.get("path_evidence" if kind == "mounts" else kind)
+    endpoint = encode(effective_endpoint(data, subject)) if resolve_endpoint and kind in CREDENTIALS and section is not None else ""
+    return section_hash(section, endpoint)
+
+
+def section_hash(section, endpoint=""):
     raw = tomlkit.dumps({} if section is None else {"subject": section}, sort_keys=True)
-    if resolve_endpoint and kind in CREDENTIALS and section is not None:
-        raw += encode(effective_endpoint(data, subject))
-    return hashlib.sha256(raw.encode()).hexdigest()
+    return hashlib.sha256((raw + endpoint).encode()).hexdigest()
 
 
 def subject_matches(data, subject, expected, *, resolve_endpoint=True):
@@ -701,9 +724,10 @@ def restore(target, undo):
 def rollback_matches(effective, draft, undo):
     subject = draft["key"]
     fingerprinted = "subject_hash" in draft
-    if not subject_matches(effective, subject, undo, resolve_endpoint=fingerprinted):
-        return False
     kind, name = subject.split(":", 1)
+    if not subject_matches(effective, subject, undo, resolve_endpoint=fingerprinted):
+        # Older layout undo records covered the layout alone. Only approval can create folders.
+        return kind == "libraries" and undo["subject_hash"] == section_hash(library_layout(effective))
     if fingerprinted and kind in CREDENTIALS:
         # The applied section can point at a literal URL while the section that
         # rollback would restore obtains its endpoint from the environment.
@@ -784,6 +808,8 @@ def change(service, identifier, rollback=False):
             else:
                 heads.pop(subject, None)
         else:
+            if heads.get(subject) == identifier:
+                raise AgentError("invalid_state", "Proposal was already applied")
             heads[subject] = identifier
         if replacement is None:
             current.pop(subject, None)
@@ -810,22 +836,14 @@ def change(service, identifier, rollback=False):
                 before = explicit_layout(parsed.base) if applied["kind"] == "libraries" else parsed.base
                 if applied["kind"] == "libraries" and "destinations" not in before:
                     target.pop("destinations", None)
-                if applied["kind"] in {"libraries", "storage"}:
-                    service.recheck_library_sections(parsed, target)
                 extra["settings:undo:" + identifier] = undo_patch(before, target, subject, resolve_endpoint="subject_hash" in draft)
             paths[:] = differences(flattened(parsed.base), flattened(target))
             writer.authorize(paths, proposal=True, applying=True)
             if not paths:
                 after = draft["after"]
                 paths.extend(proposal_paths(after["kind"], after["name"], after["settings"]))
-            if rollback and expected["kind"] == "storage":
-                return lambda candidate: Files(candidate).verify_roots()
-            if rollback and replacement is not None:
-                # Restoring an earlier service section sends its credentials again; check they still work
-                # before publishing, as approval does. Removing a section needs no connection.
-                return lambda candidate: verify(candidate, replacement, service.integrations)
+            kind, name = draft["after"]["kind"], draft["after"]["name"]
             if not rollback:
-                kind, name = replacement["kind"], replacement["name"]
                 # Only the proposal allocator creates new file references. Environment references
                 # and inherited files must still belong to the live section.
                 owned = draft.get("allocated")
@@ -835,10 +853,37 @@ def change(service, identifier, rollback=False):
                              if key.endswith("_file") and ref not in draft.get("inherited", ())
                              and allocated_to(kind, name, key, ref)}
                 check_reference_ownership(parsed.base, replacement, owned=owned)
-                return lambda candidate: verify(candidate, replacement, service.integrations)
+
+            def check(candidate):
+                if kind in {"libraries", "storage"} and not rollback:
+                    # Recheck after confirmation, without silently clearing a reviewed Plex selection.
+                    reviewed = {**candidate.data, "library": dict(candidate.data["library"])}
+                    service.recheck_library_sections(parsed, reviewed)
+                    if reviewed["library"]["libraries"] != candidate.data["library"]["libraries"]:
+                        raise SettingError("invalid_arguments", "library.libraries", LIBRARY_MESSAGES["sectionChanged"])
+                if kind == "libraries":
+                    choices = apply_plex_choices({"library.libraries": candidate.layout["libraries"]},
+                                                 parsed.layout["libraries"], {})
+                    service.check_library_choices(candidate, choices, draft.get("plex_endpoint"), extra, restoring=rollback)
+                    if not rollback:
+                        service.check_library_storage(candidate, extra, staged, previous=parsed.layout["libraries"])
+                    return "policy_validated"
+                if kind == "storage":
+                    return service.check_library_storage(candidate, extra, sources=True)
+                if kind in CREDENTIALS:
+                    return service.verify_proposed_connection(candidate, kind, name, extra, rollback)
+                if replacement is None:
+                    return None
+                if kind == "automation":
+                    return service.verify_automation(candidate)
+                return verify(candidate, replacement, service.integrations)
+
+            return check
 
         paths = []
+        staged = ExitStack()
         _, checked = writer.write_locked(prepare, "proposal", proposal=identifier, extra=extra, forget=expired,
+                                         stage=lambda _: staged,
                                          setting_paths=paths,
                                          action="rollback_setup" if rollback else "approve_setup")
         return {"id": identifier, "status": "ROLLED_BACK" if rollback else "APPLIED",
