@@ -142,7 +142,7 @@ def reconcile(previous, revision, active, outcomes, sequence, checked):
     """Merge by source or instance. Even a clear scope needs a watermark against late replies."""
     previous = previous or {}
     changed = previous.get("revision") != revision
-    scopes = {key: dict(value, complete=False) if changed else value.copy()
+    scopes = {key: dict(value, complete=False, inconclusive=[]) if changed else value.copy()
               for key, value in previous.get("scopes", {}).items() if key in active}
     accepted = {key: rows for key, rows in outcomes.items()
                 if sequence > scopes.get(key, {}).get("sequence", 0)}
@@ -155,11 +155,13 @@ def reconcile(previous, revision, active, outcomes, sequence, checked):
         if rows is None:  # Skipped before probing, unlike a failed attempt.
             scopes[scope] = {**scopes.get(scope, {}), "complete": False}
             continue
-        complete = bool(rows) and all(r["status"] != "inconclusive" and r.get("complete", True) for r in rows)
+        complete = bool(rows) and all(r.get("complete", True) for r in rows)
         scopes[scope] = {"sequence": sequence, "last_checked": checked, "complete": complete}
         for row in rows:
             key = finding_key(row)
             conclusive[key] = row["status"] != "inconclusive"
+            if not conclusive[key] and row.get("complete", True):
+                scopes[scope].setdefault("inconclusive", []).append(row)
             if conclusive[key] and "source" in row and row["library"] is None:
                 inherited.add((scope, row["code"]))
             if row["status"] == "finding":
@@ -196,8 +198,11 @@ def reconcile(previous, revision, active, outcomes, sequence, checked):
 
 def snapshot(record):
     if not record:
-        return {"last_checked": None, "last_success": None, "complete": False, "findings": []}
-    return {key: record[key] for key in ("last_checked", "last_success", "complete", "findings")}
+        return {"last_checked": None, "last_success": None, "complete": False, "findings": [], "inconclusive": []}
+    report = {key: record[key] for key in ("last_checked", "last_success", "complete", "findings")}
+    report["inconclusive"] = sorted((row for scope in record["scopes"].values()
+                                     for row in scope.get("inconclusive", ())), key=finding_order)
+    return report
 
 
 @dataclass(frozen=True)
@@ -207,13 +212,19 @@ class Directory:
     mount: dict | None
 
 
+def unverified_storage(source, library):
+    # A failed lookup returns None. A successful lookup can have zero or several matches.
+    failed = source.locations is None or library.locations is None
+    return ("failed" if failed else "inconclusive"), "unverified_storage"
+
+
 def containment(source, library):
     if source.path.is_relative_to(library.path):
         return "finding", "local_path"
     if source.locations == library.locations == []:
         return "clear", "separate_local_paths"
     if len(source.locations or ()) != 1 or len(library.locations or ()) != 1:
-        return "inconclusive", "unverified_storage"
+        return unverified_storage(source, library)
     origin, path = source.locations[0]
     target, parent = library.locations[0]
     if origin == target and path.is_relative_to(parent):
@@ -234,12 +245,12 @@ def hardlink(source, library, mounts):
 
 def plex_symlink(space, source, library):
     if len(source.locations or ()) != 1 or len(library.locations or ()) != 1:
-        return "inconclusive", "unverified_storage"
+        return unverified_storage(source, library)
     try:
         views = link_checks(space, source.path, library.path, ("plex",))["symlink_in_consumer"]
         projection = views.get("plex") if isinstance(views, dict) else None
     except (AgentError, OSError, ValueError):
-        return "inconclusive", "unverified_projection"
+        return "failed", "unverified_projection"
     if projection == "same_layout":
         return "clear", projection
     if projection == "unreachable_source":
@@ -248,7 +259,7 @@ def plex_symlink(space, source, library):
 
 
 def pair_checks(config, space, mounts, source, target, *, links=True):
-    unknown = ("inconclusive", "unverified_directory") if config.library else ("inapplicable", "no_library")
+    unknown = ("failed", "unverified_directory") if config.library else ("inapplicable", "no_library")
     available = source is not None and target is not None
     yield "source_inside_library", containment(source, target) if available else unknown
     if not links:
@@ -628,7 +639,9 @@ class HealthService:
                     status, evidence = outcome
                     result = {"code": code, "subject": subject, "source": name, "library": label,
                               "status": status, "evidence": evidence}
-                    if status == "finding":
+                    if status == "failed":
+                        result.update(status="inconclusive", complete=False)
+                    elif status == "finding":
                         result.update(local_repair(config, code, name))
                     results.append(result)
         return results
