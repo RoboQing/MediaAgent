@@ -1,6 +1,16 @@
 """Application messages. Only named fields accept runtime data."""
 
 MESSAGES = {
+    "desktop_open": ("打开 MediaAgent", "Open MediaAgent"),
+    "desktop_quit": ("退出", "Quit"),
+    "desktop_setup": ("首次设置码 {code}", "Setup code {code}"),
+    "desktop_running": ("在本机打开 {url}", "Open {url} on this computer"),
+    "desktop_worker_failed": ("后台整理已停止，请重新启动 MediaAgent。", "Background processing stopped. Restart MediaAgent."),
+    "desktop_failed": ("启动失败，请检查数据目录的读写权限和设置。", "Startup failed. Check your data folder permissions and settings."),
+    "desktop_duplicate": ("此数据目录已有 MediaAgent 在运行。", "MediaAgent is already running for this data folder."),
+    "desktop_smoke_ok": ("本机启动检查通过。", "Desktop startup check passed."),
+    "desktop_stopping": ("正在安全退出…", "Shutting down safely…"),
+    "desktop_config": ("桌面配置文件不能使用符号链接。", "The desktop settings file cannot be a symbolic link."),
     "metadata_mode": ("请先在媒体库设置中启用内置刮削。", "Enable built-in metadata in the library settings first."),
     "metadata_image": ("TMDB 返回的海报无效。", "TMDB returned an invalid poster."),
     "metadata_download": ("海报下载失败，请稍后重试。", "The poster download failed. Try again later."),

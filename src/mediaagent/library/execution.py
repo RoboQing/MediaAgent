@@ -33,7 +33,7 @@ def seed_stamp(path):
     try:
         info = path.lstat()
         if stat.S_ISREG(info.st_mode) and not reparse(info) and info.st_ino and info.st_nlink == 1:
-            return entry_id(info)
+            return entry_id(info, path)
     except OSError:
         pass
     return None
@@ -255,9 +255,11 @@ class Executor:
 
     @staticmethod
     def check_hardlink_mount(operation, desired, mounts):
-        if desired or not mounts:
+        if desired:
             return
         link = operation.recovery if isinstance(operation, ConvertLink) else operation
+        if link.mode == "hardlink" and not topology.supports_hardlinks(link.source, link.target.parent):
+            raise AgentError("storage_unavailable", msg("placement_unavailable"))
         if link.mode == "hardlink" and topology.different_mounts(link.source, link.target.parent, mounts):
             # An interrupted conversion can already have a verified temporary hardlink.
             if isinstance(operation, ConvertLink) and link.verify():
@@ -272,7 +274,7 @@ class Executor:
             return record
         plan = self.link_plan(record)
         mounts = topology.local_mounts()
-        if not mounts or (plan.body.storage and plan.body.storage != self.config.storage_version):
+        if plan.body.storage and plan.body.storage != self.config.storage_version:
             return record
         for ordinal, item in enumerate(plan.items):
             if item.mode != "hardlink" or item.root not in self.config.roots or plan.operations.get(ordinal) == "applied":
@@ -432,8 +434,8 @@ class Executor:
                 target = operation.target
                 info = target.lstat()
                 self.store.remember(f"link:{plan_id}:{ordinal}", {
-                    "parent": directory_id(target.parent), "entry": entry_id(info),
-                    "links": info.st_nlink, "directory": entry_id(target.parent.lstat())})
+                    "parent": directory_id(target.parent), "entry": entry_id(info, target),
+                    "links": info.st_nlink, "directory": entry_id(target.parent.lstat(), target.parent)})
             self.store.mark(plan_id, "applied", ordinal)
         self.seed_identity(record)
         self.store.mark(plan_id, "applied")
@@ -505,7 +507,7 @@ class Executor:
             return None
         if not link.verify():
             return None
-        identity = ":".join(map(str, entry_id(info)))
+        identity = ":".join(map(str, entry_id(info, link.target)))
         return {"path": path, "kind": kind, "identity": identity}
 
     def _rollback_entries(self, library, operation, state):
@@ -569,11 +571,12 @@ class Executor:
                     if state == "reverting" and (proof or target.parent.is_dir()):
                         return None, []
                 else:
-                    if proof and entry_id(info) != proof.get("entry"):
+                    observed = entry_id(info, target)
+                    if proof and observed != proof.get("entry"):
                         # Another link elsewhere changes ctime without touching this directory.
-                        added_alias = (item.mode == "hardlink" and entry_id(info)[:-1] == proof.get("entry", [])[:-1]
+                        added_alias = (item.mode == "hardlink" and observed[:-1] == proof.get("entry", [])[:-1]
                                        and info.st_nlink > proof.get("links", info.st_nlink)
-                                       and entry_id(target.parent.lstat()) == proof.get("directory"))
+                                       and entry_id(target.parent.lstat(), target.parent) == proof.get("directory"))
                         if not added_alias:
                             raise AgentError("target_changed", msg("fs_rollback_target", target=item.target))
             operation = self.operation(plan, ordinal, item)

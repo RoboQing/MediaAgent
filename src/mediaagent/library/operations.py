@@ -69,12 +69,18 @@ def directory_id(path):
     return [info.st_dev, info.st_ino]
 
 
-def entry_id(info):
+def entry_id(info, path=None):
     # A new hardlink to the same source can share inode, size and mtime with a deleted link.
-    return [info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    changed = info.st_ctime_ns
+    if os.name == "nt" and path is not None:
+        from ..paths.windows import change_time
+        changed = change_time(path)
+    return [info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed]
 
 
 def link_text(source, target, override=None):
+    if override is None and source.anchor.casefold() != target.anchor.casefold():
+        raise AgentError("unsafe_path", msg("placement_unavailable"))
     return override if override is not None else os.path.relpath(source, target.parent)
 
 
@@ -109,6 +115,8 @@ class Link:
     def validate(self):
         if self.mode not in {"hardlink", "symlink"}:
             raise AgentError(ErrorCode.INVALID_ARGUMENTS, msg("fs_link_mode"))
+        if self.mode == "symlink":
+            link_text(self.source, self.target, self.text)
         if os.path.lexists(self.target) and not self.verify():
             raise AgentError(ErrorCode.TARGET_CONFLICT, msg("fs_target_exists", target=self.target))
 

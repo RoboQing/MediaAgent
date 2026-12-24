@@ -62,6 +62,10 @@ class PlacementService:
             other = info.st_dev != library.stat().st_dev or topology.different_mounts(source, library, mounts)
             if other:
                 reasons["hardlink"] = msg("placement_mount")
+            elif not topology.supports_hardlinks(source, library):
+                reasons["hardlink"] = msg("placement_unavailable")
+            if source.anchor.casefold() != library.anchor.casefold():
+                reasons["symlink"] = msg("placement_unavailable")
             if path is not None and shutil.disk_usage(library).free < info.st_size:
                 reasons["copy"] = msg("placement_space")
                 if other:

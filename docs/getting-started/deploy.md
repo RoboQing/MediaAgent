@@ -2,7 +2,7 @@
 
 [English](deploy.en.md) · [用户手册](../README.md)
 
-MediaAgent 以 Docker Compose 方式运行在 Linux NAS 或 Linux 服务器上。已经在运行的 qBittorrent、tinyMediaManager（TMM）和 Plex 由你自己管理，MediaAgent 只通过配置中的 URL 访问它们。
+在 Linux NAS 或服务器上用 Docker Compose 安装 MediaAgent。已有下载器和媒体服务器可以继续使用。第一次搭建时，也可以[一起安装 qBittorrent 和 Jellyfin 或 Plex](../guides/nas-docker.md)。只整理自己放入源目录的文件时，这些服务都可以不装。
 
 Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent mediaagent config check`。宿主机安装的 CLI 会从不同目录解析相对路径，可能打开另一份状态库或媒体库，因此不支持用它直接操作部署中的 `config/config.toml`。
 
@@ -11,7 +11,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 - Linux 主机，安装 Docker Engine 和 Docker Compose。发布镜像支持 `linux/amd64` 和 `linux/arm64`。ARM NAS 和运行 64 位 Linux 的树莓派可使用同一个部署包，Docker 会自动选择对应架构的镜像。
 - 下载目录与媒体库所在的存储。建议放在同一个存储卷上，见[推荐的存储布局](#推荐的存储布局)。默认使用符号链接建库；改用硬链接时，源文件与媒体库必须在同一个可写挂载中。
 - TMDB 读取令牌（v4 Read Access Token），用于识别和核验作品。
-- 可选：qBittorrent Web UI、TMM（推荐 v5.3.5 或更高版本并开启 HTTP API）、Plex，以及一个模型 API（OpenAI 兼容接口、Ollama 或 Anthropic）。
+- 按需连接下载器、媒体服务器、tinyMediaManager（TMM）或对话模型。要补充海报和影片资料，可以直接使用内置 TMDB，也可以使用开启 HTTP API 的 TMM（推荐 v5.3.5 或更高版本）。
 
 ## 推荐的存储布局
 
@@ -165,6 +165,9 @@ docker compose exec mediaagent mediaagent jobs pending
 | `mediaagent` | 默认 | 常驻服务，运行 `serve` |
 | `bootstrap` | `bootstrap` | 只挂载配置、状态和凭据目录，用于在接入存储前先通过聊天完成配置 |
 | `web` | 默认 | [WebUI](webui.md)，默认发布到 NAS 所有网络接口的 8080 端口 |
+| `qbittorrent` | `qbittorrent` | 可选下载器，文件保存在源目录 `/data/downloads` |
+| `jellyfin` | `jellyfin` | 可选媒体服务器，只读访问 `/data` |
+| `plex` | `plex` | 可选媒体服务器，只读访问 `/data`，首次启动需要认领 |
 | `mcp` | `mcp` | 带令牌鉴权的 HTTP MCP 服务，端口只发布到宿主机 `127.0.0.1:8765` |
 | `goal-mcp`、`goal-worker` | `goals` | 为 AI harness 提供按目标隔离的 MCP 会话，并派发目标 |
 | `harness-dsh`、`harness-codex`、`harness-claude` | `dsh`、`codex`、`claude` | 独立容器中的 DeepSeek harness、Codex 或 Claude Code |

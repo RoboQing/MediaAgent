@@ -1,5 +1,18 @@
 # 更新日志
 
+## v0.7.0
+
+现在可以选择把 MediaAgent 装在电脑上，或者在 NAS 上把下载器和媒体服务器一起装好。
+
+- **Windows 和 Mac**。打开托盘菜单，用首次设置码创建管理员。在电脑上选择源目录和媒体库目录，默认复制，内置 TMDB 可以补资料。退出程序后任务和设置会保留。
+- **自己挑一部电影**。在「下载」从源目录勾选视频和字幕。没有下载器也能只看效果，或创建任务，审阅后再整理。
+- **NAS**。部署包默认只启动 MediaAgent。按需要选装 qBittorrent、Jellyfin 和 Plex。已有服务可以继续使用。
+- **升级**。保留原配置、凭据、状态目录和媒体数据。替换应用或容器前先退出并备份。桌面安装包未使用发行者证书签名，macOS 版本未公证。
+
+[电脑安装指南](https://github.com/RoboQing/MediaAgent/blob/v0.7.0/docs/getting-started/desktop.md) · [NAS 选装服务](https://github.com/RoboQing/MediaAgent/blob/v0.7.0/docs/guides/nas-docker.md)
+
+Install the local desktop app on Windows or macOS, or choose optional qBittorrent, Jellyfin and Plex containers for your NAS. Desktop packages lack a publisher certificate and macOS notarization. [Desktop setup](https://github.com/RoboQing/MediaAgent/blob/v0.7.0/docs/getting-started/desktop.en.md) · [NAS guide](https://github.com/RoboQing/MediaAgent/blob/v0.7.0/docs/guides/nas-docker.en.md).
+
 ## v0.6.0
 
 这次可以在两块盘之间复制视频和字幕，不装 tinyMediaManager 也能试写海报和影片资料。

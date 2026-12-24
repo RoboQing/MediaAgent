@@ -4,7 +4,7 @@
 
 下载完一部电影，你希望它留在原处继续做种，又能在电视上的电影库里按片名找到它。MediaAgent 会识别电影和剧集，把视频和配套字幕用规范的名字放进媒体库。**使用链接时，原文件留在原处，不用再存一份视频。**
 
-[图解第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md) · [安装到 NAS](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md) · [用户手册](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.md) · [下载最新版本](https://github.com/RoboQing/MediaAgent/releases/latest)
+[安装到 Windows 或 Mac](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/desktop.md) · [图解第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md) · [安装到 NAS](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md) · [用户手册](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.md) · [下载最新版本](https://github.com/RoboQing/MediaAgent/releases/latest)
 
 ## 先选两个目录
 
@@ -25,7 +25,7 @@ media/                         媒体库目录
 
 每个子库选一种类型，**电影**或**剧集**。先为两种类型各保留一个默认库，不用的可以留空。也可以再建一个叫「动画电影」的库，类型仍选电影。在 Plex、Emby 或 Jellyfin 里，把对应的子文件夹按相同类型添加到媒体库。
 
-源目录和媒体库目录分开放。默认的软链接依赖原文件。同一挂载可以用硬链接，跨盘可以复制。想移走本地原件时，需要逐项审阅。已经在媒体库里的文件可以原地改名。[选择整理方式和资料来源](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/placement.md)
+源目录和媒体库目录分开放。桌面版默认复制，服务器版默认的软链接依赖原文件。同一挂载可以用硬链接，跨盘可以复制。想移走本地原件时，需要逐项审阅。已经在媒体库里的文件可以原地改名。[选择整理方式和资料来源](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/placement.md)
 
 ## 想交给它做多少
 
@@ -40,11 +40,13 @@ media/                         媒体库目录
 
 **第一次建议只试一部。** 首次设置时关闭「下载完成后自动整理」，选「只看效果」（以后在「高级」里可以找到），在「下载」中为一部电影创建整理任务。到「整理记录」查看结果。去向合适后，可以只让这次任务正式整理。[跟着截图操作](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md)
 
+**文件已经在电脑上？** 打开「下载 → 从源目录选择文件」，选好源目录后点「扫描文件」。勾选视频，再选同目录字幕。点「只看效果」可以先看去向，点「创建审阅任务」会等你核对后再整理。
+
 ## 安装与连接
 
 **已有 v0.3.3 或更早的部署？** 请保留原来的状态目录。本版需要新的空状态目录，原任务和撤回记录仍需用原版本查看。[已有部署怎么试用](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md#已有部署怎么试用)
 
-准备一台装有 Docker Compose 的 Linux NAS 或服务器、能读写的媒体库存储和一个用于识别影片的 TMDB 读取令牌。首次网页引导还会请你连接对话模型。可用 OpenAI 兼容接口、Ollama 或 Anthropic。
+Windows 和 Mac 可以直接安装桌面版，NAS 或 Linux 服务器使用 Docker Compose。准备好可写的媒体库目录和用于识别影片的 TMDB 读取令牌。首次网页引导还会请你连接对话模型。可用 OpenAI 兼容接口、Ollama 或 Anthropic。
 
 只整理本地文件时，先在「设置 → 媒体服务器和刮削」连接 TMDB 即可识别电影和剧集。没有对话模型时，点「稍后继续」，可以从「设置」分别配置两个目录和整理权限。需要自动接手已完成的下载时，连接 qBittorrent、Transmission 或 Deluge。想在整理后检查影片是否出现在播放器里，选择 Plex、Jellyfin 或 Emby。可以用内置 TMDB 或 tinyMediaManager（TMM）补海报和影片资料。[连接服务](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.md#连接下载器和媒体服务器)
 

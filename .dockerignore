@@ -41,6 +41,7 @@
 !skills/mediaagent/SKILL*.md
 !compose.yaml
 !config.example.toml
+!qbittorrent.default.conf
 
 # Local files are excluded even inside the package tree.
 **/__pycache__

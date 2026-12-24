@@ -15,12 +15,15 @@ import uuid
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
+from pathlib import Path
 
 from ..i18n import msg
 from .libraries import explicit_layout
 from ..integrations.http import secret, secret_directory, secret_reference
 from ..errors import AgentError, HardlinkCrossMount, PlanImpact, SettingError
 from ..paths import topology
+from ..library.operations import rename_exclusive
+from ..paths.directories import open_directory
 from ..store.store import AUDIT_INTERFACE, Store, encode
 from . import document
 from .catalog import CATALOG, LIBRARY_MESSAGES, DEPLOYMENT, display, key_parts, lookup, visible_entries
@@ -65,6 +68,7 @@ SNAPSHOT = "settings:observed"
 PLEX_PROVISIONAL = "path_detection:plex:provisional"
 HISTORY = "settings:history:"
 PENDING = "settings:pending"
+DESKTOP_PENDING = "settings:desktop_pending"
 PRIVATE_PENDING = "settings:private_pending"
 ALLOCATION = "settings:allocation:"
 CLEANUP = "settings:private_cleanup:"
@@ -72,8 +76,10 @@ CLEANUP = "settings:private_cleanup:"
 
 def private_volume():
     try:
-        info = secret_directory().stat()
-        return [info.st_dev, info.st_ino]
+        path = Path(os.path.abspath(secret_directory()))
+        with open_directory(path) as directory:
+            info = os.fstat(directory) if isinstance(directory, int) else path.lstat()
+            return [info.st_dev, info.st_ino] if info.st_ino else None
     except OSError:
         return None
 
@@ -302,9 +308,63 @@ def deployment_settings(data):
     return sections
 
 
+def desktop_stamp(path, file):
+    return {"path": str(path), "inode": file.inode, "fingerprint": list(file.fingerprint)}
+
+
 class SettingsFile:
+    @staticmethod
+    def create_desktop_file(path):
+        """Exclusively create a private empty document for a new desktop profile."""
+        config = Config(path, load=False)
+        filename = Path(os.path.abspath(config.filename))
+        if filename.is_symlink():
+            raise AgentError("unsafe_path", msg("desktop_config"))
+        if filename.exists():
+            return None
+        store = Store(config.state)
+        with store.lock("setup"):
+            if filename.exists():
+                return None
+            # Record ownership before exposing an empty file. A crash must not turn
+            # a new profile into an existing, deliberately blank configuration.
+            with document.staged(filename, b"", 0o600) as temp:
+                created = desktop_stamp(filename, document.Document.read(temp))
+                store.remember(DESKTOP_PENDING, created)
+                try:
+                    rename_exclusive(temp, filename)
+                except AgentError as exc:
+                    if exc.code != "target_changed":
+                        raise
+                    store.remember_many([], forget=[DESKTOP_PENDING])
+                    return None
+                return created
+
+    def desktop_defaults(self, created):
+        def matches():
+            current = document.Document.read(self.path)
+            return not current.raw and desktop_stamp(self.path, current) == pending
+
+        def prepare(target, parsed):
+            if not matches() or target:
+                raise AgentError("configuration_changed", msg("fs_reload_config"))
+            target["library"] = {"link_mode": "copy", "metadata": "builtin"}
+
+        with self.store.lock("setup"):
+            pending = self.store.recall(DESKTOP_PENDING)
+            if not pending or pending["path"] != str(self.path):
+                return
+            if created is not None and created != pending:
+                raise AgentError("configuration_changed", msg("fs_reload_config"))
+            if created is None and not matches():
+                self.store.remember_many([], forget=[DESKTOP_PENDING])
+                return
+            self.write_locked(prepare, "desktop", setting_paths=("library.link_mode", "library.metadata"),
+                              forget=[DESKTOP_PENDING])
+
     def __init__(self, service, config):
         self.config, self.store = config, service.store
+        self.runtime_locked = set()
         self.plan_impact = service.pending_plan_impact
         self.check_verification_stamps = service.check_verification_stamps
         self.path = self.config.filename
@@ -424,7 +484,7 @@ class SettingsFile:
             raise AgentError("configuration", reason)
 
     def locked_paths(self, *, credential_groups=True):
-        locked = {key_parts(key) for key in self.config.web.get("locked", [])}
+        locked = self.runtime_locked | {key_parts(key) for key in self.config.web.get("locked", [])}
         if credential_groups:
             for path in tuple(locked):
                 spec = lookup(path)
@@ -450,7 +510,7 @@ class SettingsFile:
             if not spec:
                 raise AgentError("invalid_arguments", msg("config_unknown"))
             if path in locked and (changed is None or key in changed):
-                if proposal or not operator:
+                if proposal or not operator or path in self.runtime_locked:
                     raise AgentError("permission_denied", msg("config_locked", field=key),
                                      details={"reason": "locked"})
                 notices.append(msg("config_locked_remote", field=key))
@@ -849,6 +909,10 @@ class SettingsFile:
                 current = document.Document.read(self.path).fingerprint
                 if current[2] == fingerprint[2]:
                     with document.staged(self.path, file.raw, 0o600) as original:
+                        if DESKTOP_PENDING in forget:
+                            # Restoring the empty file gives it a new identity.
+                            restored = document.Document.read(original)
+                            self.store.remember(DESKTOP_PENDING, desktop_stamp(self.path, restored))
                         document.replace_config(original, self.path, self.config.state, current)
                         document.sync_directory(self.path.parent)
                 elif current[2] != file.fingerprint[2]:

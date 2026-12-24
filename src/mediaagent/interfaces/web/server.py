@@ -480,9 +480,9 @@ def web_listener(settings):
     return listener(settings, 8080, "WebUI", allow_insecure_http=settings["allow_insecure_http"])
 
 
-def create_app(service):
+def create_app(service, *, setup_code_callback=None):
     web_listener(service.config.web)
-    auth = WebAuth(service)
+    auth = WebAuth(service, setup_code_callback=setup_code_callback)
 
     async def monitor(stop):
         startup = True

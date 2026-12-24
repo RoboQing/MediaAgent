@@ -15,6 +15,7 @@ from urllib.parse import unquote, unquote_plus, urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 from ..errors import AgentError
 from ..i18n import msg
+from ..paths.directories import open_directory
 
 
 # Multiple requests in one detection (including login) share a monotonic deadline.
@@ -153,15 +154,18 @@ def secret_path(filename):
 @contextmanager
 def open_secret(filename):
     # References are single path components inside the configured private directory.
-    path = secret_path(filename)
-    before = path.lstat()
-    if not stat.S_ISREG(before.st_mode):
-        raise OSError("Invalid private file")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(path, flags), "rb") as handle:
-        if not os.path.samestat(before, os.fstat(handle.fileno())):
-            raise OSError("Private file changed")
-        yield handle
+    path = Path(os.path.abspath(secret_path(filename)))
+    with open_directory(path.parent) as directory:
+        fd = directory if isinstance(directory, int) else None
+        leaf = path.name if fd is not None else path
+        before = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
+            raise OSError("Invalid private file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(leaf, flags, dir_fd=fd), "rb") as handle:
+            if not os.path.samestat(before, os.fstat(handle.fileno())):
+                raise OSError("Private file changed")
+            yield handle
 
 
 def read_secret_file(filename):

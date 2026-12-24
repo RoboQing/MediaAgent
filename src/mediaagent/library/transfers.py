@@ -24,7 +24,7 @@ def _entry(path):
         return None
     if reparse(info) or not stat.S_ISREG(info.st_mode) or not info.st_ino:
         raise _changed(path)
-    return entry_id(info)
+    return entry_id(info, path)
 
 
 def _verify(path, expected, *, renamed=False):
@@ -38,7 +38,7 @@ def _verify(path, expected, *, renamed=False):
 def _digest(path, expected):
     _verify(path, expected)
     with path.open("rb") as stream:
-        if entry_id(os.fstat(stream.fileno())) != expected:
+        if entry_id(os.fstat(stream.fileno()), path) != expected:
             raise _changed(path)
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     _verify(path, expected)
@@ -160,8 +160,8 @@ class Transfer:
         _verify(source, expected)
         digest = hashlib.sha256()
         with source.open("rb") as src, temp.open("r+b" if partial else "xb") as dst:
-            current = entry_id(os.fstat(dst.fileno()))
-            if entry_id(os.fstat(src.fileno())) != expected or partial and current != partial:
+            current = entry_id(os.fstat(dst.fileno()), temp)
+            if entry_id(os.fstat(src.fileno()), source) != expected or partial and current != partial:
                 raise _changed(source)
             if not partial:
                 self._save(progress, writing=current[1:3], copied=True)
@@ -175,8 +175,9 @@ class Transfer:
                     dst.write(block[prefix:])
             dst.flush()
             os.fsync(dst.fileno())
-            result = entry_id(os.fstat(dst.fileno()))
-        if result[3] != expected[3]:
+        # The last write timestamp can advance when Windows closes the write handle.
+        result = _entry(temp)
+        if not result or result[1:3] != current[1:3] or result[3] != expected[3]:
             raise _changed(temp)
         _verify(source, expected)
         self._save(progress, staged=result, sha256=digest.hexdigest())
@@ -200,7 +201,7 @@ class Transfer:
             try:
                 _rename(source, temp)
             except OSError as exc:
-                if exc.errno != errno.EXDEV or self.mode == "in_place":
+                if self.mode == "in_place" or (exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17):
                     raise
                 progress.pop("renaming")
             else:

@@ -226,14 +226,17 @@ class PathSpace:
         source, target = Path(source), Path(target)
         source_mount, target_mount = mount_for(source), mount_for(target)
         hardlink = "unverified"
-        if source_mount and target_mount:
+        if source_mount and target_mount and source_mount.get("hardlinks", True) and target_mount.get("hardlinks", True):
             hardlink = ("same_mount_requires_write_check" if source_mount["id"] == target_mount["id"]
                         else "different_mounts")
-        relative = Path(os.path.relpath(source, target.parent)).parts
+        relative = (Path(os.path.relpath(source, target.parent)).parts
+                    if source.anchor.casefold() == target.anchor.casefold() else None)
         origin = self.locate("mediaagent", source)
         destination = self.locate("mediaagent", target)
 
         def layout(consumer, targets):
+            if relative is None:
+                return "unreachable_source"
             if len(destination) != 1 or len(origin) != 1:
                 return "unverified"
             # Follow the relative link in the consumer's namespace. Its preferred

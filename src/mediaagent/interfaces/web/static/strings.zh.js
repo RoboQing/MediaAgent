@@ -883,6 +883,11 @@ export const refusalNotes = {
 Object.assign(strings, {
   browseTabs: '浏览类别', browseName: '名称', browseSize: '大小', bytes: '字节', instance: '下载器实例',
   noInstances: '尚未配置下载器实例。', keyword: '关键词', category: '分类', completedOn: '完成时间',
+  sourceFiles: {
+    title: '从源目录选择文件', source: '源目录', scan: '扫描文件', filter: '按路径筛选',
+    help: '先勾选视频，再勾选同目录的字幕。创建审阅任务后，须在任务中确认才会整理。',
+    addSource: '前往设置添加源目录', create: '创建审阅任务', count: n => `已选 ${n} 个文件`,
+  },
   existingJob: '已有任务', openJob: '查看整理任务', mappingCheck: '核对下载文件的位置', mappedPath: '源目录路径',
   latestDownloadJob: '查看最新整理任务',
   organizeFile: '单独整理', confirmFile: '确认创建任务', fileJob: '请打开任务查看进度。',

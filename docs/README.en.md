@@ -4,7 +4,7 @@
 
 Start with one downloaded movie. **Preview only** shows the proposed name and destination without changing your library.
 
-[Install on a NAS or server](getting-started/deploy.en.md) → [Open the web app](getting-started/webui.en.md#create-an-administrator) → [Organize your first movie](getting-started/first-run.en.md)
+[Install on Windows or Mac](getting-started/desktop.en.md) · [Choose NAS services](guides/nas-docker.en.md) · [Install on a NAS or server](getting-started/deploy.en.md) → [Open the web app](getting-started/webui.en.md#create-an-administrator) → [Organize your first movie](getting-started/first-run.en.md)
 
 ## Choose a language
 
@@ -36,6 +36,10 @@ Connect one **Plex, Jellyfin or Emby** server. Match movie libraries to movies a
 Use links to keep seeding. Copy across disks, or review each move if you only want a library copy of a local file. For videos and sidecars already in the library, choose **Rename in place**.
 
 Choose **Built-in TMDB** to add descriptions and posters. [Choose a method, preview metadata and undo](guides/placement.en.md)
+
+## Pick a movie from your computer
+
+Open **Downloads → Choose files from a source folder**, select a folder and click **Scan files**. Select the video first, then its subtitles in the same folder. **Preview only** leaves your library untouched. For a live run, select **Create review task** and **View organization task** to review the destinations before approving. Scheduled scanning is optional.
 
 ## Choose how much to automate
 

@@ -115,7 +115,7 @@ def existing_poster(folder, video):
 
 def stamp(path):
     try:
-        return entry_id(path.lstat())
+        return entry_id(path.lstat(), path)
     except FileNotFoundError:
         return None
 
@@ -134,7 +134,7 @@ class MetadataFiles:
         result = []
         for item in self.items:
             video = self.executor.files.path(self.library, item["target"])
-            result.append((entry_id(video.lstat()), entry_id(video.stat()), directory_id(video.parent)))
+            result.append((entry_id(video.lstat(), video), entry_id(video.stat(), video), directory_id(video.parent)))
         return result
 
     def add(self, path, kind, content=None, *, replace=None, status="create", reason=None):

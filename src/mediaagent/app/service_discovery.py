@@ -1,6 +1,7 @@
 """Read-only setup checks. Only the fixed local candidates receive discovery requests."""
 
 import json
+import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -19,8 +20,17 @@ from .configuration import integration_instances, service_details
 from .settings import verification_reason
 
 
+def _qbittorrent_address():
+    # The optional Web UI uses the same port on both sides of the Docker mapping.
+    profiles = os.getenv("COMPOSE_PROFILES", "").split(",")
+    port = os.getenv("QBITTORRENT_PORT", "18080")
+    if "qbittorrent" in profiles and re.fullmatch(r"[1-9][0-9]{3,4}", port) and 1024 <= int(port) <= 65535:
+        return f"http://qbittorrent:{port}"
+    return "http://qbittorrent:8080"
+
+
 CANDIDATES = {
-    "qbittorrent": {"http://qbittorrent:8080": "qbittorrent", "http://host.docker.internal:8080": "qbittorrent",
+    "qbittorrent": {_qbittorrent_address(): "qbittorrent", "http://host.docker.internal:8080": "qbittorrent",
                     "http://transmission:9091": "transmission", "http://host.docker.internal:9091": "transmission",
                     "http://deluge:8112": "deluge", "http://host.docker.internal:8112": "deluge"},
     "plex": {"http://plex:32400": "plex", "http://host.docker.internal:32400": "plex",

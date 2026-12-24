@@ -73,8 +73,9 @@ class Attempts:
 
 
 class WebAuth:
-    def __init__(self, service):
+    def __init__(self, service, *, setup_code_callback=None):
         self.service = service
+        self.setup_code_callback = setup_code_callback
         self.store = WebStore(service.store, service.settings_file.require_current_mount)
         self.attempts = Attempts()
         self.setup_digest = None
@@ -85,7 +86,10 @@ class WebAuth:
             letters = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
             code = f"{letters[:4]}-{letters[4:]}"
             self.setup_digest = digest(code)
-            logging.getLogger(__name__).warning("设置码 / WebUI setup code: %s", code)
+            if self.setup_code_callback is None:
+                logging.getLogger(__name__).warning("设置码 / WebUI setup code: %s", code)
+            else:
+                self.setup_code_callback(code)
 
     def setup(self, peer, username, password, setup_code):
         if self.store.admin_exists():
@@ -103,6 +107,8 @@ class WebAuth:
         self.store.create_admin(username, credentials, digest(token), now + SESSION_SECONDS, now, CONFIRM_SECONDS,
                                 automation=self.service.config.data.get("automation"))
         self.setup_digest = None
+        if self.setup_code_callback is not None:
+            self.setup_code_callback(None)
         self.attempts.clear(peer)
         return token
 

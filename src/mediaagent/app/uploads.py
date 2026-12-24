@@ -19,6 +19,7 @@ from ..capabilities import OFFSET, PAGE_100, REFS, capability
 from ..errors import AgentError
 from ..library import uploads
 from ..library.files import fingerprint, reparse
+from ..paths.directories import open_directory
 from ..paths.validation import relative
 
 TEMP_PREFIX = ".upload-"
@@ -135,22 +136,13 @@ def published_bytes(root):
 @contextmanager
 def staging_entry(path):
     """Resolve the parent from the filesystem root without following redirected directories."""
-    if os.name != "posix":
-        for directory in reversed(path.parents):
-            check_directory(directory)
-        yield path, None
-        return
-    flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
+    path = Path(os.path.abspath(path))
     with ExitStack() as stack:
-        fd = os.open(path.anchor, flags)
-        stack.callback(os.close, fd)
-        for directory in path.parent.parts[1:]:
-            try:
-                fd = os.open(directory, flags, dir_fd=fd)
-            except OSError as exc:
-                raise AgentError("unsafe_path", msg("app_upload_unavailable")) from exc
-            stack.callback(os.close, fd)
-        yield path.name, fd
+        try:
+            parent = stack.enter_context(open_directory(path.parent))
+        except OSError as exc:
+            raise AgentError("unsafe_path", msg("app_upload_unavailable")) from exc
+        yield (path.name, parent) if isinstance(parent, int) else (path, None)
 
 
 def require_same_entry(leaf, parent_fd, expected):
@@ -269,8 +261,8 @@ def unlink_reviewed(root, target, public_name, identity, *, temporary=False):
         if reparse(info) or not stat.S_ISREG(info.st_mode) or identity != upload_identity(public_name, info):
             raise AgentError("source_changed", msg("app_reviewed_upload"))
         os.unlink(leaf, dir_fd=parent_fd)
-        if target.parent != root:
-            remove_bucket(target.parent, bucket)
+    if target.parent != root:
+        remove_bucket(target.parent, bucket)
 
 
 class UploadService:

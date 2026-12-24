@@ -883,6 +883,11 @@ export const refusalNotes = {
 Object.assign(strings, {
   browseTabs: 'Browse categories', browseName: 'Name', browseSize: 'Size', bytes: 'bytes', instance: 'Downloader instance',
   noInstances: 'No downloaders configured.', keyword: 'Keyword', category: 'Category', completedOn: 'Completed',
+  sourceFiles: {
+    title: 'Choose files from a source folder', source: 'Source folder', scan: 'Scan files', filter: 'Filter by path',
+    help: 'Select videos first, then subtitles in the same folders. Open the review task and confirm before organizing.',
+    addSource: 'Add a source folder in Settings', create: 'Create review task', count: n => `${n} file${n === 1 ? '' : 's'} selected`,
+  },
   existingJob: 'Existing task', openJob: 'View organization task', mappingCheck: 'Check download location', mappedPath: 'Source path',
   latestDownloadJob: 'View latest organization task',
   organizeFile: 'Organize separately', confirmFile: 'Create task', fileJob: 'Open the task to track progress.',

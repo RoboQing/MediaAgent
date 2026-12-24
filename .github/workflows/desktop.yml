@@ -1,0 +1,56 @@
+name: Desktop
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    if: github.event_name == 'pull_request' || github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install desktop dependencies
+        run: python -m pip install ".[web,recognition,desktop]" "pyinstaller==6.22.3"
+      - name: Check desktop startup and real filesystem operations
+        if: github.event_name == 'pull_request'
+        run: |
+          python -m unittest discover -s tests -p "test_desktop*.py" -v
+          python -m unittest discover -s tests -p "test_portable_storage.py" -v
+          python -m unittest discover -s tests -p "test_seed_ownership.py" -v
+      - name: Locate Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = "${env:ProgramFiles(x86)}\Inno Setup 6"
+          if (-not (Test-Path "$bin\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+          }
+          if (-not (Test-Path "$bin\ISCC.exe")) { throw "Inno Setup missing" }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+      - name: Package the desktop application
+        run: python release/desktop/build.py
+      - name: Check installation and restart with a temporary profile
+        run: python release/desktop/check_install.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.runner }}
+          if-no-files-found: error
+          retention-days: 5
+          path: |
+            dist/MediaAgent-*.dmg
+            dist/MediaAgent-*-setup.exe

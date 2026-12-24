@@ -10,7 +10,6 @@ import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from ..i18n import msg
 from ..config.catalog import entries
@@ -19,6 +18,7 @@ from ..config.file_service import ALLOCATION, CLEANUP, PENDING, PRIVATE_PENDING,
 from ..config.proposals import file_references
 from ..errors import AgentError
 from ..integrations.http import contains_secret, open_secret, read_secret_file, secret, secret_directory
+from ..paths.directories import open_private
 
 __all__ = ["PRIVATE_REFERENCE", "private_reference", "secret", "write_private_value"]
 
@@ -147,29 +147,34 @@ def remove_written(path, identity):
 def create_exclusive(target, value):
     """Create a new credential file without ever replacing an existing one."""
     try:
-        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        descriptor = open_private(target)
     except FileExistsError:
         raise AgentError("invalid_state", msg("app_private_exists")) from None
     identity = None
     try:
-        with os.fdopen(descriptor, "wb", closefd=False) as handle:
-            handle.write(value)
-            handle.flush()
-            info = os.fstat(descriptor)
-            os.utime(descriptor, ns=(info.st_atime_ns, info.st_mtime_ns - 1))
-            identity = file_identity(os.fstat(descriptor))
-            os.fsync(descriptor)
-        return identity
-    except BaseException:
-        remove_written(target, identity or file_identity(os.fstat(descriptor)))
-        raise
-    finally:
         try:
+            with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                handle.write(value)
+                handle.flush()
+                info = os.fstat(descriptor)
+                if os.name == "posix":
+                    os.utime(descriptor, ns=(info.st_atime_ns, info.st_mtime_ns - 1))
+                # An editor can modify the file while fsync is in progress.
+                identity = file_identity(os.fstat(descriptor))
+                os.fsync(descriptor)
+        finally:
+            if identity is None:
+                identity = file_identity(os.fstat(descriptor))
             os.close(descriptor)
-        except OSError:
-            # A failing close may already have released the descriptor.
-            remove_written(target, identity)
-            raise
+    except BaseException:
+        remove_written(target, identity)
+        raise
+    # Windows may not expose the final mtime until the write handle closes.
+    current = file_identity(target.lstat())
+    fields = 3 if os.name == "nt" else len(identity)
+    if current[:fields] != identity[:fields]:
+        raise AgentError("invalid_state", msg("app_credential_changed"))
+    return current
 
 
 def private_bytes(value):
@@ -285,6 +290,8 @@ def write_private_value(reference, value, *, expected_file=_REPLACE_ANY):
     """
     private_reference(reference)
     value = private_bytes(value)
+    if private_volume() is None:
+        raise AgentError("configuration", msg("app_credential_folder"))
     directory = secret_directory()
     target = directory / reference
     if expected_file is None:
@@ -293,17 +300,17 @@ def write_private_value(reference, value, *, expected_file=_REPLACE_ANY):
     current = private_file_identity(reference)
     if expected_file is not _REPLACE_ANY and current != expected_file:
         raise AgentError("invalid_state", msg("app_credential_changed"))
-    with NamedTemporaryFile(dir=directory, delete=False) as handle:
-        temp = Path(handle.name)
-        identity = file_identity(os.fstat(handle.fileno()))
-        try:
-            handle.write(value)
-            handle.flush()
-            identity = file_identity(os.fstat(handle.fileno()))
-            os.fsync(handle.fileno())
-            if expected_file is not _REPLACE_ANY and private_file_identity(reference) != expected_file:
-                raise AgentError("invalid_state", msg("app_credential_changed"))
-            os.replace(temp, target)
-            return file_identity(os.fstat(handle.fileno()))
-        finally:
-            remove_written(temp, identity)
+    temp = directory / (".private-" + uuid.uuid4().hex)
+    identity = create_exclusive(temp, value)
+    try:
+        if (not matches(temp, identity)
+                or expected_file is not _REPLACE_ANY and private_file_identity(reference) != expected_file):
+            raise AgentError("invalid_state", msg("app_credential_changed"))
+        os.replace(temp, target)
+        sync_directory(directory)
+        current = private_file_identity(reference)
+        if not current or current[:4] != identity[:4]:
+            raise AgentError("invalid_state", msg("app_credential_changed"))
+        return current
+    finally:
+        remove_written(temp, identity)

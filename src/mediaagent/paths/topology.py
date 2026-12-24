@@ -6,6 +6,7 @@ import subprocess
 import hashlib
 import os
 import stat
+import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from ..errors import AgentError
@@ -29,6 +30,9 @@ def remote_key(path):
 
 
 def local_mounts():
+    if sys.platform != "linux":
+        # Only probe explicitly selected paths on desktops. Never offer an entire drive for browsing.
+        return []
     table = Path("/proc/self/mountinfo")
     try:
         # mountinfo uses ASCII spaces and newlines as delimiters. Other
@@ -88,20 +92,38 @@ def _mount_id(path):
         os.close(fd)
 
 
+def _desktop_mount(path):
+    info = path.stat()
+    if not info.st_ino:
+        return None
+    if os.name == "nt":
+        from .windows import volume
+        return volume(path)
+    if not info.st_dev:
+        return None
+    root = path if stat.S_ISDIR(info.st_mode) else path.parent
+    while root != root.parent and root.parent.stat().st_dev == info.st_dev:
+        root = root.parent
+    return {"id": str(info.st_dev), "path": str(root), "filesystem": sys.platform,
+            "hardlinks": os.pathconf(path, "PC_LINK_MAX") > 1}
+
+
 def mount_for(path, mounts=None, *, nearest=True):
     rows = local_mounts() if mounts is None else mounts
-    if not rows:
+    if not rows and sys.platform == "linux":
         return None
     path = Path(path)
     while True:
         try:
+            if sys.platform != "linux":
+                return _desktop_mount(path)
             mount_id = _mount_id(path)
         except FileNotFoundError:
             if nearest and path.parent != path:
                 path = path.parent
                 continue
             return None
-        except OSError:
+        except (OSError, ValueError):
             return None
         return next((row for row in rows if row["id"] == mount_id), None)
 
@@ -110,6 +132,13 @@ def different_mounts(source, directory, mounts):
     source_mount = mount_for(source, mounts, nearest=False)
     target_mount = mount_for(directory, mounts)
     return bool(source_mount and target_mount and source_mount["id"] != target_mount["id"])
+
+
+def supports_hardlinks(source, directory):
+    if sys.platform == "linux":
+        return True  # The existing mount check and link(2) determine actual Linux support.
+    first, second = mount_for(source, nearest=False), mount_for(directory)
+    return bool(first and second and first["hardlinks"] and second["hardlinks"])
 
 
 def translate(path, mounts):

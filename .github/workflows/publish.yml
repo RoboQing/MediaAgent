@@ -10,7 +10,12 @@ concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  desktop:
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
   publish:
+    needs: desktop
     if: github.event.repository.private == false && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     env:
@@ -45,6 +50,21 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           /usr/bin/python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
           /usr/bin/python3 .github/release_images.py
+      - uses: actions/download-artifact@v4
+        if: steps.check.outputs.done != 'true'
+        with:
+          pattern: desktop-*
+          path: desktop-installers
+          merge-multiple: true
+      - name: Verify installer set and prepare checksums
+        if: steps.check.outputs.done != 'true'
+        run: |
+          cd desktop-installers
+          for target in windows-x64-setup.exe macos-arm64.dmg macos-x64.dmg; do
+            file="MediaAgent-${TAG#v}-$target"
+            test -s "$file"
+            sha256sum "$file" > "$file.sha256"
+          done
       - name: Publish release and installation bundle
         if: steps.check.outputs.done != 'true'
         run: |
@@ -52,5 +72,5 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --verify-tag --draft --title "MediaAgent $TAG" --notes-file "$notes"
           fi
-          gh release upload "$TAG" "MediaAgent-deploy-$TAG.tar.gz" "MediaAgent-deploy-$TAG.tar.gz.sha256" --clobber
+          gh release upload "$TAG" "MediaAgent-deploy-$TAG.tar.gz" "MediaAgent-deploy-$TAG.tar.gz.sha256" desktop-installers/MediaAgent-* --clobber
           gh release edit "$TAG" --notes-file "$notes" --draft=false

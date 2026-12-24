@@ -4,7 +4,7 @@
 
 Keep seeding a download and find the same film by title on your TV. MediaAgent identifies movies and TV episodes, pairs their subtitles and gives each file a clear name in your library. **Using links keeps your originals in place without storing a second copy.**
 
-[Organize your first movie](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.en.md) · [Install on a NAS](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.en.md) · [Latest release](https://github.com/RoboQing/MediaAgent/releases/latest)
+[Install on Windows or Mac](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/desktop.en.md) · [Organize your first movie](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.en.md) · [Install on a NAS](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.en.md) · [Latest release](https://github.com/RoboQing/MediaAgent/releases/latest)
 
 ## Choose two folders
 
@@ -25,7 +25,7 @@ media/                         Library folder
 
 Give each library a type, movie or TV. Keep one default library for each type, even if one stays empty. You can add a second movie library called Animation. In Plex, Emby or Jellyfin, add the matching folder as the same type.
 
-Keep the source and library folders separate. The default symbolic links depend on the original files. Use hard links on a shared mount or copy across disks. Moves require individual review. Rename files already in the library in place. [Choose a method](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/placement.en.md)
+Keep the source and library folders separate. The desktop app defaults to copying. The server defaults to symbolic links, which depend on the originals. Use hard links on a shared mount or copy across disks. Moves require individual review. Rename files already in the library in place. [Choose a method](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/placement.en.md)
 
 ## Decide what runs automatically
 
@@ -40,11 +40,13 @@ MediaAgent starts with filenames and checks titles and episodes against TMDB. Wh
 
 **Start with one movie.** Turn off automatic processing of completed downloads. Choose **Preview only** during setup or under Advanced later. Create a job for one movie in Downloads and inspect its destinations in the history. Once everything looks right, you can choose to organize just that job. [Follow the illustrated guide](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.en.md)
 
+**Files already on your computer?** Open **Downloads → Choose files from a source folder**. Select your source, click **Scan files** and choose videos, then subtitles in the same folder. Use **Preview only** to check destinations or **Create review task** to approve them before organizing.
+
 ## Install and connect
 
 **Coming from v0.3.3 or earlier?** Keep your existing state directory intact. Start this version with a new, empty state directory and use the old version for earlier jobs and rollback records. [Try this version alongside your current setup](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.en.md#existing-installations)
 
-Use a Linux NAS or server with Docker Compose, writable library storage and a TMDB read token. The web setup guide also asks you to connect a chat model via an OpenAI-compatible API, Ollama or Anthropic.
+Install the desktop app on Windows or Mac, or use Docker Compose on a Linux NAS or server. Prepare a writable library folder and a TMDB read token. The web setup guide also asks you to connect a chat model via an OpenAI-compatible API, Ollama or Anthropic.
 
 To identify local movies and series, connect TMDB under **Settings → Media server and metadata**. Without a chat model, choose **Continue later** and set up your two folders and file permissions from Settings. Use qBittorrent, Transmission or Deluge to pick up completed downloads. Connect Plex, Jellyfin or Emby to refresh a library and check that new videos appear. Use built-in TMDB support or tinyMediaManager (TMM) to add metadata and posters. [Connect your services](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.en.md#connect-a-downloader-and-a-media-server)
 

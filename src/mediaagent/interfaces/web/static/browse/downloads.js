@@ -191,6 +191,88 @@ function DownloadPages({ instance, type, features, state, source, filter, change
   </section>`;
 }
 
+// scan returns video and subtitle paths. Only offer subtitles next to a selected video.
+const subtitle = path => /\.(ass|ssa|srt|vtt|sub|idx|sup)$/i.test(path);
+const folder = path => path.slice(0, path.lastIndexOf('/') + 1);
+const videoFolders = paths => new Set(paths.filter(path => !subtitle(path)).map(folder));
+
+function SourceFiles({ sources, open, review }) {
+  const copy = t('sourceFiles');
+  const [source, choose] = useState(sources[0]?.id);
+  const [paths, setPaths] = useState(null);
+  const [filter, setFilter] = useState('');
+  const [page, move] = useState(0);
+  const [selected, select] = useState([]);
+  const [created, setCreated] = useState(null);
+  const filtered = useMemo(() => {
+    const query = filter.trim().toLocaleLowerCase();
+    return query ? paths?.filter(path => path.toLocaleLowerCase().includes(query)) : paths;
+  }, [paths, filter]);
+  const folders = videoFolders(selected);
+  function reset() {
+    review.clearResult();
+    setPaths(null);
+    setFilter('');
+    move(0);
+    select([]);
+    setCreated(null);
+  }
+  function scan() {
+    reset();
+    review.run(async signal => {
+      const rows = await call('scan', { source, enqueue: false }, signal);
+      setPaths(rows.map(row => row.path));
+      return false;
+    }, 'scan');
+  }
+  function toggle(path, checked) {
+    const next = checked ? [...selected, path] : selected.filter(value => value !== path);
+    const remaining = videoFolders(next);
+    select(next.filter(value => !subtitle(value) || remaining.has(folder(value))));
+  }
+  function create(execution) {
+    if (!selected.length) return;
+    setCreated(null);
+    review.run(async signal => {
+      const files = selected.map(path => ({ root: source, path }));
+      const job = await call('submit_goal', { goal: 'organize_and_scrape', files, approval: 'manual', execution }, signal);
+      setCreated(job.id);
+      select([]);
+      return t('jobCreated');
+    }, 'manual');
+  }
+  return html`<details open=${open}><summary>${copy.title}</summary>
+    ${!sources.length ? html`<a href=${settingsHref({ page: 'storage' })}>${copy.addSource}</a>` : html`
+      <p>${copy.help}</p>
+      <div class="download-filters">
+        <label class="field">${copy.source}<select aria-label=${copy.source} disabled=${review.busy} value=${source}
+          onChange=${e => { reset(); choose(e.currentTarget.value); }}>
+          ${sources.map(({ id }) => html`<option value=${id}>${id}</option>`)}
+        </select></label>
+        <button disabled=${review.busy} onClick=${scan}>${review.busy && review.origin === 'scan' ? t('loading') : copy.scan}</button>
+      </div>
+      <${ActionResult} review=${review} at="scan" />
+      ${paths && html`
+        <label class="field">${copy.filter}<input type="search" value=${filter}
+          onInput=${e => { move(0); setFilter(e.currentTarget.value); }} /></label>
+        <${Pager} page=${page} move=${move} more=${(page + 1) * pageSize < filtered.length} />
+        <${Page} offset=${page}>
+          ${!filtered.length && html`<p class="empty">${t('noItems')}</p>`}
+          ${filtered.slice(page * pageSize, (page + 1) * pageSize).map(path => html`
+            <label key=${path} class="check"><input type="checkbox" checked=${selected.includes(path)}
+              disabled=${review.busy || (subtitle(path) && !folders.has(folder(path)))}
+              onChange=${e => toggle(path, e.currentTarget.checked)} /><code>${path}</code></label>`)}
+        </${Page}>
+        <div class="review-actions">
+          <span>${copy.count(selected.length)}</span>
+          <button class="primary" disabled=${review.busy || !selected.length} onClick=${() => create('apply')}>${copy.create}</button>
+          <button disabled=${review.busy || !selected.length} onClick=${() => create('dry_run')}>${approvalMode({ execution: 'dry_run' })}</button>
+        </div>
+        <${ActionResult} review=${review} at="manual">${created && jobLink(created)}</${ActionResult}>`}
+    `}
+  </details>`;
+}
+
 function Instances({ changed }) {
   const [selected, setSelected] = useState('');
   const [requestedState, setState] = useState('completed');
@@ -201,7 +283,7 @@ function Instances({ changed }) {
   const setup = useReview(async signal => {
     const [status, sources] = await Promise.all([call('setup_status', {}, signal), call('list_sources', {}, signal)]);
     return { sources, rows: status.integrations.filter(row => row.kind === 'qbittorrent').map(row => ({ id: row.name, type: row.type, features: row.features })) };
-  });
+  }, changed);
   const data = useListPage('changes', setup);
   const instance = data?.rows.some(row => row.id === selected) ? selected : '';
   const source = data?.sources.some(row => row.id === root) ? root : '';
@@ -228,6 +310,8 @@ function Instances({ changed }) {
       <label class="field">${t('keyword')}<input value=${keyword} maxLength="300"
         onInput=${e => setKeyword(e.currentTarget.value)} /></label><button>${t('search')}</button></form>`
       : html`<p>${t('noInstances')}</p>`)}
+    ${data && html`<${SourceFiles} key=${data.sources.map(row => row.id).join('/')}
+      sources=${data.sources} open=${!instances.length} review=${setup} />`}
   </section>
   ${instances?.map(({ id, type, features }, i) => html`<${DownloadPages} type=${type} features=${features} key=${[id, type, state, source, filter.version].join('/')} instance=${id}
     state=${state} source=${source} filter=${filter} searched=${!i && filter.version} changed=${changed} />`)}`;

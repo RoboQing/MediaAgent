@@ -43,7 +43,7 @@ from .worker import WorkerService
 
 
 # Calling interface recorded in the audit table, by registry audience.
-INTERFACES = {"operator": "cli", "mcp": "mcp", "web": "web", "chat": "chat", "planner": "planner", "goal": "goal"}
+INTERFACES = {"operator": "cli", "desktop": "desktop", "mcp": "mcp", "web": "web", "chat": "chat", "planner": "planner", "goal": "goal"}
 # Internal scheduling capabilities run every serve round. A successful call gets no row of its own, so idle
 # workers do not grow the audit table; the state changes they make are audited where they happen.
 SCHEDULING = frozenset({"tick", "run_worker_once", "dispatch_harness_goal"})
@@ -135,6 +135,16 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
     @property
     def config(self):
         return self.call_config.current()
+
+    @classmethod
+    def desktop(cls, path):
+        """Apply desktop defaults once. Existing user profiles keep all their settings."""
+        created = SettingsFile.create_desktop_file(path)
+        service = cls.from_file(path)
+        # The tray serves a loopback HTTP listener, including on the next start.
+        service.settings_file.runtime_locked = {("web", "https_reverse_proxy")}
+        service.settings_file.desktop_defaults(created)
+        return service
 
     @classmethod
     def from_file(cls, path, integrations: Integrations | None = None, *, inspect=None):

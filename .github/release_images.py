@@ -24,11 +24,22 @@ def docker(*args, **kwargs):
 def pinned_compose(source, refs):
     compose = deepcopy(source)
     for service, spec in compose["services"].items():
-        spec.pop("build")
-        spec["image"] = refs[service] if service.startswith("harness-") else refs["mediaagent"]
+        shared = "build" in spec and not service.startswith("harness-")
+        spec.pop("build", None)
+        spec["image"] = refs["mediaagent" if shared else service]
     compose["x-mediaagent"].pop("build")
     compose["x-mediaagent"]["image"] = refs["mediaagent"]
     return compose
+
+
+def pin_external(image):
+    digest = lookup_digest(image)
+    if not digest:
+        raise SystemExit(f"Missing NAS image {image}")
+    ref = f"{image}@{digest}"
+    raw = docker("buildx", "imagetools", "inspect", "--raw", ref, capture_output=True)
+    platform_digests(json.loads(raw.stdout), image)
+    return ref
 
 
 def promote(image, targets, *, attempts=12, delay=5):
@@ -47,12 +58,15 @@ def promote(image, targets, *, attempts=12, delay=5):
         if current != digest:
             raise SystemExit(f"Release tag {target} differs from the tested index {digest}")
 
-def bundle(compose_yaml, tag):
-    filename = Path(f"MediaAgent-deploy-{tag}.tar.gz")
+
+def bundle(compose_yaml, tag, output=Path(".")):
+    filename = output / f"MediaAgent-deploy-{tag}.tar.gz"
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "MediaAgent"
         folder.mkdir()
-        for name in (".env.example", "config.example.toml", "LICENSE", "NOTICE", "README.md", "README.en.md",
+        for name in (".env.example", "config.example.toml", "qbittorrent.default.conf",
+                     "LICENSE", "NOTICE", "README.md", "README.en.md",
+                     "docs/guides/nas-docker.md", "docs/guides/nas-docker.en.md",
                      "docs/images/guide/11-approved.png", "docs/images/guide-en/11-approved.png"):
             target = folder / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -67,6 +81,7 @@ def bundle(compose_yaml, tag):
             archive.add(folder, arcname="MediaAgent")
     filename.with_suffix(filename.suffix + ".sha256").write_text(
         hashlib.sha256(filename.read_bytes()).hexdigest() + "  " + filename.name + "\n")
+    return filename
 
 
 def check_version(tag, version):
@@ -148,6 +163,7 @@ def main():
     check_version(tag, version)
     image = "ghcr.io/" + repo.lower()
     compose = yaml.safe_load(Path("compose.yaml").read_text())
+    refs = {name: pin_external(spec["image"]) for name, spec in compose["services"].items() if "build" not in spec}
     builds = {"mediaagent": (version, ["--target", "runtime"], None)}
     programs = {"codex": "codex", "claude_code": "claude", "deepseek_harness": "dsh"}
     for name, spec in compose["services"].items():
@@ -160,7 +176,6 @@ def main():
         args = ["-f", settings["dockerfile"], "--build-arg", "ENGINE=" + engine,
                 "--build-arg", "HARNESS_VERSION=" + pinned]
         builds[name] = (f"{name}-{version}", args, programs[engine])
-    refs = {}
     targets = {}
     for name, (label, args, program) in builds.items():
         target = f"{image}:{label}"

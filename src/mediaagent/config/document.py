@@ -4,9 +4,9 @@ import errno
 import hashlib
 import os
 import stat
-import tempfile
 import time
 import tomllib
+from uuid import uuid4
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from copy import copy
@@ -20,6 +20,7 @@ from tomlkit.items import AoT, Array, InlineTable, String, Whitespace
 
 from ..i18n import msg
 from ..errors import AgentError
+from ..paths.directories import open_directory, open_private
 
 
 @dataclass(frozen=True)
@@ -184,17 +185,25 @@ def render(original, data):
 
 @contextmanager
 def staged(path, content, mode):
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".")
-    temporary = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.chmod(temporary, mode)
-            os.fsync(stream.fileno())
-        yield temporary
-    finally:
-        temporary.unlink(missing_ok=True)
+    path = Path(os.path.abspath(path))
+    with open_directory(path.parent):
+        temporary = path.with_name(f".{path.name}.{uuid4().hex}")
+        fd = open_private(temporary)
+        created = os.fstat(fd)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                if os.name == "posix":
+                    os.fchmod(fd, mode)
+                os.fsync(fd)
+            yield temporary
+        finally:
+            try:
+                if os.path.samestat(temporary.lstat(), created):
+                    temporary.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def sync_directory(directory):
@@ -226,19 +235,23 @@ def preserve_owner(fd, info):
 
 def prepare_replacement(temp, path, expected):
     info = path.lstat()
-    if stat.S_ISLNK(info.st_mode):
+    if any(not stat.S_ISREG(entry.st_mode) or getattr(entry, "st_file_attributes", 0) & 0x400
+           for entry in (info, temp.lstat())):
         raise AgentError("configuration", msg("config_symlink"))
     if (info.st_mtime_ns, info.st_size) != expected[:2]:
         raise AgentError("configuration_changed", msg("config_replace_changed"))
+    if os.name == "nt":
+        # The staged file already has its private ACL and was flushed through the write handle.
+        return
     with temp.open("rb") as stream:
         fd = stream.fileno()
         preserve_owner(fd, info)
-        os.chmod(temp, stat.S_IMODE(info.st_mode))
+        os.fchmod(fd, stat.S_IMODE(info.st_mode))
         os.fsync(fd)
 
 
 def replace_config(temp, path, state, expected):
-    directory = state / "config-backups"
+    directory = Path(os.path.abspath(state)) / "config-backups"
     directory.mkdir(mode=0o700, exist_ok=True)
     current = Document.read(path)
     if current.fingerprint != expected:

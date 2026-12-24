@@ -2,7 +2,7 @@
 
 [中文](deploy.md) · [User guide](../README.en.md)
 
-Run MediaAgent with Docker Compose on a Linux NAS or server. You manage qBittorrent, tinyMediaManager (TMM) and Plex separately. MediaAgent connects to them through the URLs you configure.
+Run MediaAgent with Docker Compose on a Linux NAS or server. Keep your existing downloader and media server, or [install qBittorrent with Jellyfin or Plex](../guides/nas-docker.en.md). You can skip all three if you only want to organize files you put in the source folder yourself.
 
 **Run the CLI inside the container**, for example `docker compose exec mediaagent mediaagent config check`. A CLI installed on the host resolves relative paths from another directory and could open a different state database or library. Running the host CLI against the deployment's `config/config.toml` is unsupported.
 
@@ -11,7 +11,7 @@ Run MediaAgent with Docker Compose on a Linux NAS or server. You manage qBittorr
 - A Linux host with Docker Engine and Docker Compose. The release images support `linux/amd64` and `linux/arm64`. Use the same bundle on an ARM NAS or a Raspberry Pi running 64-bit Linux. Docker chooses the image for your platform.
 - Storage for the downloads and the library. See the [recommended storage layout](#recommended-storage-layout). Symbolic links are the default. Hard links require a single writable mount containing the source and library folders.
 - A TMDB v4 Read Access Token to identify and verify titles.
-- Optional integrations include the qBittorrent Web UI, TMM (preferably v5.3.5 or later with the HTTP API enabled), Plex and a model API (OpenAI-compatible, Ollama or Anthropic).
+- Connect a downloader, media server, tinyMediaManager (TMM) or chat model if needed. For artwork and metadata use built-in TMDB or enable the HTTP API in TMM (preferably v5.3.5 or later).
 
 ## Recommended storage layout
 
@@ -165,6 +165,9 @@ One-off queries and actions usually return JSON on standard output. A successful
 | `mediaagent` | Default | Background service running `serve` |
 | `bootstrap` | `bootstrap` | Mounts just settings, state and credentials for chat-based setup before connecting storage |
 | `web` | Default | [Web app](webui.en.md), published to port 8080 on all NAS interfaces by default |
+| `qbittorrent` | `qbittorrent` | Optional downloader that saves files in the source folder `/data/downloads` |
+| `jellyfin` | `jellyfin` | Optional media server with read-only access to `/data` |
+| `plex` | `plex` | Optional media server with read-only access to `/data`. Claim the server on first launch. |
 | `mcp` | `mcp` | HTTP MCP service with token authentication, published only to `127.0.0.1:8765` on the host |
 | `goal-mcp`, `goal-worker` | `goals` | Isolated MCP sessions per goal and goal dispatch for AI harnesses |
 | `harness-dsh`, `harness-codex`, `harness-claude` | `dsh`, `codex`, `claude` | DeepSeek harness, Codex or Claude Code in separate containers |
