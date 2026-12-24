@@ -1,104 +1,87 @@
 # MediaAgent
 
-MediaAgent 把下载完成的电影和剧集识别清楚，经你确认后以链接方式整理进媒体库，再交给 tinyMediaManager（TMM）刮削、让 Plex 入库。
+下载完一部电影，你希望它留在原处继续做种，又能在电视上的电影库里按片名找到它。MediaAgent 会识别电影和剧集，把视频和配套字幕用规范的名字放进媒体库。**源文件留在原处，不用再存一份视频。**
 
-![MediaAgent 设置总览，显示媒体库、自动整理和已连接的服务](docs/images/guide/13-settings.png)
+[图解第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md) · [安装到 NAS](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md) · [用户手册](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.md) · [下载最新版本](https://github.com/RoboQing/MediaAgent/releases/latest)
 
-[看图完成第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md)
+## 先选两个目录
+
+**源目录**放待整理的文件。已经在用 qBittorrent，就选它保存下载的文件夹。也可以选一个自己放入影片的文件夹。网页上这两种来源都叫「下载目录」。
+
+**媒体库目录**放整理结果。比如，把 `沙丘.2021.mkv` 整理进「电影」库后，两个地方都能打开它。
 
 ```text
-下载完成 → 识别 → 你确认 → 建链 → TMM 刮削 → Plex 入库
+downloads/                     源目录
+└── 沙丘.2021.mkv               原文件，名字和位置不变
+
+media/                         媒体库目录
+├── 电影/                       电影类型
+│   └── 沙丘 (2021)/
+│       └── 沙丘 (2021).mkv     指向同一份视频
+└── 剧集/                       剧集类型
 ```
 
-- **下载完成**：qBittorrent 通知或定期同步发现已完成的下载，也可以扫描指定的投递目录。
-- **识别**：用文件名规则和 TMDB 核对作品与季集；规则拿不准时，可以交给你配置的 AI 模型复核整个合集，结果同样要经 TMDB 核验。
-- **你确认**：每个文件放到哪里、和库里已有内容是否冲突、哪些还需要你决定，都在计划里列清楚，由你批准。
-- **建链**：在媒体库中用符号链接或硬链接建出规范的目录结构，下载目录里的文件保持原样，可以继续做种。
-- **TMM 刮削**：按已核实的 TMDB 编号刮削，并检查生成的元数据是否对得上。
-- **Plex 入库**：刷新 Plex，并确认条目已按正确的路径收录。
+每个子库选一种类型，**电影**或**剧集**。先为两种类型各保留一个默认库，不用的可以留空。也可以再建一个叫「动画电影」的库，类型仍选电影。在 Plex、Emby 或 Jellyfin 里，把对应的子文件夹按相同类型添加到媒体库。
 
-登录后，「首页」显示服务状态和最近任务，「整理」用于逐文件审阅计划和处理提案。「下载」可以选择已完成的下载并创建整理任务，「媒体库」可以查找作品和转换链接。在「对话」中提出目标，在「设置」中验证模型与服务连接、更换凭据并查看用量。网页、CLI 和获准的配置提案共用一份 `config.toml`。[WebUI 与 CLI 对照](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/webui.md#webui-与-cli-对照)
+目前请把源目录和媒体库目录分开。默认使用软链接，删掉或移动源文件会让链接失效。两个目录在同一个文件系统、同一个可写挂载下时，也可以用硬链接。[怎么选链接方式](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md#推荐的存储布局)
 
-## 安全承诺
+## 想交给它做多少
 
-- **先预演，再写入。** 从 v0.2.0 起，新任务在没有指定执行方式时默认只预演。获准的预演只检查计划，不建链接。所有写入权限默认关闭，默认的 `plan` 模式下写入媒体库要先经你批准。
-- **媒体库文件的覆盖、替换和删除需要人工批准。** 自动整理只新建链接，并在缺少 NFO 的作品目录补写记录标题、年份和 TMDB 编号的种子 NFO，已有 NFO 不会被替换（[详见](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/automation-and-approval.md)）。迁移已有媒体库也需要你批准。暂存附件按保留期自动清理，请另存要长期保留的原件。
-- **不改动源文件。** 默认（符号链接）部署中，下载目录在容器中只读挂载；改用硬链接时源文件与媒体库须在同一个可写挂载中，但 MediaAgent 仍只在媒体库目录中写入。回滚只撤销 MediaAgent 自己做的改动。
-- **不要把凭据粘贴到聊天中。** 聊天消息原文会写入状态数据库，并发送给模型。在设置页或工作台的私密表单中录入，CLI 用户可用 `credentials set`，配置里只保存引用。模型和 MCP 客户端不能批准任务或提案；自动执行只在你配置的 `managed` 或 `autonomous` 策略下发生。
+在「设置 → 自动整理」里，先决定**什么时候开始**，再决定**能不能直接写入**。
 
-详见 [安全模型](https://github.com/RoboQing/MediaAgent/blob/main/docs/concepts/security-model.md)。
+1. **什么时候开始？** 想自己挑，就关闭「下载完成后自动整理」，到「下载」选一个已完成的任务。打开这个开关，MediaAgent 就会自动接手，也会检查以前已完成的下载。自己放入文件的目录可以单独开启扫描。
+2. **什么时候写入？** 想先看效果，选「仅演练」。想看过每份方案再放行，选「整理前先审批」。想让确定的影片自己入库，选「直接整理」。
 
-## 准备条件
+**AI 做什么？** MediaAgent 先从文件名识别作品和季集，用 TMDB 核对。遇到命名混乱的合集，配置的 AI 可以结合整批文件判断，再由 MediaAgent 核验。拿不准的文件会留给你处理。即使选了「直接整理」，也不会自动覆盖已有影片。
 
-- 一台 Linux NAS 或服务器，安装 Docker Engine 和 Docker Compose（镜像支持 linux/amd64 和 linux/arm64，包括运行 64 位 Linux 的树莓派）
-- 下载目录和媒体库所在的存储
-- TMDB 读取令牌（用于识别）
-- qBittorrent（推荐）、TMM v5.3.5 或更高版本（HTTP API）、Plex
-- 可选：一个 AI 模型 API，支持 OpenAI 兼容接口（如 DeepSeek）、Ollama 和 Anthropic
+![用《沙丘》演练，文件清单同时显示源文件和整理后的目标路径](docs/images/guide/11-approved.png)
 
-## 快速开始
+**第一次建议只试一部。** 关闭「下载完成后自动整理」，选「仅演练」，在「下载」中为一部电影创建整理任务。到「整理记录」查看结果。去向合适后，可以只让这次任务正式整理。[跟着截图操作](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md)
 
-1. 在 GitHub Release 下载 `MediaAgent-deploy-vX.Y.Z.tar.gz`，校验并解压：
+## 安装与连接
 
-   ```sh
-   sha256sum -c MediaAgent-deploy-vX.Y.Z.tar.gz.sha256
-   tar -xzf MediaAgent-deploy-vX.Y.Z.tar.gz
-   cd MediaAgent
-   ```
+准备一台装有 Docker Compose 的 Linux NAS 或服务器、能读写的媒体库存储和一个用于识别影片的 TMDB 读取令牌。首次网页引导还会请你连接对话模型。可用 OpenAI 兼容接口、Ollama 或 Anthropic。
 
-2. 准备配置和目录：
+按需要连接服务。qBittorrent 提供下载完成信息，tinyMediaManager（TMM）补海报和影片资料，Plex 刷新媒体库并核对收录结果。只整理文件时可以先不连接这些服务。
 
-   ```sh
-   mkdir -p config
-   cp config.example.toml config/config.toml
-   cp .env.example .env
-   mkdir -p state private
-   chmod 700 private
-   ```
+- [群晖和 Unraid 安装步骤](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/nas-docker.md)
+- [通用 Docker Compose 安装步骤](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md)
+- [打开网页并创建管理员](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/webui.md#启动并创建管理员)
+- [只用命令行完成第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run-cli.md)
+- [更新日志与升级说明](https://github.com/RoboQing/MediaAgent/blob/main/CHANGELOG.md)
 
-3. 编辑 `compose.yaml`，将下载源和媒体库挂载到容器，移除用不到的示例绑定。在 `.env` 填写运行 UID/GID。把配置、状态和私密目录交给这个用户，确认媒体库可写。如果使用挂载标记，先在实际存储上创建标记文件。[群晖与 Unraid 部署](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/nas-docker.md)
+<details>
+<summary>已经解压部署包，怎么启动？</summary>
 
-4. 以下命令使用默认的 UID/GID，请按实际值替换。启动后在 `web` 容器日志中读取首次创建管理员所需的设置码。
+以下步骤只用于全新安装。在解压出的 `MediaAgent` 目录中准备配置。
 
-   ```sh
-   sudo chown 1000:1000 config config/config.toml state private
-   docker compose --profile web up -d
-   docker compose logs web
-   ```
+```sh
+mkdir -p config state private
+cp config.example.toml config/config.toml
+cp .env.example .env
+chmod 700 private
+```
 
-5. 按 [WebUI 入门](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/webui.md) 在局域网任一台电脑打开 `http://NAS的IP:8080` 创建管理员。完成四步引导后，先用一个已完成的下载演练，审阅整理方案和冲突，再决定是否开放写入。在连接下载器前，可先关闭自动同步，只处理你选择的种子。
+编辑 `compose.yaml`，挂载源目录和媒体库目录，移除用不到的示例挂载。在 `.env` 设置运行用户的 UID 和 GID，确认它能读取源文件、写入媒体库。使用挂载标记时先在实际存储上创建标记。将下方的 `1000:1000` 换成同一组 UID 和 GID。
 
-只使用 CLI 时，运行 `docker compose up -d`，在容器内完成[首次配置](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-configuration.md)和[命令行首次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run-cli.md)。交给自己的 AI 工具协助时，让它先阅读部署包的 `AGENTS.md`。
+```sh
+sudo chown 1000:1000 config config/config.toml state private
+docker compose --profile web up -d
+docker compose logs web
+```
 
-## 常用命令
+在局域网打开 `http://NAS的IP:8080`，用日志里的设置码创建管理员。命令行操作请在容器中运行，例如 `docker compose exec mediaagent mediaagent config check`。
 
-Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent mediaagent config check`。宿主机安装的 CLI 会从不同目录解析相对路径，可能打开另一份状态库或媒体库，因此不支持用它直接操作部署中的 `config/config.toml`。
+</details>
 
-| 命令 | 作用 |
-|---|---|
-| `mediaagent notify nas1 种子哈希` | 为 qBittorrent 中一个已完成的下载创建整理任务 |
-| `mediaagent jobs pending` | 列出等待批准（`NEEDS_APPROVAL`）或需要补充信息（`NEEDS_INPUT`）的任务 |
-| `mediaagent show 计划ID` | 查看计划：每个文件的去向、冲突和待确认项 |
-| `mediaagent jobs resume 任务ID --approve --plan 计划ID` | 批准 `NEEDS_APPROVAL` 任务 |
-| `mediaagent jobs resume 任务ID --mappings 映射文件` | 为规划阶段的 `NEEDS_INPUT` 任务补充映射 |
-| `mediaagent jobs status 任务ID` | 查看任务进度和需要你决定的问题 |
+## 使用时遇到问题
 
-## 文档
+- [下载器有文件，为什么找不到？](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/troubleshooting.md#下载器)
+- [为什么还要我核对？怎样改片名、季集或去向？](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/automation-and-approval.md)
+- [整理完了，为什么 Plex 里还看不到？](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/troubleshooting.md#tmm-与-plex)
 
-- [更新日志与升级步骤](https://github.com/RoboQing/MediaAgent/blob/main/CHANGELOG.md)
-- [文档首页](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.md)
-- 入门：[部署](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md) · [首次配置](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-configuration.md) · [第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md)
-- 指南：[路径与挂载](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.md) · [自动化与审批](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/automation-and-approval.md) · [链接转换与存量迁移](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/link-conversion-and-migration.md) · [字幕](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/subtitles.md) · [授权下载](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/authorized-downloads.md) · [AI 后端与 harness](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/ai-backends-and-harness.md) · [故障排查](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/troubleshooting.md)
-- 参考：[CLI 命令](https://github.com/RoboQing/MediaAgent/blob/main/docs/reference/cli.md) · [能力与 MCP 工具](https://github.com/RoboQing/MediaAgent/blob/main/docs/reference/capabilities.md) · [配置](https://github.com/RoboQing/MediaAgent/blob/main/docs/reference/configuration.md) · [错误码](https://github.com/RoboQing/MediaAgent/blob/main/docs/reference/error-codes.md)
-
-文档目前只有简体中文版。以上链接指向公开仓库 main 分支的文档；部署包中只附带本说明，不含 `docs/` 目录。
-
-## 安全问题
-
-请勿在公开 issue 中报告安全漏洞，报告方式见 [SECURITY.md](https://github.com/RoboQing/MediaAgent/blob/main/SECURITY.md)。
+密码和令牌只填在设置页或私密输入框里。聊天内容会保存并发给模型。需要 AI 工具协助部署时，请让它先读部署包里的 `AGENTS.md`。[了解权限和数据安全](https://github.com/RoboQing/MediaAgent/blob/main/docs/concepts/security-model.md) · [私下报告安全漏洞](https://github.com/RoboQing/MediaAgent/blob/main/SECURITY.md)
 
 ## 许可证
 
 MediaAgent 自有代码采用 Apache License 2.0。版权声明见 [NOTICE](NOTICE)，许可条款见 [LICENSE](LICENSE)。集成服务及镜像内的第三方软件依各自条款提供。
-
-从 v0.2 的单文件挂载升级时，先停服并备份部署目录，执行 `mkdir config && mv config.toml config/`，使用新版 Compose 并给运行用户配置目录的写权限。首次可写启动会将旧版已批准的设置迁入文件。保留原挂载时服务仍可运行，配置为只读。
