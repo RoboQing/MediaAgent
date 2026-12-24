@@ -143,6 +143,9 @@
     "sync_downloads": "下载完成后自动整理",
     "scan_min_age": "扫描前等待文件稳定（秒）",
     "create_links": "在媒体库创建链接",
+    "copy_files": "将视频和字幕复制到媒体库",
+    "move_files": "移动源文件到媒体库（逐次批准）",
+    "organize_in_place": "在媒体库原地改名（逐次批准）",
     "migrate_links": "更改已有文件的链接方式",
     "copy_subtitles": "复制补充字幕到媒体库",
     "scrape_metadata": "刮削元数据",
@@ -212,6 +215,7 @@
     "key_env": "API 密钥",
     "api_key_file": "API 密钥",
     "api_key_env": "API 密钥",
+    "library.metadata": "资料写入方式",
     "library.seed_nfo": "为新作品补写用于识别的初始资料文件（NFO）",
     "recognition.verify": "文件名核验",
     "permissions.refresh_plex": "通知 Plex 刷新",
@@ -244,6 +248,7 @@
       "resource_source"
     ],
     "media": [
+      "library.metadata",
       "plex",
       "tmm",
       "tmdb",
@@ -661,6 +666,7 @@
     "target_conflict": ["目标位置已经有不同的文件。", ["媒体库里已有同名文件。", "多个文件对应同一个目标。"], "保留现有文件，或调整识别结果后重新生成整理方案。", null, null],
     "temporary_conflict": ["上次中断留下了无法识别的临时文件。", ["整理过程被意外中断。"], "检查媒体库中提示的文件，手动处理后重试。", null, null],
     "tmm_folder_reserved": ["本任务尚未提交刮削请求。", ["其他刮削任务或测试刮削仍占用同一文件夹。"], "请在占用该文件夹的刮削结束后重试。", null, null],
+    "builtin_metadata": ["部分资料未写入。", ["TMDB 缺少资料，或目标已有文件。"], "请核对 TMDB、已有文件和写入权限。可以重试或跳过资料写入。", "media", "library.metadata"],
     "tmm_busy": ["TMM 仍在处理刮削请求。", ["TMM 正在刮削。"], "稍后再试。", null, null],
     "tmm_pending": ["正在等待 TMM 完成刮削。", [], "无需处理，任务会自动继续。", null, null],
     "unmapped_download": ["这个下载的保存位置尚未设为下载目录。", ["下载器的路径映射没有覆盖这个保存位置。"], "在 设置 → {page} 中核对这个下载器的下载目录和路径映射。", "downloader", null],

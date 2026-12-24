@@ -57,7 +57,7 @@ class QBittorrent(Downloads):
         return next((value for value in values if isinstance(value, dict) and value.get("hash") == torrent_hash), None)
 
     def add_magnet(self, magnet, save_path):
-        values = {"urls": magnet, "savepath": save_path}
+        values = {"urls": magnet, "savepath": save_path, "autoTMM": "false"}
         if self.category:
             values["category"] = self.category
         payload = self.http.request("/api/v2/torrents/add", data=urlencode(values).encode(),

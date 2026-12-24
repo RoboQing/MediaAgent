@@ -2,9 +2,11 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+import ctypes
 import errno
 import os
 import stat
+import sys
 
 from ..errors import AgentError, ErrorCode, HardlinkCrossMount
 from ..i18n import msg
@@ -27,6 +29,49 @@ def flush_directory(directory):
             raise
     finally:
         os.close(handle)
+
+
+def rename_exclusive(source, target):
+    """The last existence check alone cannot prevent os.rename from replacing a POSIX file."""
+    if os.name == "nt":
+        try:
+            os.rename(source, target)
+        except FileExistsError as exc:
+            raise AgentError("target_changed", msg("fs_transfer_changed", path=target.name)) from exc
+    else:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+            result = libc.renamex_np(os.fsencode(source), os.fsencode(target), 4)  # RENAME_EXCL
+        elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+            result = libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 1)  # RENAME_NOREPLACE
+        else:
+            raise AgentError("storage_unavailable", msg("fs_transfer_method"))
+        if result:
+            error = ctypes.get_errno()
+            if error in {errno.EEXIST, errno.ENOTEMPTY}:
+                raise AgentError("target_changed", msg("fs_transfer_changed", path=target.name))
+            if error in {errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL}:
+                raise AgentError("storage_unavailable", msg("fs_transfer_method"))
+            raise OSError(error, os.strerror(error))
+    flush_directory(target.parent)
+    if source.parent != target.parent:
+        flush_directory(source.parent)
+
+
+def directory_id(path):
+    """Absence is meaningful only on the original storage, including nested mounts."""
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise AgentError("storage_unavailable", msg("fs_transfer_directory")) from exc
+    if not stat.S_ISDIR(info.st_mode) or not info.st_ino:
+        raise AgentError("storage_unavailable", msg("fs_transfer_directory"))
+    return [info.st_dev, info.st_ino]
+
+
+def entry_id(info):
+    # A new hardlink to the same source can share inode, size and mtime with a deleted link.
+    return [info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
 def link_text(source, target, override=None):
@@ -70,8 +115,9 @@ class Link:
     def apply(self):
         self.validate()
         if self.verify():
-            return
+            return False
         self.create()
+        return True
 
     def create(self):
         if self.mode == "symlink":
@@ -194,7 +240,14 @@ class WriteSidecar:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(temporary, self.mode)
-            os.link(temporary, self.target)
+            try:
+                os.link(temporary, self.target)
+            except OSError as exc:
+                if exc.errno not in {errno.ENOSYS, errno.EOPNOTSUPP, errno.EPERM} and os.name != "nt":
+                    raise
+                # External drives may allow copies but have no hard links.
+                rename_exclusive(temporary, self.target)
+                temporary = None
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)

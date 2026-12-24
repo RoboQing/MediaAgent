@@ -165,6 +165,11 @@ class PathSpace:
     def has_view(self, service):
         return any(row.service == service for row in self.mounts)
 
+    def may_access(self, service, path):
+        """For destructive actions, treat ambiguous physical paths as potentially shared."""
+        locations = self._physical("mediaagent", absolute(str(path)))
+        return len(locations) != 1 or bool(self._projections(locations, service))
+
     def to_service(self, service, path):
         return self._translate("mediaagent", absolute(str(path)), service, required=True)
 

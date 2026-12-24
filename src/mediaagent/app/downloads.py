@@ -12,7 +12,7 @@ import time
 import stat
 from collections import defaultdict
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote
 from ..i18n import msg
 from .explanations import explain, status_text
 from .secrets import credential_values, public_diagnostic_path
@@ -22,7 +22,10 @@ from ..config import AgentError
 from ..config.catalog import SETTINGS_CATALOG
 from ..config.file_service import CALL_AUDIENCE
 from ..config.settings import DOWNLOAD_DEFAULTS
-from ..integrations.downloaders import completion_snapshot, download_features, ready, reported_file_path, selected_media
+from ..integrations.downloaders import (
+    completion_snapshot, download_features, download_files, ready, reported_file_path, selected_media,
+    session_secrets, torrent_digest,
+)
 from ..integrations.http import contains_secret
 from ..integrations.resources import resource_object
 from ..paths.directories import open_directory
@@ -43,8 +46,7 @@ TORRENT_STATES = frozenset({"all", "downloading", "seeding", "completed", "pause
 
 def torrent_summary(raw, secrets=()):
     """Keep the listed fields of one untrusted torrent entry, or None when it has no valid hash."""
-    if not isinstance(raw, dict) or not isinstance(raw.get("hash"), str) or not re.fullmatch(
-            r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", raw["hash"]):
+    if not isinstance(raw, dict) or not torrent_digest(raw.get("hash"), secrets):
         return None
 
     def text(key):
@@ -96,19 +98,31 @@ class DownloadService:
             raise AgentError("download_denied", msg("app_unauthorized_resource"))
         if type(size) is not int or not 0 < size <= policy["max_bytes"] or quality not in policy["qualities"]:
             raise AgentError("download_denied", msg("app_download_policy"))
-        if not isinstance(magnet, str) or len(magnet) > 4096 or not magnet.startswith("magnet:?"):
+        if (not isinstance(magnet, str) or len(magnet) > 4096 or not magnet.startswith("magnet:?")
+                or "#" in magnet or not magnet.isprintable()):
             raise AgentError("download_denied", msg("app_magnet"))
-        parameters = parse_qs(urlsplit(magnet).query)
+        try:
+            parameters = parse_qs(magnet[8:], keep_blank_values=True, strict_parsing=True, errors="strict")
+        except ValueError:
+            raise AgentError("download_denied", msg("app_magnet")) from None
         hashes = parameters.get("xt", [])
         if len(hashes) != 1 or not re.fullmatch(r"urn:btih:[a-fA-F0-9]{40}", hashes[0]):
             raise AgentError("download_denied", msg("app_torrent_identifier"))
         if set(parameters) - {"xt", "dn"}:
             raise AgentError("download_denied", msg("app_tracker_setup"))
-        return hashes[0][9:].lower(), size, magnet
+        names = parameters.get("dn", [])
+        if len(names) > 1 or names and not names[0].isprintable():
+            raise AgentError("download_denied", msg("app_magnet"))
+        # The downloader accepts a line-separated list. Send exactly the reviewed hash.
+        torrent_hash = hashes[0][9:].lower()
+        single = "magnet:?xt=urn:btih:" + torrent_hash
+        if names:
+            single += "&dn=" + quote(names[0], safe="")
+        return torrent_hash, size, single
 
     @capability('mutate')
     def submit_downloads(self, resource_id: str):
-        return self._queue_download(resource_id, self._task_policy("manual"))
+        return self._queue_download(self._download_request(resource_id), self._task_policy("manual"))
 
     def _download_client(self, instance):
         return self.config.data.get("qbittorrent", {}).get(instance, {}).get("type", "qbittorrent")
@@ -118,15 +132,19 @@ class DownloadService:
         if not download_features(settings)["submit"]:
             raise AgentError("download_denied", msg("provider_rpc_submission"))
 
-    def _queue_download(self, resource_id, task_policy):
+    def _download_request(self, resource_id):
         self.config.require("submit_downloads")
         policy = self.settings("download_policy")
         self._require_submission(policy["instance"])
         torrent_hash, size, _ = self._candidate(resource_id, policy)
-        instance = policy["instance"]
-        key = f"requested:{instance}:{torrent_hash}"
-        request = DownloadRequest(resource_id, torrent_hash, size, instance, self.config.policy_version)
-        return self.store.enqueue("organize_and_scrape", TaskPayload(request=request, policy=task_policy), key, step=JobStep.DOWNLOAD)
+        return DownloadRequest(resource_id, torrent_hash, size, policy["instance"], self.config.policy_version)
+
+    def _queue_download(self, request, task_policy, *, proposal=None):
+        key = f"requested:{request.instance}:{request.torrent_hash}"
+        task = TaskPayload(request=request, policy=task_policy)
+        if proposal is not None:
+            return self.goals.submit_download(proposal, task, key)
+        return self.store.enqueue("organize_and_scrape", task, key, step=JobStep.DOWNLOAD)
 
     def _reverified_download(self, request):
         self._require_submission(request.instance)
@@ -396,13 +414,12 @@ class DownloadService:
             raise AgentError("invalid_arguments", msg("app_torrent_hash"))
         selected = torrent_hash.lower()
         adapter = self.qbit(instance)
+        previous = session_secrets(adapter)
         torrent = adapter.torrent(selected)
         if (not torrent or not isinstance(torrent, dict) or torrent.get("hash") != selected
                 or adapter.category and torrent.get("category") != adapter.category):
             raise AgentError("not_found", msg("app_torrent_scope"))
-        files = adapter.files(selected)
-        if not isinstance(files, list):
-            raise AgentError("invalid_download_data", msg("app_torrent_files"))
+        files = download_files(adapter, torrent, previous)
         rows, observed, refs = [], {}, []
         blocked = inaccessible = None
         indices = set()
@@ -615,11 +632,11 @@ class DownloadService:
         adapter = self.qbit(instance)
         order = "completion_on" if state == "completed" else "added_on"
         # A downloader can rotate its session while returning data from the previous one.
-        previous = tuple(adapter.session_secrets()) if hasattr(adapter, "session_secrets") else ()
+        previous = session_secrets(adapter)
         torrents = adapter.torrents(filter=state, sort=order, reverse="true", limit=limit, offset=offset)
         if not isinstance(torrents, list):
             raise AgentError("invalid_download_data", msg("app_torrent_list"))
-        current = adapter.session_secrets() if hasattr(adapter, "session_secrets") else ()
+        current = session_secrets(adapter)
         # An anonymous session has no password. Only an unreadable configured credential
         # prevents us from checking whether a folder is safe to display.
         configured = list(credential_values(self.config.data))
@@ -663,17 +680,20 @@ class DownloadService:
             self.store.remember(scope, now)
             return []
         results = []
+        previous = session_secrets(adapter)
         torrents = adapter.torrents()
+        secrets = (*previous, *session_secrets(adapter))
         if not isinstance(torrents, list):
             errors.append({"instance": adapter.name, "code": "invalid_download_data"})
             return results
         for index, raw in enumerate(torrents):
             torrent_hash = raw.get("hash") if isinstance(raw, dict) else None
-            if not isinstance(torrent_hash, str) or not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", torrent_hash):
+            if not torrent_digest(torrent_hash, secrets):
                 errors.append({"instance": adapter.name, "index": index, "code": "invalid_download_data"})
                 continue
             added, tags, category = raw.get("added_on"), raw.get("tags", ""), raw.get("category", "")
-            if type(added) is not int or added < 0 or not isinstance(tags, str) or not isinstance(category, str):
+            if (type(added) is not int or added < 0 or not isinstance(tags, str) or not isinstance(category, str)
+                    or contains_secret(tags, secrets) or contains_secret(category, secrets)):
                 errors.append({"instance": adapter.name, "hash": torrent_hash, "code": "invalid_download_data"})
                 continue
             if added < before:

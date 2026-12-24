@@ -287,7 +287,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent jobs approve`
 
-逐个批准 `NEEDS_APPROVAL` 任务。`NEEDS_INPUT` 项返回 `invalid_state`。按任务顺序为每项传入一个 --plan 整理方案 ID 可绑定所审整理方案。整理方案已更新时，该项返回 plan_changed 和当前整理方案 ID。
+逐个批准 `NEEDS_APPROVAL` 任务。移动原件请改用 `jobs resume JOB_ID --approve --plan PLAN_ID`。`NEEDS_INPUT` 项返回 `invalid_state`。按任务顺序为每项传入一个 --plan 整理方案 ID 可绑定所审整理方案。整理方案已更新时，该项返回 plan_changed 和当前整理方案 ID。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -324,7 +324,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent jobs pending`
 
-列出 `NEEDS_APPROVAL` 和 `NEEDS_INPUT` 任务。前者核对后用 `jobs approve` 批准，后者按步骤用 `jobs resume --mappings` 补充映射或修正刮削问题后用 `jobs resume` 重试。
+列出 `NEEDS_APPROVAL` 和 `NEEDS_INPUT` 任务。前者核对后用 `jobs resume JOB_ID --approve --plan PLAN_ID` 批准，后者按步骤用 `jobs resume --mappings` 补充映射或修正刮削问题后用 `jobs resume` 重试。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -497,6 +497,15 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | --- | --- | --- | --- | --- |
 | `--transport` | 选项 | 否 | `stdio`、`http`、`goal-http` | `stdio` |
 
+### `mediaagent metadata`
+
+预览已整理视频的 NFO 和海报。加 --item 媒体库相对路径和 --digest 预览摘要，仅试写这一部。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--item` | 选项 | 否 |  |  |
+| `--digest` | 选项 | 否 |  |  |
+
 ### `mediaagent migrate`
 
 为媒体库中已有的链接生成转换方案。
@@ -580,6 +589,15 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | --- | --- | --- | --- | --- |
 | `path` | 位置参数 | 是 |  |  |
 
+### `mediaagent placement-options`
+
+检查源目录与媒体库可用的整理方式。--root 填源目录名，--path 可填其中一个文件的相对路径。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--root` | 选项 | 否 |  |  |
+| `--path` | 选项 | 否 |  |  |
+
 ### `mediaagent plan`
 
 根据源文件清单、文件名规则和可选的人工映射生成整理方案。
@@ -622,6 +640,15 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
 | `plan_id` | 位置参数 | 是 |  |  |
+
+### `mediaagent rename`
+
+在媒体库内原地改名。每个 --file 后填媒体库相对路径和新文件名。先预览，再用相同清单和 --digest 执行。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--file` | 选项，可重复 | 是 |  |  |
+| `--digest` | 选项 | 否 |  |  |
 
 ### `mediaagent rollback`
 

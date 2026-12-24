@@ -13,7 +13,7 @@ from ..config.file_service import CALL_AUDIENCE
 from ..config.proposals import CREDENTIALS, subject_hash
 from ..config.settings import mapping_warnings
 from ..domain import MEDIA, VIDEO
-from ..integrations.downloaders import LOGIN_STOP, inventory_state, selected_media
+from ..integrations.downloaders import LOGIN_STOP, download_files, inventory_state, selected_media, session_secrets
 from ..integrations.http import REQUEST_DEADLINE, contains_secret, secret
 from ..paths.pathspace import mapped_download_ref
 from ..paths.topology import absolute, remote_key
@@ -663,10 +663,11 @@ class QbitMappingService:
         if not isinstance(torrent_hash, str) or not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", torrent_hash):
             raise AgentError("invalid_arguments", msg("app_torrent_hash"))
         adapter = self.qbit(instance)
+        previous = session_secrets(adapter)
         torrent = adapter.torrent(torrent_hash.lower())
         if not torrent:
             raise AgentError("not_found", msg("app_missing_torrent"))
-        files = adapter.files(torrent_hash.lower())
+        files = download_files(adapter, torrent, previous)
         save = absolute(torrent["save_path"])
         candidates = []
         for name, root in self.inspect_paths()["roots"].items():

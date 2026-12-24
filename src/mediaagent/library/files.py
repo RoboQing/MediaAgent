@@ -15,6 +15,10 @@ from ..paths.validation import relative
 from .operations import matches
 
 
+TRANSFER_PERMISSIONS = {"copy": "copy_files", "move": "move_files", "in_place": "organize_in_place"}
+IN_PLACE_EXTENSIONS = MEDIA | {".nfo", ".jpg", ".jpeg", ".png", ".webp"}
+
+
 def fingerprint(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
@@ -242,7 +246,7 @@ class Files:
         except FileNotFoundError:
             return None
         try:
-            if item.mode == "hardlink":
+            if item.mode == "hardlink" or item.mode in TRANSFER_PERMISSIONS:
                 return (stat.S_ISREG(info.st_mode) and not reparse(info)
                         and tuple(fingerprint(info)) == item.fingerprint)
             if item.mode == "symlink" and item.root in self.config.roots:
@@ -261,7 +265,8 @@ class Files:
         root = self.root(root_id)
         path = self.file(root, source)
         relative(target)
-        if path.suffix.lower() not in MEDIA or Path(target).suffix.lower() != path.suffix.lower():
+        allowed = IN_PLACE_EXTENSIONS if mode == "in_place" else MEDIA
+        if path.suffix.lower() not in allowed or Path(target).suffix.lower() != path.suffix.lower():
             raise AgentError("invalid_media", msg("fs_same_extension"))
         return LinkItem(root_id, source, target, mode, tuple(fingerprint(path.stat())), identity=identity,
                         link_type=link_type, library=library, destination=destination, existing_work=existing_work,
@@ -343,12 +348,15 @@ class Files:
                 status = "ok" if path.is_file() else "broken"
                 if item and status == "ok":
                     try:
-                        source = self.source(LinkItem.from_record(item))
-                        if not matches(source, path, item["mode"]):
+                        record = LinkItem.from_record(item)
+                        source = None if record.mode in TRANSFER_PERMISSIONS else self.source(record)
+                        if not self.organized_link_matches(library, record, source):
                             status = "changed"
                     except (AgentError, OSError):
                         status = "changed"
                 yield {"target": target, "status": status}
-            for target in remaining:
+            for target, item in remaining.items():
+                if item["mode"] == "in_place" and Path(target).suffix.lower() not in MEDIA:
+                    continue
                 yield {"target": target, "status": "broken"}
         return list(islice(statuses(), offset, offset + limit))

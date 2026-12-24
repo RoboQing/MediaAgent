@@ -14,7 +14,7 @@ from getpass import GetPassWarning, getpass
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
-from ..i18n import cli_language, language, settings_catalog, use_language
+from ..i18n import cli_language, language, msg, settings_catalog, use_language
 from ..domain import VIDEO, JobStatus, TaskPolicy
 from ..errors import AgentError, PlanImpact
 from ..app.explanations import HEALTH_MESSAGES, HOST_ACCESS, PROBLEMS, TASK_MESSAGES, explain, field_location, file_title, status_text
@@ -364,6 +364,19 @@ def capability_call(args):
         return "chat", request
     if command in {"plan", "recognize"}:
         return "create_plan", {"files": load_json(args.files), "mappings": load_json(args.mappings)}
+    if command == "placement-options":
+        return "placement_options", {key: getattr(args, key) for key in ("root", "path") if getattr(args, key) is not None}
+    if command == "rename":
+        files = [{"source": source, "target": target} for source, target in args.file]
+        if args.digest is not None:
+            return "apply_renames", {"files": files, "expected_digest": args.digest}
+        return "preview_renames", {"files": files}
+    if command == "metadata":
+        if args.digest is not None:
+            if not args.item:
+                raise AgentError("invalid_arguments", msg("metadata_changed"))
+            return "test_builtin_scrape", {"item": args.item, "expected_digest": args.digest}
+        return "preview_metadata", {"item": args.item} if args.item else {}
     if command == "migrate":
         return "migrate_links", {"limit": args.limit, "to": args.to, "targets": args.target}
     if command == "check":
@@ -696,6 +709,15 @@ def build_parser(parser_type=ArgumentParser):
     discard = commands.add_parser("discard-upload")
     discard.add_argument("path")
     discard.add_argument("identity")
+    options = commands.add_parser("placement-options")
+    options.add_argument("--root")
+    options.add_argument("--path")
+    rename = commands.add_parser("rename")
+    rename.add_argument("--file", nargs=2, required=True, action="append", metavar=("SOURCE", "NAME"))
+    rename.add_argument("--digest")
+    metadata = commands.add_parser("metadata")
+    metadata.add_argument("--item")
+    metadata.add_argument("--digest")
     migration = commands.add_parser("migrate")
     migration.add_argument("--to", choices=["symlink", "hardlink"], default="symlink")
     migration.add_argument("--target", action="append")

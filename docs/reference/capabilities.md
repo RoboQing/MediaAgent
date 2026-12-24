@@ -33,6 +33,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [`adopt_download_folder`](#adopt_download_folder) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`apply_plan`](#apply_plan) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`apply_renames`](#apply_renames) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`apply_subtitle_plan`](#apply_subtitle_plan) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`approve_goal_proposal`](#approve_goal_proposal) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`approve_jobs`](#approve_jobs) | 变更 | ✓ | ✓ |  |  |  |  |
@@ -106,11 +107,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`model_prices`](#model_prices) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`notify_download`](#notify_download) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`organize_download_file`](#organize_download_file) | 提议 | ✓ | ✓ |  |  |  |  |
+| [`placement_options`](#placement_options) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_category`](#preview_category) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_correction`](#preview_correction) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_ignore_rules`](#preview_ignore_rules) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`preview_metadata`](#preview_metadata) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_naming`](#preview_naming) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_recognition`](#preview_recognition) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`preview_renames`](#preview_renames) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_review`](#preview_review) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_rollback`](#preview_rollback) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_subtitle_plan`](#preview_subtitle_plan) | 只读 | ✓ | ✓ |  |  |  |  |
@@ -153,6 +157,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`sync`](#sync) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`task_list_versions`](#task_list_versions) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`test_backend`](#test_backend) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`test_builtin_scrape`](#test_builtin_scrape) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`test_service`](#test_service) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`test_tmm_scrape`](#test_tmm_scrape) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`tick`](#tick) | 变更 | ✓ |  |  |  |  |  |
@@ -191,6 +196,17 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `plan_id` | `string` | 是 |  |
+
+### `apply_renames`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：按核对过的清单和摘要执行改名。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `files` | `array<object>` | 是 | `{"maxItems": 100, "minItems": 1}` |
+| `expected_digest` | `string` | 是 |  |
 
 ### `apply_subtitle_plan`
 
@@ -1244,6 +1260,17 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `index` | `integer` | 是 | `{"minimum": 0}` |
 | `review_version` | `string` | 是 |  |
 
+### `placement_options`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：核对链接、复制与移动的存储条件和授权。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `root` | `string` | 否 |  |
+| `path` | `string` | 否 |  |
+
 ### `preview_category`
 
 - 副作用：只读（`read`）
@@ -1284,6 +1311,16 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
 | `expected_revision` | `string` | 否 |  |
 
+### `preview_metadata`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：预览内置写入的资料和海报。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `item` | `string` | 否 |  |
+
 ### `preview_naming`
 
 - 副作用：只读（`read`）
@@ -1308,6 +1345,16 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `job_id` | `string` | 是 |  |
 | `expected_plan_id` | `string` | 是 |  |
 | `mapping` | `object` | 是 |  |
+
+### `preview_renames`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：预览同一目录内改名的文件清单。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `files` | `array<object>` | 是 | `{"maxItems": 100, "minItems": 1}` |
 
 ### `preview_review`
 
@@ -2152,6 +2199,17 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `name` | `string` | 是 |  |
+
+### `test_builtin_scrape`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：按预览摘要试写一部已整理影片的资料。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `item` | `string` | 是 |  |
+| `expected_digest` | `string` | 是 |  |
 
 ### `test_service`
 

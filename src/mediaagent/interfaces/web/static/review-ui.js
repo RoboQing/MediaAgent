@@ -232,7 +232,10 @@ function RollbackDialog({ planId, jobId, close, submit, call, inline, loaded, su
   const body = html`
     <h2>${t('rollbackPlan')}<${PlanInfo} /></h2><p>${t('rollbackTargets')} <code>${planId}</code></p>
     <${ReviewStatus} review=${preview} />
-    ${preview.data && (targets.length ? html`<ul>${targets.map(({ path }) => html`<li><code>${plain(path)}</code></li>`)}</ul>`
+    ${preview.data && (targets.length ? html`<ul>${targets.map(({ path, kind, root, source }) => html`<li>
+      <code>${plain(path)}</code>
+      ${kind === 'restore' && source && html` → <code>${root && root !== 'library' && root + '/'}${source}</code>`}
+    </li>`)}</ul>`
       : html`<p>${t('noItems')}</p>`)}
     <div class="form-actions"><button autofocus=${!inline} disabled=${submitting} onClick=${close}>${t('cancel')}</button>
       <button disabled=${submitting || preview.busy || (!targets.length && !['applying', 'rolling_back'].includes(preview.data?.status))} onClick=${() => submit({ ...args, expected_digest: preview.data.digest })}>

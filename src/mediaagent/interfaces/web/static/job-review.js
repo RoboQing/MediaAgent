@@ -316,6 +316,11 @@ function ReviewFiles({ files, file, targets, latest, edits, change, skipButton, 
   })}</ul>`;
 }
 
+function placementNotice(items) {
+  const mode = items?.find(item => item.mode === 'copy' || item.mode === 'move')?.mode;
+  return mode && html`<p class="notice"><strong>${t(mode)}</strong> · ${t('placementOptions')[mode]}</p>`;
+}
+
 function MappingPreview({ mappings, job, version, review, busy, close, hint, stale, ...editor }) {
   const { file } = editor;
   const at = file?.id;
@@ -365,13 +370,14 @@ function MappingPreview({ mappings, job, version, review, busy, close, hint, sta
       ${stale && previous.current && html`<p>${t('stalePreview')}</p>`}
       <${ReviewFiles} ...${editor} targets=${stale ? previous.current : targets} latest=${latest} />
     </fieldset>`}
+    ${result && placementNotice(result.items)}
     ${result && !ready && !blocked && html`<p>${t('saveWhileReviewing')}</p>`}
     <div class="form-actions">
       ${single && html`<div>${editor.skipButton(file)}</div>`}
       <button disabled=${review.busy} onClick=${close}>${t('cancel')}</button>
       <button disabled=${blocked} onClick=${() => save(false)}>${t('submitMapping')}</button>
       ${job.resolved_policy.execution === 'apply' && html`<button class="primary" disabled=${!ready}
-        onClick=${() => save(true)}>${t('confirmOrganize')}</button>`}</div>
+        onClick=${() => save(true)}>${t(result?.items?.some(item => item.mode === 'move') ? 'confirmMove' : 'confirmOrganize')}</button>`}</div>
   </div>`;
 }
 
@@ -516,8 +522,10 @@ export function JobReview({ id, changed, compact }) {
   }
   function approve() {
     act('approve', async signal => {
-      const [result] = await invoke('approve_jobs', { job_ids: [id], expected_plan_ids: { [id]: job.plan },
-        expected_executions: { [id]: job.resolved_policy.execution } }, signal);
+      const result = job.moves_source
+        ? await invoke('resume_task', { job_id: id, expected_plan_id: job.plan, approve: true, expected_execution: 'apply' }, signal)
+        : (await invoke('approve_jobs', { job_ids: [id], expected_plan_ids: { [id]: job.plan },
+            expected_executions: { [id]: job.resolved_policy.execution } }, signal))[0];
       if (!result.status && result.error) throw result.error;
       if (['FAILED', 'NEEDS_INPUT'].includes(result.status)) {
         changed?.();
@@ -535,7 +543,7 @@ export function JobReview({ id, changed, compact }) {
   const result = at => html`<${ActionResult} review=${review} at=${at} />`;
   const mainActions = ['replan', 'approve', 'retry', 'skipScrape', 'rollback'];
   const approval = job.status === 'NEEDS_APPROVAL' && job.resolved_policy.execution === 'apply' && !replan && html`<button class="primary" disabled=${review.busy || job.can_retry_plan || !!validationError || validation?.valid === false}
-        onClick=${approve}>${buttonText('approve', placed ? 'approve' : 'confirmOrganize', 'approving')}</button>`;
+        onClick=${approve}>${buttonText('approve', placed ? 'approve' : job.moves_source ? 'confirmMove' : 'confirmOrganize', 'approving')}</button>`;
   const retry = mayRetry && html`<button disabled=${review.busy} onClick=${() => run('retry', 'resume_task', {}, 'retried')}>${buttonText('retry', job.step === 'verify' ? 'reverify' : 'retry', 'retrying')}</button>`;
   if (compact) {
     const row = rows.find(r => r.id === compact.source?.id);
@@ -557,6 +565,7 @@ export function JobReview({ id, changed, compact }) {
         : row && html`<h3>${t('sourceFile')}</h3>${row.root}/${row.path}
         <h3>${t('targetPath')}</h3>${row.target_text}`}
       <p>${jobApprovalMode(job)}${row?.mode && ' · ' + t(row.mode)}</p>
+      ${reviewPlan && placementNotice(plan.items)}
       <a href=${route('jobs', id)}>${t('fullJob')}</a>
       ${job.worker_busy && html`<p role="status">${t('workerBusy')}</p>`}
       <${Notice} message=${validationError || (!reviewPlan && conflicts[row?.target] && t('targetConflict'))} />
@@ -606,6 +615,7 @@ export function JobReview({ id, changed, compact }) {
     <p class="job-status"><${JobProgress} job=${job} />
       ${job.resolved_policy && ' · ' + jobApprovalMode(job)}</p>
     ${job.worker_busy && html`<p role="status">${t('workerBusy')}</p>`}
+    ${placementPending && placementNotice(plan?.items)}
     <div class="review-actions job-actions">
       ${(replan || job.mode_changed) && html`<button class="primary" disabled=${review.busy || !replan} onClick=${() => run('replan', 'replan_job', { expected_plan_id: job.plan, current_settings: true, formal: formalAction }, formalAction ? 'formalPlanReady' : 'replanned')}>${buttonText('replan', formalAction ? 'formalOrganize' : 'replanCurrent', 'replanning')}</button>`}
       ${confirmable.size > 0 && html`<button class="primary" disabled=${review.busy} onClick=${event => {

@@ -33,6 +33,7 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [`adopt_download_folder`](#adopt_download_folder) | Change | ✓ | ✓ |  |  |  |  |
 | [`apply_plan`](#apply_plan) | Change | ✓ | ✓ |  |  |  |  |
+| [`apply_renames`](#apply_renames) | Change | ✓ | ✓ |  |  |  |  |
 | [`apply_subtitle_plan`](#apply_subtitle_plan) | Change | ✓ | ✓ |  |  |  |  |
 | [`approve_goal_proposal`](#approve_goal_proposal) | Change | ✓ | ✓ |  |  |  |  |
 | [`approve_jobs`](#approve_jobs) | Change | ✓ | ✓ |  |  |  |  |
@@ -106,11 +107,14 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | [`model_prices`](#model_prices) | Read | ✓ | ✓ |  |  |  |  |
 | [`notify_download`](#notify_download) | Propose | ✓ | ✓ | ✓ |  |  |  |
 | [`organize_download_file`](#organize_download_file) | Propose | ✓ | ✓ |  |  |  |  |
+| [`placement_options`](#placement_options) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_category`](#preview_category) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_correction`](#preview_correction) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_ignore_rules`](#preview_ignore_rules) | Read | ✓ | ✓ |  |  |  |  |
+| [`preview_metadata`](#preview_metadata) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_naming`](#preview_naming) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_recognition`](#preview_recognition) | Read | ✓ | ✓ |  |  |  |  |
+| [`preview_renames`](#preview_renames) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_review`](#preview_review) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_rollback`](#preview_rollback) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_subtitle_plan`](#preview_subtitle_plan) | Read | ✓ | ✓ |  |  |  |  |
@@ -153,6 +157,7 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | [`sync`](#sync) | Propose | ✓ | ✓ | ✓ |  |  |  |
 | [`task_list_versions`](#task_list_versions) | Read | ✓ | ✓ |  |  |  |  |
 | [`test_backend`](#test_backend) | Read | ✓ | ✓ |  |  |  |  |
+| [`test_builtin_scrape`](#test_builtin_scrape) | Change | ✓ | ✓ |  |  |  |  |
 | [`test_service`](#test_service) | Read | ✓ | ✓ |  |  |  |  |
 | [`test_tmm_scrape`](#test_tmm_scrape) | Change | ✓ | ✓ |  |  |  |  |
 | [`tick`](#tick) | Change | ✓ |  |  |  |  |  |
@@ -191,6 +196,17 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | Parameter | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `plan_id` | `string` | Yes |  |
+
+### `apply_renames`
+
+- **Effect** Change (`mutate`)
+- **Available to** `operator`, `web`
+- Apply reviewed renames after checking their digest.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `files` | `array<object>` | Yes | `{"maxItems": 100, "minItems": 1}` |
+| `expected_digest` | `string` | Yes |  |
 
 ### `apply_subtitle_plan`
 
@@ -1244,6 +1260,17 @@ No arguments.
 | `index` | `integer` | Yes | `{"minimum": 0}` |
 | `review_version` | `string` | Yes |  |
 
+### `placement_options`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- Check storage and permissions for links, copies and moves.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `root` | `string` | No |  |
+| `path` | `string` | No |  |
+
 ### `preview_category`
 
 - **Effect** Read (`read`)
@@ -1284,6 +1311,16 @@ No arguments.
 | `offset` | `integer` | No | `{"minimum": 0}` |
 | `expected_revision` | `string` | No |  |
 
+### `preview_metadata`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- Preview built-in metadata and poster writes.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `item` | `string` | No |  |
+
 ### `preview_naming`
 
 - **Effect** Read (`read`)
@@ -1308,6 +1345,16 @@ No arguments.
 | `job_id` | `string` | Yes |  |
 | `expected_plan_id` | `string` | Yes |  |
 | `mapping` | `object` | Yes |  |
+
+### `preview_renames`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- Preview same-folder library renames.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `files` | `array<object>` | Yes | `{"maxItems": 100, "minItems": 1}` |
 
 ### `preview_review`
 
@@ -2152,6 +2199,17 @@ No arguments.
 | Parameter | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `name` | `string` | Yes |  |
+
+### `test_builtin_scrape`
+
+- **Effect** Change (`mutate`)
+- **Available to** `operator`, `web`
+- Write one reviewed metadata sample after checking its digest.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `item` | `string` | Yes |  |
+| `expected_digest` | `string` | Yes |  |
 
 ### `test_service`
 

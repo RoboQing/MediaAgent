@@ -5,6 +5,7 @@ import { invoke } from '../api.js';
 import { libraryCopy, mediaServer, serverText, serviceInfo, serviceName, settingsCopy, t } from '../strings.js';
 import { Feedback, Field, Fields, mappingInstance, sourceNames, servicePrefix, useAction } from './fields.js';
 import { ServiceCard } from './service-card.js';
+import { Metadata } from './metadata.js';
 import { statusText, serviceRows } from './service-guide.js';
 import { MappingEditor, TmmSource, TestScrape } from './services.js';
 
@@ -44,7 +45,8 @@ function Connection({ data, onMetadata, refresh, recheck, version, connection, d
       }
     })}>${settingsCopy.testConnection}</button>`}
     ${row.kind === 'tmm' && html`<${TmmSource} onOpen=${setSourceOpen} data=${data} connection=${connection} connectionEdited=${connectionEdited} />`}
-    ${row.kind === 'tmm' && item && html`<${TestScrape} onMetadata=${onMetadata} explained=${sourceOpen} key=${item.test_scrape_stamp} availability=${item.test_scrape} libraryWide=${!item.path_confirmed} draftPending=${data.batch.dirty}
+    ${row.kind === 'tmm' && item && data.settings['library.metadata']?.value === 'tmm' &&
+      html`<${TestScrape} onMetadata=${onMetadata} explained=${sourceOpen} key=${item.test_scrape_stamp} availability=${item.test_scrape} libraryWide=${!item.path_confirmed} draftPending=${data.batch.dirty}
       allowed=${status.permissions.scrape_metadata && status.automation.mode !== 'consult'} />`}
     ${row.configured && html`<details><summary>${settingsCopy.manageConnection}</summary>
       ${removing ? html`<p>${keepExecutable ? settingsCopy.removeTmmQuestion : settingsCopy.removeQuestion}</p><button type="button" onClick=${() => remove(false)}>${t('cancel')}</button>
@@ -77,6 +79,7 @@ export function ServicePage(props) {
     ${target !== null && !configured.some(row => row.name === target) && html`<details class="panel">
       <summary class="instance">${serviceInfo.qbittorrent[0]} · ${target || JSON.stringify(target)} · ${settingsCopy.manualMappings}</summary>
       <p class="lock-note" tabindex="-1" data-key=${props.settingField}>${t('missingDownloader')}</p></details>`}
+    ${page === 'media' && data.settings['library.metadata'] && html`<${Metadata} data=${data} status=${props.status} />`}
     ${kinds.map(kind => html`${rows.filter(c => c.row.kind === kind).map(connection)}
     ${kind === 'plex' && html`<section class="panel"><${Field} path="permissions.refresh_plex" title=${serverText(settingsCopy.refreshPlex, mediaServer(data.settings))}
       row=${data.settings['permissions.refresh_plex']} file=${data.file} batch=${data.batch} /></section>`}`)}

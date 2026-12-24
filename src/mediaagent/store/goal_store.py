@@ -2,10 +2,10 @@ import json
 import time
 import uuid
 
-from ..domain import TaskPolicy
+from ..domain import JobStep, TaskPolicy
 from ..errors import AgentError
 from ..i18n import msg
-from .store import encode
+from .store import check_goal_session, encode
 
 
 class GoalStore:
@@ -69,20 +69,42 @@ class GoalStore:
     def proposal_id(goal, identity):
         return uuid.uuid5(uuid.UUID(goal), identity).hex
 
-    def proposed_job(self, goal, identity):
+    def queue_organization(self, goal, identity, refs, task):
+        key = self.proposal_id(goal, identity)
         with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            check_goal_session(db, goal)
             row = db.execute("""SELECT p.id AS proposal, p.job, j.status FROM goal_proposals p
-                                JOIN jobs j ON j.id=p.job WHERE p.id=?""",
-                             (self.proposal_id(goal, identity),)).fetchone()
-        return dict(row) if row else None
+                                JOIN jobs j ON j.id=p.job WHERE p.id=?""", (key,)).fetchone()
+            if row:
+                return dict(row)
+            job = self.store.enqueue_id(db, "organize_and_scrape", task, f"goal:{goal}:organize:{identity}")
+            self._add(db, key, goal, "organization", {"files": refs}, job)
+            return {"proposal": key, "job": job, "status": db.execute(
+                "SELECT status FROM jobs WHERE id=?", (job,)).fetchone()[0]}
+
+    def submit_download(self, proposal, task, event_key):
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            check_goal_session(db, proposal["goal"])
+            job = self.store.enqueue_id(db, "organize_and_scrape", task, event_key, JobStep.DOWNLOAD)
+            db.execute("""UPDATE goal_proposals SET state='SUBMITTED', job=?, payload=json_remove(payload, '$.reason')
+                          WHERE id=?""", (job, proposal["id"]))
+        return self.store.job(job)
 
     def add(self, goal, identity, kind, payload, job=None):
         key = self.proposal_id(goal, identity)
         with self.store.connect() as db:
-            db.execute("INSERT OR IGNORE INTO goal_proposals (id, goal, kind, payload, state, job) "
-                       "VALUES (?, ?, ?, ?, ?, ?)",
-                       (key, goal, kind, encode(payload), "SUBMITTED" if job else "NEEDS_APPROVAL", job))
+            db.execute("BEGIN IMMEDIATE")
+            self._add(db, key, goal, kind, payload, job)
         return key
+
+    @staticmethod
+    def _add(db, key, goal, kind, payload, job):
+        check_goal_session(db, goal)
+        db.execute("INSERT OR IGNORE INTO goal_proposals (id, goal, kind, payload, state, job) "
+                   "VALUES (?, ?, ?, ?, ?, ?)",
+                   (key, goal, kind, encode(payload), "SUBMITTED" if job else "NEEDS_APPROVAL", job))
 
     def update_proposal(self, identifier, state, job=None, *, reason=None):
         with self.store.connect() as db:

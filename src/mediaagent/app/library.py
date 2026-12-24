@@ -9,7 +9,7 @@ import shutil
 import stat
 import time
 from collections import defaultdict
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkdtemp
@@ -25,8 +25,9 @@ from ..paths.directories import open_directory
 from ..paths.validation import relative
 from ..integrations import ScrapeTarget
 from ..integrations.http import REQUEST_DEADLINE
-from ..library.execution import seed_location
+from ..library.execution import seed_location, seed_stamp
 from ..library.files import Files, stage_library_folders
+from ..library.metadata import builtin_metadata
 from ..library.nfo import seed_nfo, language_mismatches, matching_nfos, missing_metadata
 from ..capabilities import capability
 from ..errors import AgentError, SettingError
@@ -168,6 +169,9 @@ class LibraryService:
     @capability('propose', audiences=('mcp',), to={"enum": ["symlink", "hardlink"]},
                 targets={"maxItems": 2000, "items": {"type": "string"}})
     def migrate_links(self, limit: int = 100, to: str = "symlink", targets: list[str] | None = None):
+        return self._propose_conversion(to, targets, limit=limit)
+
+    def _propose_conversion(self, to, targets, *, limit=100, goal_id=None):
         self.bounds(limit, maximum=2000)
         if to not in {"symlink", "hardlink"}:
             raise AgentError("invalid_arguments", msg("app_link_type"))
@@ -178,7 +182,8 @@ class LibraryService:
         items, skipped = self.files.migration(limit, to, targets)
         if not items:
             return {"status": "empty", "items": [], "skipped": skipped}
-        body = ConversionBody(self.config.policy_version, self.config.storage_version, approval_required=True, skipped=skipped)
+        body = ConversionBody(self.config.policy_version, self.config.storage_version, approval_required=True,
+                              skipped=skipped, goal_id=goal_id)
         return self.executor.review_mounts(self.store.save_plan("migration", body.record(items)))
 
     def _check_plan_policy(self, plan_id):
@@ -196,15 +201,36 @@ class LibraryService:
     @capability('read', audiences=('mcp',))
     def get_plan(self, plan_id: str):
         plan = self._review_conflicts(self.store.plan(plan_id), listing={})
+        if plan["kind"] == "migration" and (proposals := self.store.plan_proposals(plan_id)):
+            plan["proposals"] = proposals
         return explain_mount_warning(self.executor.review_mounts(plan))
 
     @capability('mutate')
     def apply_plan(self, plan_id: str):
+        return self._apply_plan(plan_id)
+
+    def _apply_plan(self, plan_id, *, goal_id=None):
         # A v0.3.0 plan can be shared by jobs with different execution policies.
         # Keep their plan references stable through the explicit apply.
         with self.store.lock("worker"):
-            if any(self._job_policy(job).execution == "dry_run" for job in self.store.jobs_for_plan(plan_id)):
+            plan = self.store.plan(plan_id)
+            if goal_id is not None:
+                if plan["kind"] != "migration" or plan.get("goal_id", goal_id) != goal_id:
+                    raise AgentError("permission_denied", msg("app_goal_conversion"))
+            elif plan["kind"] == "migration" and (plan.get("goal_id") or self.store.plan_proposals(plan_id)):
+                raise AgentError("permission_denied", msg("app_goal_conversion"))
+            jobs = self.store.jobs_for_plan(plan_id)
+            if any(self._job_policy(job).execution == "dry_run" for job in jobs):
                 raise AgentError("permission_denied", msg("dry_run_only"))
+            # A revised task can drop its old plan ID entirely. The policy in the
+            # immutable plan still identifies it as a task, not a standalone request.
+            if plan.get("task_policy") or jobs:
+                if any(item.get("mode") == "move" for item in plan["items"]):
+                    raise AgentError("permission_denied", msg("move_approval"))
+                if not any(job.status not in {"CANCELLED", "COMPLETED"} and
+                           (not plan.get("task_policy") or job.step == "apply" and job.status in {"NEEDS_APPROVAL", "READY"})
+                           for job in jobs):
+                    raise AgentError("plan_changed", msg("execution_changed"))
             return self.executor.apply(plan_id)
 
     @capability('read', audiences=('mcp',))
@@ -224,10 +250,53 @@ class LibraryService:
     def scrape_media(self, plan_id: str):
         return self._scrape_media(plan_id, job_id=None)
 
-    def _scrape_media(self, plan_id, job_id, *, wait_deadline=None):
+    @capability("read")
+    def preview_metadata(self, item: str | None = None):
+        """Preview built-in NFO and poster writes for an organized video."""
+        return self._metadata_sample(item)
+
+    @capability("mutate")
+    def test_builtin_scrape(self, item: str, expected_digest: str):
+        """Write the sidecars shown for one previously reviewed library video."""
+        if not item or not isinstance(expected_digest, str) or not expected_digest:
+            raise AgentError("invalid_arguments", msg("metadata_changed"))
         self.config.require("scrape_metadata")
+        return self._metadata_sample(item, expected_digest)
+
+    def _metadata_sample(self, item, expected_digest=None):
+        if self.config.metadata_mode != "builtin":
+            raise AgentError("configuration", msg("metadata_mode"))
         with self.store.lock():
+            self.executor.check_configuration(integration=True)
+            # Close the SQLite-backed iterator on this request thread before any network calls.
+            with closing(self._organized_videos(item)) as candidates:
+                sample = next((row for row in candidates
+                               if item is not None or row[2] == self.config.storage_version), None)
+            if not sample:
+                if item is not None:
+                    raise AgentError("not_found", msg("video_missing"))
+                return {"status": "no_items", "verified": False, "files": [], "missing": []}
+            record, _, storage = sample
+            if storage != self.config.storage_version:
+                raise AgentError("storage_changed", msg("metadata_changed"))
+            token = REQUEST_DEADLINE.set(time.monotonic() + TMM_TEST_SECONDS)
+            try:
+                return builtin_metadata(self.executor, self.tmdb(), [record], preview=expected_digest is None,
+                                        expected_digest=expected_digest)
+            except TimeoutError:
+                raise AgentError("remote_unavailable", msg("metadata_timeout")) from None
+            finally:
+                REQUEST_DEADLINE.reset(token)
+
+    def _scrape_media(self, plan_id, job_id, *, wait_deadline=None):
+        with self.store.lock():
+            self.executor.check_configuration(integration=True)
+            self.config.require("scrape_metadata")
             plan = self._verified_organization(plan_id)
+            if self.config.metadata_mode == "builtin":
+                return builtin_metadata(self.executor, self.tmdb(), plan["items"])
+            if self.config.metadata_mode == "off":
+                raise AgentError("invalid_state", msg("metadata_off"))
             library = self.files.root("library")
             pending = missing_metadata(plan["items"], library)
             if pending:
@@ -352,7 +421,8 @@ class LibraryService:
             seed_path = library / seed if seed else None
             if has_existing_nfo(folder, record, seed_path):
                 continue
-            if seed_path and seed_path.exists() and not self.store.owns_seed(storage, seed.as_posix()):
+            if (seed_path and seed_path.exists()
+                    and not self.store.seed_owner(storage, seed.as_posix(), seed_stamp(seed_path))):
                 continue
             if owner := active_folders.get(ScrapeTarget.from_record(record).folder):
                 busy = {"status": "busy", "owner": owner, "item": record["target"]}
@@ -428,6 +498,8 @@ class LibraryService:
     @capability("mutate")
     def test_tmm_scrape(self, item: str | None = None):
         self.config.require("scrape_metadata")
+        if self.config.metadata_mode != "tmm":
+            return {"status": "unavailable", "message": TMM_TEST_MESSAGES["unavailable"]}
         key = "scrape-test:" + (item or "")
         with self.store.lock("scrape-tests"):
             stamp = self.tmm_scrape_test_stamp()
@@ -452,6 +524,8 @@ class LibraryService:
 
     @capability("read")
     def scrape_test_status(self, item: str | None = None):
+        if self.config.metadata_mode != "tmm":
+            return None
         record = self.store.recall("scrape-test:" + (item or ""))
         if record and record.get("stamp") == self.tmm_scrape_test_stamp():
             return record["result"]
@@ -463,7 +537,7 @@ class LibraryService:
                 if not pending:
                     continue
                 key = scope.removeprefix("queued:")
-                if pending.get("stamp") != self.tmm_scrape_test_stamp():
+                if self.config.metadata_mode != "tmm" or pending.get("stamp") != self.tmm_scrape_test_stamp():
                     self.store.remember_many([], forget=[scope, key])
                     continue
                 try:
@@ -508,7 +582,7 @@ class LibraryService:
                 # acquire the folder after the final ownership check.
                 with (self.store.lock("worker", timeout=time_left(deadline)),
                       self.store.lock(timeout=time_left(deadline))):
-                    self.executor.check_configuration()
+                    self.executor.check_configuration(integration=True)
                     self.config.require("scrape_metadata")
                     record, library, status = self._scrape_candidate(item)
                     if status:
@@ -583,6 +657,13 @@ class LibraryService:
         plan = self.store.plan(plan_id)
         if plan["status"] != "applied" or plan["kind"] != "organization":
             raise AgentError("invalid_state", msg("app_applied_plan"))
+        if any(item.get("mode") == "in_place" for item in plan["items"]):
+            raise AgentError("invalid_state", msg("metadata_shared"))
+        # Older plans include the storage paths only in their full policy digest.
+        changed = (plan["storage"] != self.config.storage_version
+                   if "storage" in plan else policy_changed(plan, self.config))
+        if changed:
+            raise AgentError("storage_changed", msg("metadata_changed"))
         self.executor.validate(plan)
         return plan
 
@@ -636,6 +717,7 @@ class LibraryService:
     @capability('mutate')
     def refresh_library(self, plan_id: str):
         with self.store.lock():
+            self.executor.check_configuration(integration=True)
             catalog, groups, skipped, _ = self._plex_plan_items(plan_id)
             sections = set()
             for _, _, kind, section, *_ in groups:

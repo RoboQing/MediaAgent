@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [用户手册](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.md)
 
-下载完一部电影，你希望它留在原处继续做种，又能在电视上的电影库里按片名找到它。MediaAgent 会识别电影和剧集，把视频和配套字幕用规范的名字放进媒体库。**源文件留在原处，不用再存一份视频。**
+下载完一部电影，你希望它留在原处继续做种，又能在电视上的电影库里按片名找到它。MediaAgent 会识别电影和剧集，把视频和配套字幕用规范的名字放进媒体库。**使用链接时，原文件留在原处，不用再存一份视频。**
 
 [图解第一次整理](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.md) · [安装到 NAS](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md) · [用户手册](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.md) · [下载最新版本](https://github.com/RoboQing/MediaAgent/releases/latest)
 
@@ -25,7 +25,7 @@ media/                         媒体库目录
 
 每个子库选一种类型，**电影**或**剧集**。先为两种类型各保留一个默认库，不用的可以留空。也可以再建一个叫「动画电影」的库，类型仍选电影。在 Plex、Emby 或 Jellyfin 里，把对应的子文件夹按相同类型添加到媒体库。
 
-目前请把源目录和媒体库目录分开。默认使用软链接，删掉或移动源文件会让链接失效。两个目录在同一个文件系统、同一个可写挂载下时，也可以用硬链接。[怎么选链接方式](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md#推荐的存储布局)
+源目录和媒体库目录分开放。默认的软链接依赖原文件。同一挂载可以用硬链接，跨盘可以复制。想移走本地原件时，需要逐项审阅。已经在媒体库里的文件可以原地改名。[选择整理方式和资料来源](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/placement.md)
 
 ## 想交给它做多少
 
@@ -46,7 +46,7 @@ media/                         媒体库目录
 
 准备一台装有 Docker Compose 的 Linux NAS 或服务器、能读写的媒体库存储和一个用于识别影片的 TMDB 读取令牌。首次网页引导还会请你连接对话模型。可用 OpenAI 兼容接口、Ollama 或 Anthropic。
 
-只整理文件时，可以先不连接其他服务。需要自动接手已完成的下载时，连接 qBittorrent、Transmission 或 Deluge。想在整理后检查影片是否出现在播放器里，选择 Plex、Jellyfin 或 Emby。tinyMediaManager（TMM）可以补海报和影片资料。[连接服务](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.md#连接下载器和媒体服务器)
+只整理本地文件时，先在「设置 → 媒体服务器和刮削」连接 TMDB 即可识别电影和剧集。没有对话模型时，点「稍后继续」，可以从「设置」分别配置两个目录和整理权限。需要自动接手已完成的下载时，连接 qBittorrent、Transmission 或 Deluge。想在整理后检查影片是否出现在播放器里，选择 Plex、Jellyfin 或 Emby。可以用内置 TMDB 或 tinyMediaManager（TMM）补海报和影片资料。[连接服务](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.md#连接下载器和媒体服务器)
 
 - [群晖和 Unraid 安装步骤](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/nas-docker.md)
 - [通用 Docker Compose 安装步骤](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md)

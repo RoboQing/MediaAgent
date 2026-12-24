@@ -15,7 +15,7 @@ from ..i18n import msg, language
 from ..config.libraries import apply_plex_choices, library_layout, plex_assignments, plex_sections_include, requires_legacy_routing, validate_layout
 from ..config.catalog import SETTINGS_CATALOG, TMM_PENDING_MINUTES, LIBRARY_MESSAGES, PERMISSIONS, backend_selection, default_model_url, model_provider, display, lookup, visible_entries, key_parts, setting_label
 from ..config.file_service import (CALL_AUDIENCE, HISTORY, INVALID, PLEX_PROVISIONAL, PRIVATE_PENDING, SNAPSHOT, assign,
-                                   correction_sources, file_error, flattened, hardlink_storage_error, instance_guards,
+                                   restored_sources, file_error, flattened, hardlink_storage_error, instance_guards,
                                    public_history, require_confirmation)
 from ..config.proposals import (CREDENTIALS, allocate_references, can_rollback, check_reference_ownership, effective_endpoint, endpoint_subjects,
                                 endpoints_match, integration_path, integration_settings, proposal_heads, provider_credentials, recorded_endpoint,
@@ -305,13 +305,13 @@ def settings_locks(store, wait_timeout=None, *, setup_held=False):
 
 LIBRARY_FIELDS = {"library.path", "mount_markers.library", "library.libraries", "library.exceptions", "preferences.categories",
                   "library.defaults.movie", "library.defaults.tv", "library.language", "tmdb.language", "library.link_mode",
-                  "library.seed_nfo", "recognition.verify", "anidb.enabled", "anidb.local_port"}
+                  "library.seed_nfo", "library.metadata", "recognition.verify", "anidb.enabled", "anidb.local_port"}
 
 
 def _check_revert(parsed, current, changes, expected, undo_removal):
     """Check the saved section and field fingerprints against this attempt's input."""
     base = parsed.base
-    if correction_sources(expected, parsed) != expected.get("correction_sources"):
+    if restored_sources(expected, parsed) != expected.get("correction_sources"):
         raise AgentError("configuration_changed", msg("config_correction_remapped"))
     for subject, states in expected.get("sections", {}).items():
         if subject_hash(base, subject, resolve_endpoint=False) != states["after"]["fingerprint"]:
@@ -528,7 +528,7 @@ class SettingsCapabilities:
                 "permissions": {**dict.fromkeys(PERMISSIONS, False), **config.permissions}, "web": {"locked": [], **config.web},
                 "uploads": config.uploads, "recognition": {"verify": config.verify_rules},
                 "library": {**config.data.get("library", {}), "link_mode": config.link_mode,
-                            "language": config.language, "seed_nfo": self.executor.seeding()},
+                            "language": config.language, "metadata": config.metadata_mode, "seed_nfo": config.seed_nfo},
                 "state": {"path": str(config.state)}}
         if config.library:
             data["library"]["path"] = str(config.library)
@@ -1039,7 +1039,7 @@ class SettingsCapabilities:
                 validate_language(key, changes[key])
             if (not spec or spec.credential or spec.deployment or key != display(path) or path[-1].endswith("_env")
                     or page == "account" and key not in {"web.allowed_hosts", "web.https_reverse_proxy"}
-                    or path[0] not in groups[page] and not (page == "media" and key == "permissions.refresh_plex")):
+                    or path[0] not in groups[page] and not (page == "media" and key in {"permissions.refresh_plex", "library.metadata"})):
                 raise AgentError("invalid_arguments", PAGE_MESSAGES["fields"])
         with settings_locks(self.store, 3):
             writer = self.settings_file

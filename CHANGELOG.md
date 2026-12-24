@@ -1,5 +1,18 @@
 # 更新日志
 
+## v0.6.0
+
+这次可以在两块盘之间复制视频和字幕，不装 tinyMediaManager 也能试写海报和影片资料。
+
+- **保留原件**。先看哪些整理方式能用，再选择硬链接、软链接或独立副本。复制后会核对内容。
+- **移动或改名**。移动只用于本地自管文件，需要逐次批准。媒体库里的文件可以在原文件夹内改名，字幕、图片和手工 NFO 由你逐个选。
+- **补全资料**。用内置 TMDB 预览一部影片的资料与海报。已有手工资料会保留。TMM 用户继续沿用原设置。
+- **撤回保护**。遇到存储离线、目标被重建或无法证明归属，保留文件并请你核对。旧版本的计划如果缺少文件归属记录，也可能需要人工处理。
+
+[选择整理方式、试写和撤回](https://github.com/RoboQing/MediaAgent/blob/v0.6.0/docs/guides/placement.md)
+
+Copy across disks, review local moves individually or rename selected library files in place. Preview built-in TMDB metadata and artwork without TMM. Undo preserves files when ownership is unclear, including older plans that lack evidence. [Placement and metadata guide](https://github.com/RoboQing/MediaAgent/blob/v0.6.0/docs/guides/placement.en.md).
+
 ## v0.5.0
 
 现在可以从 Transmission 或 Deluge 已完成的任务中挑一部影片整理，在 Jellyfin 或 Emby 的对应媒体库里检查收录。

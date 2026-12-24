@@ -65,9 +65,9 @@ class TaskService:
                        for key in PROPOSABLE_PERMISSIONS}
         policy = self.resolve_task_policy(automation, "download_completed", attributes={})
         status = execution_status(candidate.mode, policy)
-        if candidate.mode == "consult" or (status == JobStatus.READY and not permissions["create_links"]):
+        if candidate.mode == "consult" or (status == JobStatus.READY and not candidate.permissions.get(candidate.placement_permission)):
             outcome = "disabled"
-        elif status == JobStatus.NEEDS_APPROVAL:
+        elif status == JobStatus.NEEDS_APPROVAL or (status == JobStatus.READY and candidate.link_mode == "move"):
             outcome = "manual"
         else:
             outcome = policy.mode
@@ -76,9 +76,24 @@ class TaskService:
                              for rule in automation.triggers],
                 "permissions": permissions}
 
-    def _regenerated_policy(self, job, files, *, current_settings=False):
-        return self._current_task_policy(self._job_policy(job), job.task.download, files[0].root if files else None,
-                                         current_settings=current_settings)
+    def _regenerated_policy(self, job, *, current_settings, formal):
+        original = self._job_policy(job)
+        source = job.task.files[0].root if job.task.files else None
+        if formal:
+            if not self._can_formalize(job):
+                raise AgentError("invalid_state", msg("replan_unavailable"))
+            current = self._current_task_policy(original, job.task.download, source, current_settings=True)
+            return replace(current, approval="manual", execution="apply", explicit=("approval", "execution"),
+                           settings_mode=current.mode)
+        if current_settings:
+            # Recalculating destinations never promotes a preview or drops a requested review.
+            keep = []
+            if original.approval == "manual" and "approval" in original.explicit:
+                keep.append("approval")
+            if original.execution == "dry_run":
+                keep.append("execution")
+            original = replace(original, explicit=tuple(keep))
+        return self._current_task_policy(original, job.task.download, source, current_settings=False)
 
     def _current_task_policy(self, policy, download, source, *, current_settings):
         trigger = policy.trigger
@@ -166,6 +181,8 @@ class TaskService:
         decision = row["decision"] if "decision" in row else self.store.decision(row["id"])
         view = {"title": job_title(row, plan, decision),
                 "status_text": status_text(row["status"], row.get("step"), row.get("error"))}
+        if plan and any(item.get("mode") == "move" for item in plan.get("items", ())):
+            view["moves_source"] = True
         details = row.get("error_details") or {}
         if "reported_path" in details and not public_diagnostic_path(self.config.data, details["reported_path"]):
             # Credentials may have changed since the failure was recorded.
@@ -743,12 +760,7 @@ class TaskService:
                 return self.get_job_status(job_id)
             if expected_plan_id != job.plan_id and (expected_plan_id is not None or CALL_AUDIENCE.get() == "web"):
                 raise AgentError("plan_changed", msg("plan_updated"))
-            policy = self._regenerated_policy(job, job.task.files, current_settings=current_settings or formal)
-            if formal:
-                if not self._can_formalize(job):
-                    raise AgentError("invalid_state", msg("replan_unavailable"))
-                policy = replace(policy, approval="manual", execution="apply", explicit=("approval", "execution"),
-                                 settings_mode=policy.mode)
+            policy = self._regenerated_policy(job, current_settings=current_settings, formal=formal)
             if not job.plan_id:
                 pending_mode_change = (job.status not in {JobStatus.CANCELLED, JobStatus.COMPLETED}
                                        and job.step in {JobStep.PLAN, JobStep.DOWNLOAD, JobStep.ADDED_WAIT, JobStep.DOWNLOAD_WAIT}
@@ -890,6 +902,11 @@ class TaskService:
         with self.store.lock("worker"):
             row = self.store.job(job_id)
             job = Job.from_record(row)
+            if approve and mappings is None and job.plan_id and job.step == JobStep.APPLY:
+                plan = self.store.plan(job.plan_id)
+                if any(item["mode"] == "move" for item in plan.get("items", ())):
+                    if pending_only or expected_plan_id != job.plan_id:
+                        raise AgentError("permission_denied", msg("move_approval"))
             if mappings is None and approve and (expected_plan_id is not None or expected_execution is not None
                                                  or CALL_AUDIENCE.get() == "web"):
                 check_mode = expected_execution is not None or CALL_AUDIENCE.get() == "web"

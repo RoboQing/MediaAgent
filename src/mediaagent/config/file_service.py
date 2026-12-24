@@ -193,11 +193,12 @@ def redact_history_urls(entry):
     return originals
 
 
-def correction_sources(entry, config):
-    """Bind only corrections that undo would restore to their original source locations."""
-    before = entry["before"].get("preferences.corrections") or []
-    after = entry["after"].get("preferences.corrections") or []
-    sources = {rule["source"] for rule in before if rule not in after}
+def restored_sources(entry, config):
+    """Bind source-specific rules restored by undo to their original locations."""
+    sources = set()
+    for key in ("preferences.corrections", "preferences.ignore"):
+        before, after = entry["before"].get(key) or [], entry["after"].get(key) or []
+        sources.update(rule["source"] for rule in before if "source" in rule and rule not in after)
     if not sources:
         return None
     space = config.data.get("pathspace", {})
@@ -213,7 +214,7 @@ def history_records(entry, runtime):
     from .proposals import plex_connection_stamp
     if "library.libraries" in entry["keys"]:
         entry["plex_endpoint"] = plex_connection_stamp(runtime.data)
-    if sources := correction_sources(entry, runtime):
+    if sources := restored_sources(entry, runtime):
         entry["correction_sources"] = sources
     # Keep literal config values needed by undo outside the readable change history.
     originals = redact_history_urls(entry)

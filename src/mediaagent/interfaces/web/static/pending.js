@@ -27,7 +27,7 @@ function PendingJobs({ jobs, review, watched }) {
   watched.current = selection;
   const current = [...review.data.rows, ...review.data.offPage];
   const selected = selection.filter(previous => current.some(job => job.id === previous.id && job.plan === previous.plan
-    && job.status === 'NEEDS_APPROVAL' && !job.mode_changed && job.resolved_policy.execution === previous.resolved_policy.execution));
+    && job.status === 'NEEDS_APPROVAL' && !job.moves_source && !job.mode_changed && job.resolved_policy.execution === previous.resolved_policy.execution));
   useEffect(() => {
     if (!confirming && selected.length !== selection.length) {
       select(selected);
@@ -58,9 +58,9 @@ function PendingJobs({ jobs, review, watched }) {
     </${ActionResult}>
     <${WorkList} jobs=${jobs} caption=${t('organization')} review=${review} select=${job => html`<input
       type="checkbox" aria-label=${t('select') + ' ' + job.id}
-      disabled=${confirming || review.busy || job.status !== 'NEEDS_APPROVAL' || job.resolved_policy.execution !== 'apply' || job.mode_changed || !job.plan}
+      disabled=${confirming || review.busy || job.moves_source || job.status !== 'NEEDS_APPROVAL' || job.resolved_policy.execution !== 'apply' || job.mode_changed || !job.plan}
       checked=${selected.some(row => row.id === job.id)} onChange=${e => select(e.currentTarget.checked
-        ? [...selected, job] : selected.filter(row => row.id !== job.id))} />`} />`;
+        ? [...selected, job] : selected.filter(row => row.id !== job.id))} />${job.moves_source && t('move')}`} />`;
 }
 
 function PendingRows({ group, rows, review, watched }) {

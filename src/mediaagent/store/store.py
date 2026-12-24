@@ -17,7 +17,19 @@ from . import file_records
 # The interface (cli, mcp, web, chat, planner or goal) whose capability call is running. Audit rows
 # written while it is set record it; rows written outside a capability call record NULL.
 AUDIT_INTERFACE = ContextVar("audit_interface", default=None)
+GOAL_CONTEXT = ContextVar("mediaagent_goal_context", default=None)
 SCHEMA_VERSION = 3
+
+
+def check_goal_session(db, goal):
+    """A runner may time out or be replaced while waiting for the SQLite write lock."""
+    claim = GOAL_CONTEXT.get()
+    if claim is None:  # Operator approval is independent of the runner's lifetime.
+        return
+    if claim[0] != goal or not db.execute(
+            "SELECT 1 FROM goals WHERE id=? AND token_digest=? AND phase='RUNNING' AND expires>?",
+            (goal, claim[1], time.time())).fetchone():
+        raise AgentError("permission_denied", msg("app_goal_session"))
 
 
 def encode(value):
@@ -358,6 +370,8 @@ class Store:
             finished.add("applied")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if body.get("goal_id"):
+                check_goal_session(db, body["goal_id"])
             generation = 0
             while True:
                 seed = [1, kind, body] + ([generation] if generation else [])
@@ -480,18 +494,27 @@ class Store:
     def enqueue(self, goal, body: TaskPayload, event_key=None, step=JobStep.PLAN, *, video_indices=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            existing = (db.execute("SELECT id FROM jobs WHERE event_key=?", (event_key,)).fetchone()
-                        if event_key is not None else None)
-            job_id = existing[0] if existing else self.check_sources(db, body.files)
-            if not job_id:
-                job_id = uuid.uuid4().hex
-                now = time.time()
-                db.execute("""INSERT INTO jobs
-                           (id, event_key, goal, body, status, step, next_run, created, updated)
-                           VALUES (?, ?, ?, ?, 'READY', ?, ?, ?, ?)""",
-                           (job_id, event_key, goal, encode(body.stored_record()), step, now, now, now))
-                file_records.save_sources(db, job_id, body.files, video_indices=video_indices)
+            job_id = self.enqueue_id(db, goal, body, event_key, step, video_indices=video_indices)
         return self.job(job_id)
+
+    def enqueue_id(self, db, goal, body, event_key, step=JobStep.PLAN, *, video_indices=None):
+        """Keep a new job and its goal proposal in the same write transaction."""
+        existing = (db.execute("SELECT id, status FROM jobs WHERE event_key=?", (event_key,)).fetchone()
+                    if event_key is not None else None)
+        if existing:
+            if step == JobStep.DOWNLOAD and body.request and existing["status"] == "CANCELLED":
+                raise AgentError("invalid_state", msg("app_download_existing", job=existing["id"]))
+            return existing["id"]
+        job_id = self.check_sources(db, body.files)
+        if not job_id:
+            job_id = uuid.uuid4().hex
+            now = time.time()
+            db.execute("""INSERT INTO jobs
+                       (id, event_key, goal, body, status, step, next_run, created, updated)
+                       VALUES (?, ?, ?, ?, 'READY', ?, ?, ?, ?)""",
+                       (job_id, event_key, goal, encode(body.stored_record()), step, now, now, now))
+            file_records.save_sources(db, job_id, body.files, video_indices=video_indices)
+        return job_id
 
     def job_for_event(self, event_key):
         with self.connect() as db:
@@ -557,12 +580,15 @@ class Store:
             for job_id, item in rows:
                 yield job_id, json.loads(item)
 
-    def owns_seed(self, storage, path):
-        """An earlier episode in the same show may own the shared tvshow.nfo."""
+    def seed_owner(self, storage, path, stamp):
+        """A shared tvshow.nfo can outlive the episode that created it."""
+        if stamp is None:
+            return None
         with self.connect() as db:
-            return db.execute("""SELECT 1 FROM plans p JOIN memory m ON m.scope='seed:' || p.id || ':' || ?
-                                 WHERE p.kind='organization' AND p.status='applied' AND m.value='true'
-                                   AND json_extract(p.body, '$.storage')=? LIMIT 1""", (path, storage)).fetchone() is not None
+            row = db.execute("""SELECT m.scope FROM plans p JOIN memory m ON m.scope='seed:' || p.id || ':' || ?
+                                WHERE p.kind='organization' AND p.status IN ('applied','rolled_back') AND m.value=?
+                                  AND json_extract(p.body, '$.storage')=? LIMIT 1""", (path, encode(stamp), storage)).fetchone()
+            return row[0] if row else None
 
     def link_operations(self, sources, exclude_plan=None, *, with_times=False):
         """Only journaled attempts are evidence. A planned destination alone says nothing."""
@@ -594,7 +620,8 @@ class Store:
                     if valid and i not in states:
                         continue
                     state = states[i] if valid else "inconsistent"
-                    matches.append((plan, f"{i}:{state}", requested[root, path], json.loads(item), state, storage, job))
+                    operation = self._placed_record(db, plan, i, item, keep_source=True)
+                    matches.append((plan, f"{i}:{state}", requested[root, path], operation, state, storage, job))
             if with_times and matches:
                 plans = sorted({row[0] for row in matches})
                 times = {(plan, action): at for plan, action, at in db.execute("""
@@ -616,6 +643,15 @@ class Store:
                 SELECT a.ordinal FROM links a JOIN links b ON b.target=a.target AND b.seq>a.seq
                 WHERE a.plan=? AND a.state IN ('applying','applied','reverting')""", (plan_id, plan_id))}
 
+    @staticmethod
+    def _placed_record(db, plan, ordinal, raw, *, keep_source=False):
+        """The immutable plan describes the source. A copy has its own identity on disk."""
+        record = json.loads(raw)
+        if record["mode"] in {"copy", "move", "in_place"}:
+            receipt = MemoryReader(db).recall(f"transfer:{plan}:{ordinal}") or {}
+            record["target_fingerprint" if keep_source else "fingerprint"] = receipt.get("placed", [])[1:5]
+        return record
+
     def _applied_links(self, *, target=None, storage=None):
         with self.connect() as db:
             if storage is not None:
@@ -625,14 +661,14 @@ class Store:
             else:
                 condition, params = "", ()
             rows = db.execute(f"""
-                SELECT p.kind, json_extract(p.body, '$.storage'), f.item
+                SELECT p.kind, json_extract(p.body, '$.storage'), f.item, p.id, o.ordinal
                 FROM operations o JOIN plans p ON p.id=o.plan
                 JOIN plan_items f ON f.plan_id=o.plan AND f.part='link' AND f.ordinal=o.ordinal
                 WHERE p.kind IN ('organization','migration') AND p.status='applied'
                   AND o.state IN ('applied','preexisting') {condition}
                 ORDER BY o.rowid {"ASC" if storage is not None else "DESC"}""", params)
-            for kind, layout, raw in rows:
-                yield kind, layout, json.loads(raw)
+            for kind, layout, raw, plan, ordinal in rows:
+                yield kind, layout, self._placed_record(db, plan, ordinal, raw)
 
     def organized_items(self, target=None):
         """Pair each organized item with the latest applied link operation for its path."""
@@ -645,12 +681,19 @@ class Store:
             operation = latest.setdefault(name, record)
             if kind == "organization":
                 organized.add(name)
-                if record["fingerprint"] == operation["fingerprint"]:
+                if record["mode"] != "in_place" and record["fingerprint"] == operation["fingerprint"]:
                     yield record, operation, storage
 
     def managed_links(self, storage):
         """Latest recorded operation for each link on the current storage layout."""
-        return {item["target"]: item for _, _, item in self._applied_links(storage=storage)}
+        managed = {}
+        for _, _, item in self._applied_links(storage=storage):
+            if item["mode"] == "in_place":
+                source = managed.get(item["source"])
+                if source and source["fingerprint"] == item["fingerprint"]:
+                    managed.pop(item["source"])
+            managed[item["target"]] = item
+        return managed
 
     def upload_usage_records(self):
         with self.connect() as db:
@@ -665,11 +708,11 @@ class Store:
                     use.update(goal_id=goal, proposal_id=proposal)
                 yield use, json.loads(body).get("files", [])
 
-    def subtitle_proposals(self, plan_id):
+    def plan_proposals(self, plan_id):
         with self.connect() as db:
             return [dict(row) for row in db.execute("""
                 SELECT goal AS goal_id, id AS proposal_id FROM goal_proposals
-                WHERE kind='subtitles' AND json_extract(payload,'$.plan')=?""", (plan_id,))]
+                WHERE kind IN ('subtitles','conversion') AND json_extract(payload,'$.plan')=?""", (plan_id,))]
 
     def upload_reference_records(self, cutoff):
         """Yield persisted evidence from live work and every turn of recently active chats."""

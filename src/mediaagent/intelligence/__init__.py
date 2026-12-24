@@ -6,13 +6,13 @@ import math
 import re
 import time
 from contextlib import contextmanager
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
 from ..i18n import msg, CatalogSection
 from ..config.catalog import CHAT_DEFAULTS, MODEL_DEFAULTS, MODEL_PRESETS, MODEL_URLS, backend_selection, default_model_url, model_provider
-from ..integrations.http import HTTP, endpoint, secret
+from ..integrations.http import HTTP, contains_secret, endpoint, secret
 from ..integrations.probe_http import ProbeHTTP
 from ..errors import AgentError
 
@@ -134,6 +134,24 @@ def model_headers(provider, key):
     if provider == "anthropic":
         return {"x-api-key": key, "anthropic-version": "2023-06-01"}
     return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def check_model_output(value, key):
+    """Check decoded values before a reply is stored or any tool call is dispatched."""
+    if not key:
+        return
+    if isinstance(value, DecisionResult):
+        value = (value.question, value.mappings, value.session)
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            check_model_output(item, key)
+    elif isinstance(value, str) and contains_secret(value, [key], reject_unresolved=False):
+        # A short local key can occur inside ordinary words.
+        if len(key) >= 6 or any(re.search(rf"(?<!\w){re.escape(key)}(?!\w)", text)
+                                for text in (value, unquote_plus(value))):
+            raise AgentError("invalid_response", CONNECTION_MESSAGES["invalid_response"])
 
 
 def model_client(settings):
@@ -430,7 +448,8 @@ class Native:
             raise AgentError("decision_budget", msg("provider_context_budget"))
         messages = [{"role": "user", "content": context}]
         anthropic = self.provider == "anthropic"
-        headers = model_headers(self.provider, model_key(self.settings))
+        key = model_key(self.settings)
+        headers = model_headers(self.provider, key)
         if anthropic:
             tools = [{**{k: v for k, v in schema.items() if k != "parameters"},
                       "input_schema": schema["parameters"]} for schema in self.tools]
@@ -466,9 +485,14 @@ class Native:
                 message, uses, content = parse_tool_reply(response, anthropic)
                 if not uses:
                     reply = parse_response(content)
-                    return redact(reply) if redact else reply
+                    if redact:
+                        reply = redact(reply)
+                    check_model_output(reply, key)
+                    return reply
                 if final_decision or (instructions != INSTRUCTIONS and len(uses) > calls):
                     break
+                for _, name, arguments in uses:
+                    check_model_output((name, arguments), key)
                 results = [(call_id, self.call(name, args) if i < calls else '{"error":"decision_budget"}')
                            for i, (call_id, name, args) in enumerate(uses)]
                 calls = max(0, calls - len(uses))

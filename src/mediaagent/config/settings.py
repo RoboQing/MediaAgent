@@ -32,6 +32,7 @@ EXECUTIONS = ("apply", "dry_run")
 EVENTS = ("manual", "download_added", "download_completed", "file_changed", "scheduled", "goal")
 # Permissions an operator may grant through a reviewed setup proposal. Migration and download
 # submission stay in the configuration file.
+PLACEMENT_PERMISSIONS = {"hardlink": "create_links", "symlink": "create_links", "copy": "copy_files", "move": "move_files"}
 PROPOSABLE_PERMISSIONS = ("create_links", "copy_subtitles", "scrape_metadata", "refresh_plex", "auto_execute_tasks")
 
 
@@ -487,8 +488,12 @@ class Config:
             self.destinations = [*legacy_rules, *self.destinations]
         self.mode = self.automation.mode
         self.link_mode = self.data.get("library", {}).get("link_mode", "symlink")
-        if self.link_mode not in {"symlink", "hardlink"}:
+        self.metadata_mode = data.get("library", {}).get("metadata", "tmm")
+        if self.metadata_mode not in ("tmm", "builtin", "off"):
+            raise AgentError("configuration", msg("config_metadata"))
+        if not isinstance(self.link_mode, str) or self.link_mode not in PLACEMENT_PERMISSIONS:
             raise AgentError("configuration", msg("config_link_mode"))
+        self.placement_permission = PLACEMENT_PERMISSIONS[self.link_mode]
         # One metadata language for the whole library. MediaAgent uses it for TMDB lookups and
         # target names, and checks that the scraper wrote metadata in the same language.
         self.language = (self.data.get("library", {}).get("language")
@@ -510,6 +515,8 @@ class Config:
                     self.data.get("qbittorrent", {}), self.data.get("automation", {}),
                     self.data.get("intelligence", {}).get("routing", {}),
                     self.data.get("intelligence", {}).get("reviewer"), self.data.get("destinations", [])]
+        if self.metadata_mode != "tmm":
+            snapshot.append(self.metadata_mode)
         if "libraries" in data.get("library", {}):
             routes = {**self.layout, "libraries": [{k: v for k, v in row.items() if k != "plex_section"}
                                                    for row in self.layout["libraries"]]}

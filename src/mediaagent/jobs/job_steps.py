@@ -175,12 +175,14 @@ def next_plan_step(app, job, plan, *, retry=False, blocked=None, regenerate=Fals
         return replan
 
     policy = app._job_policy(job)
-    if partial and retry and job.status != JobStatus.NEEDS_APPROVAL:
+    # A reviewed move can be resumed by the operator only, even after a worker restart.
+    moves_source = any(item["mode"] in {"move", "in_place"} for item in plan["items"])
+    if partial and retry and job.status != JobStatus.NEEDS_APPROVAL and not moves_source:
         return Transition(JobStatus.READY, JobStep.APPLY, plan_id)
     if job.status == JobStatus.NEEDS_APPROVAL:
         return Transition(JobStatus.NEEDS_APPROVAL, JobStep.APPLY, plan_id)
     status = execution_status(app.config.mode, policy)
-    if job.task.review_required and status == JobStatus.READY:
+    if (job.task.review_required or moves_source) and status == JobStatus.READY:
         status = JobStatus.NEEDS_APPROVAL
     return Transition(status, JobStep.DONE if status == JobStatus.DRY_RUN else JobStep.APPLY, plan_id)
 
@@ -248,8 +250,10 @@ def scrape_deadline(settings, started):
 
 class ScrapeStep:
     def run(self, app, job):
+        if app.config.metadata_mode == "off":
+            return skip_step(app, job, JobStep.REFRESH, {"code": "metadata_off"})
         settings = app.config.data.get("tmm", {})
-        if not (settings.get("url") or settings.get("url_env") or settings.get("executable")):
+        if app.config.metadata_mode == "tmm" and not any(settings.get(k) for k in ("url", "url_env", "executable")):
             return skip_step(app, job, JobStep.REFRESH, {"code": "no_tmm"})
         started = job.scrape_wait_since if job.scrape_wait_since is not None else time.time()
         deadline = scrape_deadline(settings, started)
@@ -376,7 +380,7 @@ def failed_step(job, exc, app):
     plan_id = None if job.step == JobStep.PLAN and (details or {}).get("recognition_failed") else job.plan_id
     if retry and (retry.limit is None or attempts < retry.limit):
         delay = retry.fixed_delay or delay
-        if job.step == JobStep.SCRAPE and job.scrape_wait_since is not None:
+        if job.step == JobStep.SCRAPE and job.scrape_wait_since is not None and app.config.metadata_mode == "tmm":
             remaining = scrape_deadline(app.config.data.get("tmm", {}), job.scrape_wait_since) - time.time()
             details = {**(details or {}), "scrape_wait_since": job.scrape_wait_since}
             if remaining <= 0:

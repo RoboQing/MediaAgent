@@ -287,7 +287,7 @@ Subcommands include `approve`, `cancel`, `confirm`, `list`, `pending`, `remember
 
 #### `mediaagent jobs approve`
 
-Approve `NEEDS_APPROVAL` jobs individually. `NEEDS_INPUT` returns `invalid_state`. Pass one `--plan` per job in the same order to bind approval to specific plans. A changed plan returns `plan_changed` with the current ID.
+Approve `NEEDS_APPROVAL` jobs individually. For moves, use `jobs resume JOB_ID --approve --plan PLAN_ID`. `NEEDS_INPUT` returns `invalid_state`. Pass one `--plan` per job in the same order to bind approval to specific plans. A changed plan returns `plan_changed` with the current ID.
 
 | Argument | Form | Required | Values | Default |
 | --- | --- | --- | --- | --- |
@@ -324,7 +324,7 @@ Page through jobs or filter by `--status`.
 
 #### `mediaagent jobs pending`
 
-List `NEEDS_APPROVAL` and `NEEDS_INPUT` jobs. Review before using `jobs approve`. For missing information, supply `jobs resume --mappings` or fix scraping and run `jobs resume`.
+List `NEEDS_APPROVAL` and `NEEDS_INPUT` jobs. Review before using `jobs resume JOB_ID --approve --plan PLAN_ID`. For missing information, supply `jobs resume --mappings` or fix scraping and run `jobs resume`.
 
 | Argument | Form | Required | Values | Default |
 | --- | --- | --- | --- | --- |
@@ -497,6 +497,15 @@ Start the standard MCP service or the service scoped to authenticated goal sessi
 | --- | --- | --- | --- | --- |
 | `--transport` | Option | No | `stdio`, `http`, `goal-http` | `stdio` |
 
+### `mediaagent metadata`
+
+Preview NFO files and artwork for an organized video. Use --item with the library-relative video path and --digest to write one sample.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `--item` | Option | No |  |  |
+| `--digest` | Option | No |  |  |
+
 ### `mediaagent migrate`
 
 Plan a conversion of existing library links.
@@ -580,6 +589,15 @@ Run where a service reads a video to get a receipt with its path, size and sampl
 | --- | --- | --- | --- | --- |
 | `path` | Positional | Yes |  |  |
 
+### `mediaagent placement-options`
+
+Check placement options for a named --root and an optional --path relative to that source.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `--root` | Option | No |  |  |
+| `--path` | Option | No |  |  |
+
 ### `mediaagent plan`
 
 Build a plan from source files, filename rules and optional manual mappings.
@@ -622,6 +640,15 @@ Ask Plex to refresh the sections used by a plan.
 | Argument | Form | Required | Values | Default |
 | --- | --- | --- | --- | --- |
 | `plan_id` | Positional | Yes |  |  |
+
+### `mediaagent rename`
+
+Rename files in place. Repeat --file with a library-relative path and new filename. Preview first, then repeat with --digest.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `--file` | Repeatable option | Yes |  |  |
+| `--digest` | Option | No |  |  |
 
 ### `mediaagent rollback`
 

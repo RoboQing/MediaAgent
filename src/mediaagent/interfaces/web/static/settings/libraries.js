@@ -2,12 +2,12 @@ import { DraftReview, changedValues, equalValue, useDraftBase } from './draft-ba
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
 import { fieldLabels, libraryCopy, mediaServer, serverText, settingExamples, settingsCopy, t } from '../strings.js';
-import { Notice, TmdbLink } from '../ui.js';
+import { Notice, TmdbLink, settingsHref } from '../ui.js';
 import { SectionChoice } from './services.js';
 import { Language } from './language.js';
 import { FolderChoice } from './folder-browser.js';
 import { categoriesKey } from './policy.js';
-import { Feedback, Fields, useAction, useLoad } from './fields.js';
+import { Feedback, Fields, sourceNames, useAction, useLoad } from './fields.js';
 
 const compose = `services:
   mediaagent:
@@ -17,6 +17,7 @@ const compose = `services:
     volumes:
       - /volume1/data:/data`;
 function checksFor(checks, mode, root) {
+  if (!['hardlink', 'symlink'].includes(mode)) return [];
   return Object.entries(checks || {}).map(([name, check]) => {
     const hard = mode === 'hardlink';
     const failed = hard ? check.hardlink === 'different_mounts' : Object.values(check.symlink_in_consumer).includes('unreachable_source');
@@ -27,9 +28,48 @@ function checksFor(checks, mode, root) {
     return { name, failed, text: failed ? '✗ ' + cause : verified ? '✓ ' + (hard ? settingsCopy.hardlinkFolders : settingsCopy.symlinkFolders) : settingsCopy.folderCheckPending };
   });
 }
+function PlacementModes({ data, savedPath, mode, change, checks }) {
+  const copy = t('placementOptions');
+  const sources = sourceNames(data);
+  const [source, select] = useState('');
+  const [file, edit] = useState('');
+  const [request, inspect] = useState(null);
+  const root = sources.includes(source) ? source : sources[0];
+  const check = () => inspect(file ? { path: file } : {});
+  const query = useLoad(signal => savedPath && root
+    ? invoke('placement_options', { root, ...request }, signal)
+    : Promise.resolve(null), [savedPath, root, request, data.revision]);
+  const report = !query.loading && query.value?.root === root && query.value?.path === (request?.path ?? null) && query.value;
+  const selected = report?.options?.find(row => row.mode === mode);
+  const crossMount = Object.values(checks || {}).some(row => row.hardlink === 'different_mounts');
+  return html`<fieldset class="link-modes" data-key="library.link_mode" disabled=${data.settings['library.link_mode']?.locked}>
+    <legend>${fieldLabels['library.link_mode']}</legend>
+    ${['hardlink', 'symlink', 'copy', 'move'].map(key => {
+      const row = report?.options?.find(item => item.mode === key);
+      const unavailable = key === 'hardlink' && crossMount || row?.available === false;
+      return html`<label><input type="radio" name="link_mode" value=${key} checked=${mode === key}
+        disabled=${unavailable && mode !== key} onChange=${() => change({'library.link_mode': key})} />
+        <span>${t(key === 'symlink' ? 'softLink' : key)}<small>${libraryCopy.modeHelp[key] || copy[key]}</small>
+        ${row && html`<small>${root} · ${unavailable ? copy.unavailable : copy.available} · ${row.permitted ? copy.allowed : copy.denied}
+          ${row.reason && ' · ' + row.reason}</small>`}</span></label>`;
+    })}
+    ${selected && !selected.permitted && html`<p><a href=${settingsHref({ page: 'automation', field: 'permissions.' + selected.permission })}>${copy.permission}</a></p>`}
+    ${root && savedPath && html`<details><summary>${copy.title}</summary>
+      <label class="field">${t('downloadSource')}<select aria-label=${t('downloadSource')} value=${root}
+        onChange=${e => { select(e.target.value); edit(''); inspect(null); }}>
+        ${sources.map(name => html`<option value=${name}>${name}</option>`)}
+      </select></label>
+      <label class="field">${copy.path}<input value=${file} onInput=${e => { edit(e.target.value); inspect(null); }}
+        onKeyDown=${e => { if (e.key === 'Enter') { e.preventDefault(); check(); } }} /></label>
+      <button type="button" disabled=${query.loading} onClick=${check}>${copy.check}</button>
+      ${report?.path && html`<p role="status"><code>${root}/${report.path}</code></p>`}
+    </details>`}
+    <${Notice} message=${query.error} />
+  </fieldset>`;
+}
+
 export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits = {}, version, roots, leaveGuard, onSaved, onAdvanced }) {
   const kinds = { movie: t('movie'), tv: t('tv') };
-  const modes = { hardlink: t('hardlink'), symlink: t('softLink') };
   const langs = { 'zh-CN': t('simplifiedChinese'), 'zh-TW': t('traditionalChinese'), 'en-US': t('english'), 'ja-JP': t('japanese'), 'ko-KR': t('korean') };
   const saved = key => data.settings['library.' + key]?.value;
   const [draft, setDraft] = useState(null);
@@ -219,7 +259,7 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
     ${!guideStep && html`<section class="library-flow" aria-label=${t('fileFlow')}>
       <div><strong>${t('downloadFolder')}</strong><p>${Object.values(report?.link_checks || {}).map(c => html`<code>${c.source}</code>`)}</p>
       <small>${Object.keys(data.settings).some(k => k.startsWith('qbittorrent.')) ? t('completedQbit') : t('pickDownloads')}</small></div>
-      <div><strong>${modes[mode]} →</strong>${checkList()}</div><div><strong>${t('libraryRoot')}</strong><p>${path || t('noneSelected')}</p></div></section>`}
+      <div><strong>${t(mode === 'symlink' ? 'softLink' : mode)} →</strong>${checkList()}</div><div><strong>${t('libraryRoot')}</strong><p>${path || t('noneSelected')}</p></div></section>`}
     ${guideStep && html`<strong>${t('libraryRoot')}</strong><${FolderChoice} value=${path} caption=${!baseRoot ? t('chooseFolder') : t('change')} onChoose=${moveRoot} writable />`}
     <${Notice} message=${scan.error || feasibility.error || plex.error} />
     ${path && html`<section data-key="library.libraries"><h3>${guideStep ? t('chooseLibraries') : t('library')}</h3>
@@ -274,12 +314,8 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
       onChange=${e => change({ 'library.language': e.target.value, 'tmdb.language': e.target.value })}>
       ${!langs[lang] && html`<option value=${lang}>${lang}</option>`}${options(langs)}</select></label>
     ${path && html`<details><summary>${t('namingPreview')}</summary>${Object.keys(kinds).map(k => html`<p>${selected.find(r => r.name === defaults[k])?.folder}/${k === 'tv' ? t('sampleShow') : t('sampleMovie')}</p>`)}</details>`}
-    <fieldset class="link-modes" data-key="library.link_mode" disabled=${data.settings['library.link_mode']?.locked}>
-      <legend>${fieldLabels['library.link_mode']}</legend>
-      ${Object.entries(modes).map(([key, name]) => html`<label><input type="radio" name="link_mode" value=${key}
-        checked=${mode === key} onChange=${() => change({'library.link_mode': key})} />
-        <span>${name}<small>${libraryCopy.modeHelp[key]}</small></span></label>`)}
-    </fieldset>
+    <${PlacementModes} data=${data} mode=${mode} change=${change} checks=${linkReport?.link_checks}
+      savedPath=${path === baseRoot && path} />
     ${feasibility.loading ? html`<p role="status">${settingsCopy.checkFolders}</p>` : checkList()}
     <details><summary>${t('technicalDetails')}</summary><p>${settingsCopy.folderLayoutExample}</p><pre>${compose}</pre></details>
     ${!guideStep && html`<details><summary>${t('replaceDisk')}</summary><p>${t('newRootHint')}</p>

@@ -22,6 +22,7 @@ from .chat import ChatSessions, ChatWorkers
 from .goals import GoalService
 from .health import SCHEDULE, HealthService
 from .configuration import ConfigurationService
+from .placement import PlacementService
 from .categories import CategoryService
 from .corrections import CorrectionService
 from .naming import NamingService
@@ -81,7 +82,7 @@ FILE_INSPECTIONS = {"detect_plex_paths", "preview_ignore_rules", "preview_catego
 class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService,
               PlexPathService, QbitMappingService, MediaQueryService, DownloadService, PlanningService,
               CategoryService, CorrectionService, NamingService,
-              LibraryService, SubtitleService, UploadService, TaskService, WorkerService, GoalService,
+              LibraryService, PlacementService, SubtitleService, UploadService, TaskService, WorkerService, GoalService,
               OverviewService, HealthService):
     """Shared application entry point for the CLI, MCP, and internal workflows."""
 
@@ -106,7 +107,7 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
             return
         if self.settings_file.error and self.settings_file.fingerprint is None:
             raise configuration_error(self.settings_file.error)
-        self.executor = Executor(self.call_config, self.store, self.files)
+        self.executor = Executor(self.call_config, self.store, self.files, check_move=self._check_move)
         self.router = Router(self.call_config, lambda name, arguments: self.invoke(name, arguments, "planner"),
                              REGISTRY.schemas("planner"), record=self.store.record_model_usage)
 

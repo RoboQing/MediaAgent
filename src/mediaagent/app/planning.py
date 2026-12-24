@@ -572,6 +572,10 @@ class PlanningService:
         items = make_items(self.files, readable, resolved, self.config.link_mode, self.config.destinations,
                            existing, self.config.layout["libraries"], records, pairs, naming=self.config.naming,
                            classifications=classifications)
+        if self.config.link_mode == "move":
+            for item in items:
+                if self._download_source(item.root, item.source) or job and job.task.download:
+                    raise AgentError("permission_denied", msg("move_download"))
         selections = [{"root": refs[i]["root"], "path": refs[i]["path"], **selection}
                       for i, selection in classifications.items()]
         body = OrganizationBody(self.config.policy_version, self.config.storage_version, policy, ambiguous or None,

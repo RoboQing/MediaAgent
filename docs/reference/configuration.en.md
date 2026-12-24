@@ -35,7 +35,7 @@ See `config.example.toml` in the repository for an example.
 | `confirm` | Confirm the administrator password in the web app. The CLI displays a sensitive settings notice with `config set` |
 | `propose_only` | Submit a proposal for administrator approval |
 
-The `confirm` tier includes `permissions.migrate_links`, `permissions.submit_downloads`, `permissions.auto_execute_tasks`, `anidb.enabled` and editable credential references. Entering credentials, changing these keys, approving related proposals or undoing changes in the web app requires administrator password verification in the current session within the past five minutes. Signing out, session expiry and password changes or resets invalidate verification.
+The `confirm` tier includes `permissions.migrate_links`, `permissions.move_files`, `permissions.organize_in_place`, `permissions.submit_downloads`, `permissions.auto_execute_tasks`, `anidb.enabled` and editable credential references. Entering credentials, changing these keys, approving related proposals or undoing changes in the web app requires administrator password verification in the current session within the past five minutes. Signing out, session expiry and password changes or resets invalidate verification.
 
 Chat and MCP can propose sensitive changes. Use verified credential rotation or the relevant credential or proposal history to restore references in the web app. The general settings API blocks direct edits to credential references. A remote lock on any credential source for an instance locks all credential fields and sources for that instance. A local CLI proposal checks only the locked keys it modifies directly.
 
@@ -83,7 +83,8 @@ To choose a fixed language, save **Settings → System → Interface language** 
 | Key | Default | Meaning |
 |---|---|---|
 | `path` | — | Library folder |
-| `link_mode` | `"symlink"` | Library link type, `symlink` or `hardlink` |
+| `link_mode` | `"symlink"` | Choose `symlink`, `hardlink`, an independent `copy` or a manually approved `move` |
+| `metadata` | `"tmm"` | `builtin` writes TMDB metadata, `tmm` uses a configured tinyMediaManager instance, `off` skips metadata |
 | `language` | `[tmdb] language`, otherwise `en-US` | Metadata language for the library, for example `zh-CN`. Controls TMDB queries, destination names and checks against TMM's scraping language |
 | `seed_nfo` | `true` for a nonempty `[tmm]`, otherwise `false` | Create missing `movie.nfo` or `tvshow.nfo` files during linking, with title, year and verified TMDB ID. Existing NFO files are preserved |
 
@@ -229,10 +230,13 @@ All permissions are Boolean and default to `false`. The `consult` mode treats th
 
 | Key | Allows | Can a proposal enable it? |
 |---|---|---|
+| `copy_files` | Copy videos and matching subtitles | No |
+| `move_files` | Move local originals after individual approval | No |
+| `organize_in_place` | Rename reviewed files inside the same library folder | No |
 | `create_links` | Create and roll back library links | Yes |
 | `copy_subtitles` | Copy additional subtitles to the library | Yes |
-| `scrape_metadata` | Call TMM | Yes |
-| `refresh_plex` | Refresh Plex | Yes |
+| `scrape_metadata` | Write built-in TMDB metadata and artwork or request a TMM scrape | Yes |
+| `refresh_plex` | Refresh the connected Plex, Jellyfin or Emby library | Yes |
 | `migrate_links` | Change existing file link types | No |
 | `submit_downloads` | Add authorized resources to the downloader | No |
 | `auto_execute_tasks` | Allow a goal to override effective trigger defaults with `auto` plus `apply` in `managed` or `autonomous` mode | Yes |

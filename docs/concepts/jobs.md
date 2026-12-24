@@ -19,13 +19,13 @@ flowchart LR
 | `download_wait` | 未完成时至少等 30 秒，再由后续轮次检查，完成后按文件清单进入 `plan` | `submit_downloads` |
 | `added_wait` | 由 `download_added` 规则创建的任务，等待该种子下载完成后进入 `plan` | — |
 | `plan` | 识别文件、核验身份、生成整理计划，并去掉与库中已有内容冲突的条目 | — |
-| `apply` | 按计划在媒体库中建链，并按配置补写缺少的作品种子 NFO | `create_links` |
-| `scrape` | 提交 TMM 更新和刮削，核对 NFO 与已核实的身份一致 | `scrape_metadata` |
-| `refresh` | 刷新 Plex 中对应类型的媒体库 | `refresh_plex` |
-| `verify` | 确认 Plex 已按路径和 TMDB GUID 收录全部条目 | — |
+| `apply` | 按计划建链、复制或移动文件。移动需要逐次批准 | 对应的 `create_links`、`copy_files` 或 `move_files` |
+| `scrape` | 用内置 TMDB 写入资料或请求 TMM，核对 NFO 与作品身份 | `scrape_metadata` |
+| `refresh` | 刷新 Plex、Jellyfin 或 Emby 中对应的子库 | `refresh_plex` |
+| `verify` | 核对媒体服务器收录的路径和 TMDB 编号 | — |
 | `done` | 结束 | — |
 
-未配置 TMM 时，任务跳过刮削。未配置 Plex 时，任务跳过刷新和收录核验。网页任务详情和 `jobs status` 的 `body.step_notes` 会记录跳过原因，其余步骤照常执行。
+选择「不刮削」，或选用 TMM 但未连接时，任务跳过刮削。内置 TMDB 可以独立写入资料。未配置媒体服务器时，任务跳过刷新和收录核验。网页任务详情和 `jobs status` 的 `body.step_notes` 会记录跳过原因，其余步骤照常执行。
 
 已完成的下载通知、扫描和手动整理从 `plan` 开始。刚添加的下载从 `added_wait` 开始，授权下载从 `download` 开始。
 
@@ -122,7 +122,7 @@ stateDiagram-v2
 | `mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings FILE --preview-review` | 预览整批修正，取得预览版本 |
 | `mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings FILE --review-token TOKEN` | 保存核对过的修正。需要同时整理时，加 `--approve` |
 | `mediaagent jobs resume JOB_ID` | 让 `NEEDS_INPUT`、`WAITING_EVENT` 或 `FAILED` 的任务从当前步骤重新执行 |
-| `mediaagent jobs approve JOB_ID...` | 逐个批准 `NEEDS_APPROVAL` 任务，`NEEDS_INPUT` 项返回 `invalid_state` |
+| `mediaagent jobs approve JOB_ID...` | 批量批准普通待审任务。移动请逐个使用上面的 `jobs resume` 命令。`NEEDS_INPUT` 项返回 `invalid_state` |
 | `mediaagent jobs cancel JOB_ID` | 取消任务（已完成或已预演的任务不能取消） |
 
 `consult` 模式下不能创建、取消或继续任务。

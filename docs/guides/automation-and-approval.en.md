@@ -33,7 +33,7 @@ Choose an approval mode and save it.
 
 **Manual review** leaves a pending job. It keeps those source files reserved so you can return tomorrow to make changes. To abandon it, open the original job and cancel it.
 
-For a live run, make sure **Advanced → Allowed actions** permits creating links in the library. Saving the recommended options during setup enables this permission. If you connected tinyMediaManager (TMM) or Plex, also check the actions for writing posters and metadata and requesting a Plex refresh. A disabled permission on a connected service can stop a job after links have been created.
+For a live run, enable the permission for the selected method under **Advanced → Allowed actions**. Choose **Create links in the library** or **Copy videos and subtitles to the library** as appropriate. Moving originals needs its own permission and individual approval. Check the metadata permission for built-in TMDB or TMM and the refresh permission for Plex, Jellyfin or Emby.
 
 A warning about separate rules means matching downloads may use other approval or execution modes. To apply your choices consistently, use the option to make these rules follow the selected settings, then save.
 
@@ -114,7 +114,7 @@ If you point a source at a new location, check its rules first. Saved rules foll
 ### When to review a fresh plan
 
 - To apply one preview, leave **Preview only** selected. Open the original job and choose to organize with this plan. Check the new plan, then confirm and organize. Future jobs still use preview.
-- After changes to permissions, folders or modes, check **Settings → Automation**. In job details, regenerate the plan using the current settings. To review every plan first, save **Manual review** before you regenerate.
+- After changes to permissions, folders or modes, check **Settings → Automation**. In job details, regenerate the plan using the current settings. Replanning keeps previews read-only and honors manual review requested for that job. To organize a preview, choose to run that plan for real and review it before approving.
 - For a new default destination, select a library of the same type in **Settings → Libraries**, make it the default and save the library settings. Existing files stay in place.
 
 ## Organize remaining files
@@ -215,7 +215,7 @@ mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings mapping.json --re
 
 Omit `--approve` to save just the correction. Run `mediaagent jobs show JOB_ID` again to see the latest plan. After `plan_changed`, check and preview again. The earlier `--preview` option still previews a single match.
 
-To skip a file use `[{"index":0,"ignore":true}]`. To restore it use `[{"index":0,"ignore":false}]`. Indices start at zero. For a file marked `source_changed`, check the new file and include the latest `source_revision`. See [Identification and verification](../concepts/recognition.en.md).
+To skip a file keep its source and revision, for example `[{"index":0,"source":{"root":"downloads","path":"Dune.mkv"},"source_revision":"SOURCE_REVISION","ignore":true}]`. To restore it, set `ignore` to `false`. Indices start at zero. For a file marked `source_changed`, check the new file and include the latest `source_revision`. See [Identification and verification](../concepts/recognition.en.md).
 
 </details>
 

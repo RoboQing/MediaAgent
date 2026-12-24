@@ -8,10 +8,41 @@ from ...errors import AgentError
 from ...i18n import msg
 from ...domain import MEDIA, VIDEO
 from ...paths.topology import absolute
+from ..http import contains_secret
 
 
 # Login can issue a second request before the caller gets the adapter back.
 LOGIN_STOP = ContextVar("qbit_login_stop", default=None)
+
+
+def session_secrets(adapter):
+    return tuple(adapter.session_secrets()) if hasattr(adapter, "session_secrets") else ()
+
+
+def torrent_digest(value, secrets):
+    if isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", value):
+        if not contains_secret(value, secrets, reject_unresolved=False):
+            return value
+    return None
+
+
+def download_files(adapter, torrent, previous):
+    """Reject a reflected credential before using names for display, policy or storage."""
+    # Either response can rotate the cookie. Include all sessions used by the two reads.
+    before = session_secrets(adapter)
+    files = adapter.files(torrent["hash"])
+    if not isinstance(files, list):
+        raise AgentError("invalid_download_data", msg("app_torrent_files"))
+    secrets = (*previous, *before, *session_secrets(adapter))
+    for key in ("name", "tags", "category", "save_path"):
+        value = torrent.get(key)
+        if isinstance(value, str) and contains_secret(value, secrets, reject_unresolved=False):
+            raise AgentError("invalid_download_data", msg("invalid_torrents"))
+    for entry in files:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and contains_secret(name, secrets, reject_unresolved=False):
+            raise AgentError("invalid_download_data", msg("provider_torrent_name"))
+    return files
 
 
 def ready(torrent):
@@ -90,7 +121,9 @@ class Downloads:
         query = {"filter": "completed"}
         if torrent_hash:
             query["hashes"] = torrent_hash
+        previous = session_secrets(self)
         torrents = self.torrents(**query)
+        secrets = (*previous, *session_secrets(self))
         if not isinstance(torrents, list):
             raise AgentError("invalid_download_data", msg("invalid_torrents"))
         for torrent in torrents:
@@ -99,24 +132,25 @@ class Downloads:
                 continue
             if not ready(torrent):
                 continue
+            digest = torrent_digest(torrent.get("hash"), secrets)
             try:
-                event = self._completion_event(torrent)
+                if not digest:
+                    raise AgentError("invalid_download_data", msg("app_torrent_hash"))
+                event = self._completion_event(torrent, secrets)
             except (AgentError, OSError, ValueError, KeyError, TypeError) as exc:
                 if torrent_hash:
                     raise
-                yield {"hash": torrent.get("hash"), "error": getattr(exc, "code", "invalid_download_data")}
+                yield {"hash": digest, "error": getattr(exc, "code", "invalid_download_data")}
                 continue
             if event:
                 yield event
 
-    def _completion_event(self, torrent):
-        if not isinstance(torrent.get("hash"), str) or not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", torrent["hash"]):
-            raise AgentError("invalid_download_data", msg("app_torrent_hash"))
-        if not isinstance(torrent.get("tags", ""), str) or not isinstance(torrent.get("name"), str):
+    def _completion_event(self, torrent, secrets):
+        added = torrent.get("added_on", 0)
+        if (not isinstance(torrent.get("name"), str) or not isinstance(torrent.get("tags", ""), str)
+                or not isinstance(torrent.get("category", ""), str) or type(added) is not int or added < 0):
             raise AgentError("invalid_download_data", msg("provider_torrent_tags"))
-        files = self.files(torrent["hash"])
-        if not isinstance(files, list):
-            raise AgentError("invalid_download_data", msg("app_torrent_files"))
+        files = download_files(self, torrent, secrets)
         entries = []
         reported_paths = {}
         for index, file in enumerate(files):

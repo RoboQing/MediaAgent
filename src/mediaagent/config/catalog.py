@@ -17,9 +17,9 @@ LIBRARY_MESSAGES = CatalogSection("libraryMessages")
 
 
 DEPLOYMENT = frozenset({"state", "web", "mcp", "goal_mcp", "goals", "pathspace"})
-PERMISSIONS = ("create_links", "migrate_links", "copy_subtitles", "scrape_metadata", "refresh_plex",
+PERMISSIONS = ("create_links", "migrate_links", "copy_files", "move_files", "organize_in_place", "copy_subtitles", "scrape_metadata", "refresh_plex",
                "submit_downloads", "auto_execute_tasks")
-HIGH_RISK = {"migrate_links", "submit_downloads", "auto_execute_tasks"}
+HIGH_RISK = {"migrate_links", "move_files", "organize_in_place", "submit_downloads", "auto_execute_tasks"}
 
 
 @dataclass(frozen=True)
@@ -155,7 +155,7 @@ register("mount_markers", "*", tier="verified")
 register("library", "path", tier="verified")
 register("library", "libraries exceptions", list)
 register("library.defaults", "movie tv")
-register("library", "language link_mode")
+register("library", "language link_mode metadata")
 register("library", "seed_nfo", bool)
 register("recognition", "verify")
 register("anidb", "enabled", bool, tier="confirm")

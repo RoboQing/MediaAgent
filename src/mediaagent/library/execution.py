@@ -12,9 +12,10 @@ from ..errors import AgentError, HardlinkCrossMount
 from ..paths import topology
 from ..domain import VIDEO, LinkItem, LinkPlan, Placement, valid_journal
 from .duplicates import validate_additions
-from .files import fingerprint
+from .files import TRANSFER_PERMISSIONS, fingerprint, media_files, reparse
+from .transfers import Transfer
 from .subtitles import MAX_SUBTITLE, TEXT, language as subtitle_language
-from .operations import ConvertLink, Link, Safety, WriteSidecar, flush_directory
+from .operations import ConvertLink, Link, Safety, WriteSidecar, directory_id, entry_id, flush_directory
 
 
 def seed_location(item):
@@ -27,13 +28,36 @@ def seed_location(item):
     return target.parent / "movie.nfo" if len(target.parts) >= 2 else None
 
 
+def seed_stamp(path):
+    """The content alone cannot distinguish our seed from a replacement."""
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and not reparse(info) and info.st_ino and info.st_nlink == 1:
+            return entry_id(info)
+    except OSError:
+        pass
+    return None
+
+
 class Executor:
-    def __init__(self, config, store, files):
+    def __init__(self, config, store, files, *, check_move=None):
         self.config, self.store, self.files = config, store, files
+        self.check_move = check_move
+
+    def _library(self, plan, *, remember=False):
+        library = self.files.root("library")
+        key = f"volume:{plan.id}"
+        identity = directory_id(library)
+        previous = self.store.recall(key)
+        if previous is not None and identity != previous:
+            raise AgentError("storage_unavailable", msg("fs_transfer_directory"))
+        if previous is None and remember:
+            self.store.remember(key, identity)
+        return library
 
     def seeding(self):
         """Seed NFOs when TMM scrapes the library, unless library.seed_nfo says otherwise."""
-        return self.config.seed_nfo
+        return self.config.metadata_mode == "tmm" and self.config.seed_nfo
 
     def seed_identity(self, plan):
         """Hand each newly linked work's verified TMDB id to the scraper; never touch existing NFOs."""
@@ -55,7 +79,8 @@ class Executor:
                 continue
             operation = WriteSidecar(path, seed_nfo(item["type"], item["tmdb_id"], item["title"], item["year"]))
             if operation.apply():
-                self.store.remember(f"seed:{plan['id']}:{location.as_posix()}", True)
+                if stamp := seed_stamp(path):
+                    self.store.remember(f"seed:{plan['id']}:{location.as_posix()}", stamp)
                 written.append(location.as_posix())
         return written
 
@@ -63,32 +88,45 @@ class Executor:
         if plan["kind"] != "organization":
             return
         library = self.files.root("library")
+        targets = {library / item["target"] for item in plan["items"]}
         seen = set()
         for item in plan["items"]:
             location = seed_location(item)
             if location is None or location in seen:
                 continue
-            path = self.files.path(library, location.as_posix())
-            if self.store.recall(f"seed:{plan['id']}:{location.as_posix()}"):
+            seen.add(location)
+            if proof := self.store.recall(f"seed:{plan['id']}:{location.as_posix()}"):
+                path = self.files.path(library, location.as_posix())
                 expected = seed_nfo(item["type"], item["tmdb_id"], item["title"], item["year"])
-                operation = WriteSidecar(path, expected)
-                seen.add(location)
-                yield operation
+                yield WriteSidecar(path, expected), proof, targets
+
+    @staticmethod
+    def _transfer_mode(plan):
+        modes = {item.mode for item in plan.items}
+        if not modes.intersection(TRANSFER_PERMISSIONS):
+            return None
+        if plan.kind != "organization" or len(modes) != 1:
+            raise AgentError("invalid_arguments", msg("fs_link_mode"))
+        return next(iter(modes))
 
     def authorize(self, plan, rollback=False):
         self.check_configuration()
         if plan.kind not in {"migration", "organization"}:
             raise AgentError("invalid_state", msg("fs_link_plan"))
-        self.config.require("migrate_links" if plan.kind == "migration" else "create_links")
+        mode = self._transfer_mode(plan)
+        self.config.require(TRANSFER_PERMISSIONS[mode] if mode else
+                            "migrate_links" if plan.kind == "migration" else "create_links")
         if rollback and plan.body.storage != self.config.storage_version:
             raise AgentError("storage_changed", msg("fs_restore_storage"))
         if not rollback and plan.body.policy != self.config.policy_version:
             raise AgentError("policy_changed", msg("fs_current_config"))
 
-    def check_configuration(self):
+    def check_configuration(self, *, integration=False):
         observed = self.store.recall(SNAPSHOT) or {}
+        # Endpoint and credential settings can change without invalidating a placement plan.
         if (self.config.fingerprint and observed.get("path") == str(self.config.filename)
-                and observed.get("execution") != self.config.observed_execution):
+                and (observed.get("execution") != self.config.observed_execution
+                     or integration and observed.get("hash") != self.config.fingerprint[2])):
             raise AgentError("configuration_changed", msg("fs_reload_config"))
 
     def subtitle_preview(self, plan):
@@ -201,6 +239,9 @@ class Executor:
         return ConvertLink(original, desired, f"{plan.id}-{ordinal}")
 
     def inspect(self, plan, ordinal, item):
+        if item.mode in TRANSFER_PERMISSIONS:
+            operation = Transfer(self, plan, ordinal)
+            return operation, operation.inspect()
         operation = self.operation(plan, ordinal, item)
         state = plan.operations.get(ordinal)
         if isinstance(operation, ConvertLink):
@@ -248,9 +289,14 @@ class Executor:
 
     def validate(self, plan, preview=False, full_scan=False, *, listing=None):
         plan = self.link_plan(plan)
+        mode = self._transfer_mode(plan)
+        if mode in {"move", "in_place"} and len({item.fingerprint[:2] for item in plan.items}) != len(plan.items):
+            raise AgentError("source_changed", msg("fs_transfer_linked"))
         if plan.status in {"rolling_back", "rolled_back"}:
             raise AgentError("invalid_state", msg("fs_rolling_back"))
-        library = self.files.root("library") if plan.items else None
+        library = None
+        if plan.items:
+            library = self._library(plan) if plan.status == "applied" else self.files.root("library")
         if not valid_journal(plan.status, len(plan.items), plan.operations):
             raise AgentError("target_changed", msg("fs_link_journal"))
         for ref in plan.ignored_sources:
@@ -266,7 +312,8 @@ class Executor:
         keys = set()
         videos, additions = [], []
         conflicts = {}
-        sources = [(item.root, item.source) for item in plan.items] if plan.kind == "organization" else []
+        sources = [(item.root, item.source) for item in plan.items
+                   if plan.kind == "organization" and mode != "in_place"]
         prior = self.placements(sources, exclude_plan=plan.id)
         mount_warning = None
         mounts = topology.local_mounts() if any(item.mode == "hardlink" for item in plan.items) else []
@@ -297,7 +344,7 @@ class Executor:
                 if not preview:
                     raise
                 mount_warning = mount_warning or {"code": exc.code, "message": str(exc)}
-            if plan.kind == "organization" and target.suffix.lower() in VIDEO:
+            if plan.kind == "organization" and mode != "in_place" and target.suffix.lower() in VIDEO:
                 videos.append((item.record(), target))
                 if not desired:
                     additions.append((item.record(), target))
@@ -329,11 +376,39 @@ class Executor:
                            plan.status == "applying" and owner == job_id):
             raise AgentError("plan_changed", msg("execution_changed"))
         self.authorize(plan)
+        mode = self._transfer_mode(plan)
         if automatic and (self.config.mode not in {"managed", "autonomous"}
-                          or plan.kind == "migration"):
+                          or mode in {"move", "in_place"} or plan.kind == "migration"):
             raise AgentError("permission_denied", msg("fs_explicit_apply"))
         self.validate(plan)
+        if mode and plan.status == "applied":
+            return record
+        if self.check_move and mode in {"move", "in_place"}:
+            for item in plan.items:
+                self.check_move(item)
+        self._library(plan, remember=plan.status == "ready")
         self.store.mark(plan_id, "applying", executing_job=job_id)
+        if mode:
+            staged = []
+            for ordinal in range(len(plan.items)):
+                if plan.operations.get(ordinal) == "applied":
+                    continue
+                operation = Transfer(self, plan, ordinal)
+                self.store.mark(plan_id, "applying", ordinal)
+                operation.stage()
+                if mode == "in_place":
+                    # Free all original names before publishing a swap or case-only rename.
+                    staged.append(operation)
+                else:
+                    operation.publish()
+                    self.store.mark(plan_id, "applied", ordinal)
+            for operation in staged:
+                operation.publish()
+                self.store.mark(plan_id, "applied", operation.ordinal)
+            if mode != "in_place":
+                self.seed_identity(record)
+            self.store.mark(plan_id, "applied")
+            return self.store.plan(plan_id)
         for ordinal, item in enumerate(plan.items):
             operation, desired = self.inspect(plan, ordinal, item)
             state = plan.operations.get(ordinal)
@@ -346,10 +421,19 @@ class Executor:
             self.store.mark(plan_id, "applying", ordinal)
             if isinstance(operation, Link):
                 operation = self.operation(plan, ordinal, item, create=True)
-            operation.apply()
+            created = operation.apply()
             self.files.source(item)
             if not operation.verify():
                 raise AgentError("verification_failed", msg("fs_link_verification", target=item.target))
+            if isinstance(operation, Link):
+                if created is False:
+                    self.store.mark(plan_id, "preexisting", ordinal)
+                    continue
+                target = operation.target
+                info = target.lstat()
+                self.store.remember(f"link:{plan_id}:{ordinal}", {
+                    "parent": directory_id(target.parent), "entry": entry_id(info),
+                    "links": info.st_nlink, "directory": entry_id(target.parent.lstat())})
             self.store.mark(plan_id, "applied", ordinal)
         self.seed_identity(record)
         self.store.mark(plan_id, "applied")
@@ -362,10 +446,20 @@ class Executor:
             link = LinkItem.from_record(item)
             library = self.files.root("library")
             if state == "reverted":
-                if self.files.organized_link_matches(library, link) is None:
+                if link.mode == "in_place" or self.files.organized_link_matches(library, link) is None:
                     return "absent"
-            elif self.files.organized_link_matches(library, link, self.files.source(link)):
-                return "placed"
+            else:
+                source = None
+                if link.mode == "move":
+                    original = self.files.path(self.files.root(link.root), link.source)
+                    if os.path.lexists(original):
+                        return "uncertain"
+                elif link.mode != "in_place":
+                    source = self.files.source(link)
+                if link.mode in TRANSFER_PERMISSIONS:
+                    link = replace(link, fingerprint=tuple(item["target_fingerprint"]))
+                if self.files.organized_link_matches(library, link, source):
+                    return "placed"
         except (AgentError, OSError, KeyError):
             pass
         return "uncertain"
@@ -411,7 +505,7 @@ class Executor:
             return None
         if not link.verify():
             return None
-        identity = ":".join(map(str, [info.st_mode, *fingerprint(info)]))
+        identity = ":".join(map(str, entry_id(info)))
         return {"path": path, "kind": kind, "identity": identity}
 
     def _rollback_entries(self, library, operation, state):
@@ -435,26 +529,53 @@ class Executor:
     def _rollback_work(self, record, plan, superseded):
         if plan.status == "rolled_back":
             return
-        for seed in self.rollback_seeds(record):
-            yield None, None, seed
+        retained = {seed_location(record["items"][i]) for i in superseded}
+        for seed, proof, targets in self.rollback_seeds(record):
+            if seed.target.relative_to(self.config.library) not in retained:
+                yield None, None, (seed, proof, targets)
         for ordinal, state in sorted(plan.operations.items(), reverse=True):
             if state in {"applying", "applied", "reverting"} and ordinal not in superseded:
                 yield ordinal, state, plan.items[ordinal]
 
     def _inspect_rollback(self, library, plan, ordinal, state, item):
+        self._library(plan)
         if ordinal is None:
-            operation = item  # Seed sidecar.
+            operation, proof, targets = item
+            self.files.path(library, operation.target.relative_to(library).as_posix())
+            if seed_stamp(operation.target) != proof:
+                return operation, []
+            # Another batch or a manual addition can share this show's or film's NFO.
+            try:
+                if any(path not in targets and path.suffix.lower() in VIDEO
+                       for path, _ in media_files(operation.target.parent)):
+                    return operation, []
+            except (OSError, AgentError):
+                return operation, []
         else:
+            if item.mode in TRANSFER_PERMISSIONS:
+                operation = Transfer(self, plan, ordinal)
+                return operation, operation.undo_entries(state)
             if plan.kind == "organization" and state == "applying":
                 # Intent alone does not prove this plan created the link.
                 return None, []
-            if plan.kind == "organization" and state == "reverting":
+            if plan.kind == "organization":
                 target = self.files.path(library, item.target)
+                proof = self.store.recall(f"link:{plan.id}:{ordinal}")
+                if proof and directory_id(target.parent) != proof.get("parent"):
+                    raise AgentError("storage_unavailable", msg("fs_transfer_directory"))
                 try:
-                    target.lstat()
+                    info = target.lstat()
                 except FileNotFoundError:
-                    # Keep the absence in the snapshot for the final recheck.
-                    return None, []
+                    if state == "reverting" and (proof or target.parent.is_dir()):
+                        return None, []
+                else:
+                    if proof and entry_id(info) != proof.get("entry"):
+                        # Another link elsewhere changes ctime without touching this directory.
+                        added_alias = (item.mode == "hardlink" and entry_id(info)[:-1] == proof.get("entry", [])[:-1]
+                                       and info.st_nlink > proof.get("links", info.st_nlink)
+                                       and entry_id(target.parent.lstat()) == proof.get("directory"))
+                        if not added_alias:
+                            raise AgentError("target_changed", msg("fs_rollback_target", target=item.target))
             operation = self.operation(plan, ordinal, item)
         return operation, self._rollback_entries(library, operation, state)
 
@@ -465,10 +586,9 @@ class Executor:
         confirmed = self.store.recall(confirmation)
         if confirmed is not None:
             return confirmed
-        # Legacy journals have no preview identities. An applied hardlink can still be
-        # identified by the verified source inode. Other targets require a fresh preview.
-        return {entry["path"]: entry for _, state, _, operation, entries in work
+        return {entry["path"]: entry for ordinal, state, _, operation, entries in work
                 if state in {"applied", "reverting"} and isinstance(operation, Link) and operation.mode == "hardlink"
+                and self.store.recall(f"link:{plan.id}:{ordinal}")
                 for entry in entries}
 
     def rollback(self, plan_id, expected_digest=None, *, preview=False, job_id=None, resume=False):
@@ -479,12 +599,14 @@ class Executor:
             if job_id is not None and (plan.executing_job != job_id or
                     self.store.job(job_id)["status"] in {"DRY_RUN", "CANCELLED"}):
                 raise AgentError("invalid_state", msg("fs_rollback_owner"))
-            library = self.files.root("library")
+            library = self._library(plan)
             changed = AgentError("rollback_changed", msg("fs_rollback_changed"))
             if not valid_journal(plan.status, len(plan.items), plan.operations):
                 raise changed
             try:
                 superseded = self.store.later_link_targets(plan.id)
+                if superseded and self._transfer_mode(plan):
+                    raise changed
                 work = [(ordinal, state, item, *self._inspect_rollback(library, plan, ordinal, state, item))
                         for ordinal, state, item in self._rollback_work(record, plan, superseded)]
             except (AgentError, FileNotFoundError) as exc:
@@ -510,6 +632,10 @@ class Executor:
                 return record
 
             def check(ordinal, state, item, entries):
+                if ordinal is not None and plan.kind == "organization" and state != "applying":
+                    if (item.mode not in TRANSFER_PERMISSIONS and not self.store.recall(f"link:{plan_id}:{ordinal}")
+                            or ordinal in self.store.later_link_targets(plan_id)):
+                        raise changed
                 try:
                     _, current = self._inspect_rollback(library, plan, ordinal, state, item)
                 except (AgentError, FileNotFoundError) as exc:
@@ -526,13 +652,23 @@ class Executor:
             for ordinal in superseded:
                 self.store.mark(plan_id, "preexisting", ordinal)
             for ordinal, state, item, operation, entries in work:
-                if ordinal is not None and entries:
+                if isinstance(operation, Transfer) and operation.mode == "in_place" and entries:
+                    self.store.mark(plan_id, "reverting", ordinal)
+                    check(ordinal, state, item, entries)
+                    operation.stage_undo(entries[0])
+            for ordinal, state, item, operation, entries in work:
+                staged = isinstance(operation, Transfer) and operation.mode == "in_place"
+                if ordinal is not None and entries and not staged:
                     self.store.mark(plan_id, "reverting", ordinal)
                 check(ordinal, state, item, entries)
                 if entries:
                     # As in v0.2, a separate program can replace a file between the final
                     # identity check and unlink/replace. The store lock serializes MediaAgent.
-                    if entries[0]["kind"] == "restore":
+                    if isinstance(operation, Transfer):
+                        if not staged:
+                            operation.stage_undo(entries[0])
+                        operation.undo(entries[0])
+                    elif entries[0]["kind"] == "restore":
                         recovery = operation.reverse.recovery
                         if len(entries) == 1:
                             try:
@@ -551,7 +687,9 @@ class Executor:
                         target.unlink()
                         flush_directory(target.parent)
                 if ordinal is not None:
+                    self._library(plan)
                     self.store.mark(plan_id, "reverted", ordinal)
+            self._library(plan)
             self.store.mark(plan_id, "rolled_back")
             self.store.remember_many([], forget=[confirmation])
         return self.store.plan(plan_id)

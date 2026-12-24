@@ -87,8 +87,9 @@ Standard MCP clients can cancel jobs. For goal MCP tools, see [AI backends and h
 ## High-impact actions and approval
 
 - **Overwriting, replacing and deleting library files** require human approval in every mode, including link conversion and migration. Automatic linking can add missing seed NFO files. Replacing links needs administrator approval. Existing library migrations always require review.
-- **Source files stay intact.** With symbolic links, download and archive sources can use separate read-only mounts. Hard links require a shared writable mount, but MediaAgent still limits media writes to the library folder. Conversion and rollback depend on unchanged originals.
-- **Existing files are preserved.** MediaAgent keeps existing NFO files. An existing subtitle with the same name and different content stops the subtitle plan.
+- **Choose a link or copy to keep the original.** Symbolic links and copies allow a read-only source. Hard links need a common writable mount. Editing file contents affects both names. Link conversion and rollback depend on unchanged originals.
+- **Moving removes files from the source.** [Moves and in-place renames](../guides/placement.en.md) each need permission and approval for every job. You can move only self-managed files. Renaming affects the selected files in their existing library folders.
+- **Keep your own metadata.** Built-in scraping can complete an unchanged placeholder NFO created by MediaAgent. Undo keeps show metadata shared with other batches. A subtitle with the same name and different content stops the subtitle plan and stays in place.
 - **Preview checks the plan only.** Even with approval, `dry_run` organization creates no links and performs no scraping or library refresh. Direct [authorized download submissions](../guides/authorized-downloads.en.md) can still add torrents to the downloader.
 - **Plans are bound to settings.** A plan records its policy version. Changes to permissions, storage or automation can require a new plan. The executor checks the plan and existing files again while holding the execution lock before applying.
 - **Rollback checks every destination first.** Changes since creation stop rollback with `target_changed`.

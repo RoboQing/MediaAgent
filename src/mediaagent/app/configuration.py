@@ -435,7 +435,7 @@ class ConfigurationService:
                 mode = preset["approval"] if preset["execution"] == "apply" else "dry_run"
                 choices[key] = {"settings": preset, "label": SETTINGS_CATALOG["downloadFiles"]["modes"][mode],
                                 "meaning": SETTINGS_CATALOG["approvalHelp"][mode],
-                                "requires": ["create_links"] if mode != "dry_run" else []}
+                                "requires": [self.config.placement_permission] if mode != "dry_run" else []}
             add("choices", choices)
         dependencies = {"automation.sync_downloads": "qbittorrent", "library.libraries": "plex",
                         "permissions.refresh_plex": "plex", "permissions.scrape_metadata": "tmm"}
@@ -768,8 +768,11 @@ class ConfigurationService:
         for index, row in enumerate(check["triggers"], 1):
             lines.append(REVIEW["trigger"].format(index=index, approval=REVIEW["approval"][row["approval"] or "default"],
                                                   execution=REVIEW["execution"][row["execution"] or "default"]))
-        if not check["permissions"]["create_links"]:
-            lines.append(REVIEW["linksOff"])
+        if not candidate.permissions.get(candidate.placement_permission):
+            if candidate.placement_permission == "create_links":
+                lines.append(REVIEW["linksOff"])
+            else:
+                lines.append(REVIEW["denied"].format(action=SETTINGS_CATALOG["fieldLabels"][candidate.placement_permission]))
         for kind, permission in (("tmm", "scrape_metadata"), ("plex", "refresh_plex")):
             service = candidate.data.get(kind, {})
             if (service.get("url") or service.get("url_env") or service.get("executable")) and not check["permissions"][permission]:

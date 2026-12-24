@@ -5,7 +5,6 @@ ConfigurationService, refs() from PlanningService, _task_policy() and get_job_st
 the plan, subtitle and download methods that approved goal proposals call.
 """
 
-from contextvars import ContextVar
 import hashlib
 import secrets
 import time
@@ -18,10 +17,7 @@ from .chat_context import active_turn
 from ..domain import MediaRef, TaskPayload, TaskPolicy
 from ..errors import AgentError
 from ..integrations.http import HTTP, secret
-from ..store.store import encode
-
-
-GOAL_CONTEXT = ContextVar("mediaagent_goal_context", default=None)
+from ..store.store import GOAL_CONTEXT, encode
 
 
 def token_digest(token):
@@ -82,6 +78,7 @@ class GoalService:
         children, pending = [], []
         for proposal in self.goals.proposals(goal_id):
             status = proposal["state"]
+            proposal["payload"].pop("_policy", None)
             if proposal["job"]:
                 job = self.get_job_status(proposal["job"])
                 status = job["status"]
@@ -182,13 +179,9 @@ class GoalService:
         if goal["files"] and any(item not in goal["files"] for item in refs):
             raise AgentError("permission_denied", msg("app_goal_files"))
         key = hashlib.sha256(encode(refs).encode()).hexdigest()
-        if existing := self.goals.proposed_job(goal["id"], key):
-            return existing
         policy = TaskPolicy.from_record(goal["policy"])
         payload = TaskPayload(tuple(map(MediaRef.from_record, refs)), policy)
-        job = self.store.enqueue("organize_and_scrape", payload, f"goal:{goal['id']}:organize:{key}")
-        identifier = self.goals.add(goal["id"], key, "organization", {"files": refs}, job["id"])
-        return {"proposal": identifier, "job": job["id"], "status": job["status"]}
+        return self.goals.queue_organization(goal["id"], key, refs, payload)
 
     @capability("propose", audiences=("goal",), web=False, files=REFS, mappings=SUBTITLE_MAPPINGS)
     def goal_propose_subtitles(self, files: list[dict], mappings: list[dict]):
@@ -202,7 +195,7 @@ class GoalService:
     def goal_propose_conversion(self, targets: list[str], to: str):
         """Prepare a link conversion. The operator must approve the specific replacement."""
         goal = self._scoped_goal()
-        plan = self.migrate_links(to=to, targets=targets)
+        plan = self._propose_conversion(to, targets, goal_id=goal["id"])
         if "id" not in plan:
             return plan
         identifier = self.goals.add(goal["id"], plan["id"], "conversion", {"plan": plan["id"], "targets": targets})
@@ -213,12 +206,18 @@ class GoalService:
     def goal_propose_download(self, resource_id: str):
         """Propose a download by authorized resource ID; the configured download policy is checked."""
         goal = self._scoped_goal()
-        self.config.require("submit_downloads")
-        self._candidate(resource_id, self.settings("download_policy"))
-        identifier = self.goals.add(goal["id"], f"download:{resource_id}", "download", {"resource_id": resource_id})
-        if (self.config.mode == "autonomous" and goal["policy"]["approval"] == "auto"
-                and goal["policy"]["execution"] == "apply"):
-            self.approve_goal_proposal(goal["id"], identifier)
+        request = self._download_request(resource_id)
+        # A slow provider can outlive the goal session.
+        self._scoped_goal()
+        # Bind approval to the exact catalog policy and content without retaining the magnet.
+        identifier = self.goals.add(goal["id"], "download:" + encode(request.record()), "download",
+                                    {"resource_id": resource_id, "_policy": request.policy_version})
+        policy = TaskPolicy.from_record(goal["policy"])
+        if self.config.mode == "autonomous" and policy.mode == "auto":
+            # A queued goal may outlive the override that allowed it to run unattended.
+            relation = self._mode_relation(policy, None, None)
+            if relation == "current" or (relation == "override" and self.config.permissions.get("auto_execute_tasks")):
+                self.approve_goal_proposal(goal["id"], identifier)
         return {"proposal": identifier}
 
     @capability("mutate")
@@ -247,7 +246,7 @@ class GoalService:
                         self.validate_plan(payload["plan"])
                         self.goals.update_proposal(proposal_id, "DRY_RUN")
                     else:
-                        self.apply_plan(payload["plan"])
+                        self._apply_plan(payload["plan"], goal_id=goal_id)
                         self.goals.update_proposal(proposal_id, "COMPLETED")
             elif kind == "subtitles":
                 dry_run = goal["policy"]["execution"] == "dry_run"
@@ -256,8 +255,17 @@ class GoalService:
             elif goal["policy"]["execution"] == "dry_run":
                 self.goals.update_proposal(proposal_id, "DRY_RUN")
             elif kind == "download":
-                job = self._queue_download(payload["resource_id"], TaskPolicy.from_record(goal["policy"]))
-                self.goals.update_proposal(proposal_id, "SUBMITTED", job["id"])
+                # Never send an old resource ID to a replacement catalog.
+                if payload.get("_policy") != self.config.policy_version:
+                    self.goals.update_proposal(proposal_id, "NEEDS_APPROVAL", reason=msg("app_download_repropose"))
+                    raise AgentError("policy_changed", msg("app_download_repropose"))
+                request = self._download_request(payload["resource_id"])
+                if self.goals.proposal_id(goal_id, "download:" + encode(request.record())) != proposal_id:
+                    self.goals.update_proposal(proposal_id, "NEEDS_APPROVAL", reason=msg("app_download_repropose"))
+                    raise AgentError("download_changed", msg("app_download_repropose"))
+                with self.store.lock("setup"):
+                    self.executor.check_configuration()
+                    self._queue_download(request, TaskPolicy.from_record(goal["policy"]), proposal=entry)
             else:
                 raise AgentError("invalid_state", msg("app_proposal_action"))
         return self.get_harness_goal(goal_id)

@@ -36,7 +36,8 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # exceptions = []
 # path = "/data/media" # 媒体库在本容器内的路径。
 # language = "zh-CN" # 查询元数据和命名时使用的语言。
-# link_mode = "symlink" # 建库方式，可选 symlink 或 hardlink。
+# link_mode = "symlink" # 可选 symlink、hardlink、copy、move。移动需逐次批准。
+# metadata = "tmm" # 资料写入可选 tmm、builtin（使用 TMDB）或 off。
 # seed_nfo = true # 在需要时补写含已核实 TMDB ID 的 NFO。
 
 # [mount_markers]
@@ -68,10 +69,13 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 
 # [permissions]
 # create_links = false # 允许在媒体库内创建链接。
+# copy_files = false # 在媒体库保存独立副本。
+# move_files = false # 仅可移动不由下载器接管的本地原件。
+# organize_in_place = false # 允许手工预览并在媒体库同一文件夹里改名。
 # migrate_links = false # 允许转换已有链接。
 # copy_subtitles = false # 允许复制补充字幕到媒体库。
-# scrape_metadata = false # 允许调用 TMM 刮削。
-# refresh_plex = false # 允许请求 Plex 刷新。
+# scrape_metadata = false # 允许内置 TMDB 写资料和海报，或调用 TMM 刮削。
+# refresh_plex = false # 允许刷新 Plex、Jellyfin 或 Emby。
 # submit_downloads = false # 允许向下载器提交已授权资源。
 # auto_execute_tasks = false # 允许目标用 auto + apply 覆盖该触发器的默认策略。关闭此权限时，已配置的自动执行策略仍生效。
 

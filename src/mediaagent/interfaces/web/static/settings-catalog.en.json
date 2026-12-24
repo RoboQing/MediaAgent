@@ -143,6 +143,9 @@
     "sync_downloads": "Organize completed downloads automatically",
     "scan_min_age": "Wait for files to settle before scanning (seconds)",
     "create_links": "Create links in the library",
+    "copy_files": "Copy videos and subtitles to the library",
+    "move_files": "Move originals into the library with approval",
+    "organize_in_place": "Rename library files in place with approval",
     "migrate_links": "Change the link type of existing files",
     "copy_subtitles": "Copy additional subtitles to the library",
     "scrape_metadata": "Fetch metadata",
@@ -212,6 +215,7 @@
     "key_env": "API key",
     "api_key_file": "API key",
     "api_key_env": "API key",
+    "library.metadata": "Metadata writer",
     "library.seed_nfo": "Write initial metadata files (NFO) to identify new titles",
     "recognition.verify": "Filename verification",
     "permissions.refresh_plex": "Ask Plex to refresh",
@@ -244,6 +248,7 @@
       "resource_source"
     ],
     "media": [
+      "library.metadata",
       "plex",
       "tmm",
       "tmdb",
@@ -661,6 +666,7 @@
     "target_conflict": ["A different file already exists at the destination.", ["The library already has a file with the same name.", "Multiple files have the same destination."], "Keep the existing file or correct the match and regenerate the plan.", null, null],
     "temporary_conflict": ["An unrecognized temporary file remains from an interrupted operation.", ["Organizing was interrupted unexpectedly."], "Inspect the indicated library file and resolve the conflict before retrying.", null, null],
     "tmm_folder_reserved": ["This task has not requested metadata yet.", ["Another metadata scan or test is using the same folder."], "Try again after the current scan of this folder finishes.", null, null],
+    "builtin_metadata": ["Some metadata could not be written.", ["TMDB data is missing or a file already exists."], "Check TMDB, existing files and write access. Retry or skip metadata.", "media", "library.metadata"],
     "tmm_busy": ["TMM is still processing the metadata request.", ["TMM is scanning for metadata."], "Try again later.", null, null],
     "tmm_pending": ["Waiting for TMM to finish fetching metadata.", [], "No action needed. This task will continue automatically.", null, null],
     "unmapped_download": ["The save location is not set up as a download folder.", ["The downloader’s mappings do not cover this save location."], "Check this downloader’s folders and mappings in Settings → {page}.", "downloader", null],

@@ -13,10 +13,11 @@ const controls = { mode: ['consult', 'plan', 'managed', 'autonomous'], approval:
 const syncKey = 'automation.sync_downloads';
 const linkKey = 'permissions.create_links';
 // Only apply presets need library links. Ordinary download jobs use the default task policy.
-export function presetSettings(name) {
+export function presetSettings(name, rows) {
+  const link = !['copy', 'move'].includes(rows?.['library.link_mode']?.value);
   const { mode, approval, execution } = presets[name];
   return { 'automation.mode': mode, 'automation.approval': approval, 'automation.execution': execution,
-    ...(execution === 'apply' && { [linkKey]: true }) };
+    ...(link && execution === 'apply' && { [linkKey]: true }) };
 }
 
 export function matchingPreset(values) {
@@ -28,21 +29,24 @@ export function followUpActions(rows) {
   const endpoint = kind => rows[kind + '.url']?.value || rows[kind + '.url_env']?.value;
   const actions = [];
   if (endpoint('plex')) actions.push(['permissions.refresh_plex', serverText(settingsCopy.refreshPlex, mediaServer(rows))]);
-  if (endpoint('tmm') || rows['tmm.executable']?.value) actions.push(['permissions.scrape_metadata', settingsCopy.writeMetadata]);
+  const metadata = rows['library.metadata']?.value || 'tmm';
+  if (metadata === 'builtin' || metadata === 'tmm' && (endpoint('tmm') || rows['tmm.executable']?.value)) {
+    actions.push(['permissions.scrape_metadata', settingsCopy.writeMetadata]);
+  }
   // Subtitle copies use the local library. They have no external service to connect.
   if (rows['library.path']?.value) actions.push(['permissions.copy_subtitles', fieldLabels.copy_subtitles]);
   return actions;
 }
 
 export function choosePreset(name, rows, locked) {
-  const settings = Object.entries(presetSettings(name)).filter(([key, value]) =>
+  const settings = Object.entries(presetSettings(name, rows)).filter(([key, value]) =>
     !locked(key) && (rows[key].default || (key !== linkKey && rows[key].value !== value)));
   return { name, settings: Object.fromEntries(settings) };
 }
 
 function guideRecommendations(rows, services, locked, choice) {
   const suggestions = {};
-  const review = presetSettings('review');
+  const review = presetSettings('review', rows);
   // The three policy fields describe one radio choice, including any inherited defaults.
   if (!choice && Object.keys(controls).every(field => rows['automation.' + field].default) &&
       Object.entries(review).every(([key, value]) => !locked(key) || rows[key].value === value)) {
@@ -51,7 +55,7 @@ function guideRecommendations(rows, services, locked, choice) {
   for (const {kind, status} of services) {
     if (status !== 'connected') continue;
     if (kind === 'plex') suggestions['permissions.refresh_plex'] = true;
-    if (kind === 'tmm') suggestions['permissions.scrape_metadata'] = true;
+    if (kind === 'tmm' && (rows['library.metadata']?.value || 'tmm') === 'tmm') suggestions['permissions.scrape_metadata'] = true;
   }
   return Object.fromEntries(Object.entries(suggestions).filter(([key, value]) =>
     rows[key].default && !locked(key) && rows[key].value !== value));
@@ -89,8 +93,12 @@ export function automationDraft(rows, choice, edits, suggestions) {
       .map(([key]) => t('policyField')(fieldLabels[key], optionLabels[values['automation.' + key]]));
     warning = t('advancedEffect')(fields.join(t('listSeparator')));
   }
-  if (['review', 'direct'].includes(selected) && !values[linkKey]) {
-    warning += t('linksDisabled')(fieldLabels.create_links, selected === 'review');
+  const placement = rows['library.link_mode']?.value;
+  if (['review', 'direct'].includes(selected)) {
+    if (placement === 'copy' || placement === 'move') {
+      if (!values['permissions.' + placement + '_files']) warning += t('placementOptions').permission;
+      if (placement === 'move') warning += t('placementOptions').move;
+    } else if (!values[linkKey]) warning += t('linksDisabled')(fieldLabels.create_links, selected === 'review');
   }
   return { changes, values, selected, warning };
 }
@@ -214,7 +222,7 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
     const [caption, note] = approvalChoices[name];
     return html`<div key=${name}><label class="automation-choice">
       <input type="radio" name="handling" aria-label=${caption} aria-describedby=${'note-' + name}
-        checked=${selected === name} disabled=${Object.entries(presetSettings(name)).some(([k, v]) => locked(k) && values[k] !== v)}
+        checked=${selected === name} disabled=${Object.entries(presetSettings(name, rows)).some(([k, v]) => locked(k) && values[k] !== v)}
         onChange=${() => selectPreset(name)} />
       <span><strong>${caption}</strong>${name === 'review' && html`<small class="recommended">${t('recommended')}</small>`}<small id=${'note-' + name}>${note}</small></span></label></div>`;
   }

@@ -164,7 +164,7 @@ docker compose exec mediaagent mediaagent jobs pending
 |---|---|---|
 | `mediaagent` | 默认 | 常驻服务，运行 `serve` |
 | `bootstrap` | `bootstrap` | 只挂载配置、状态和凭据目录，用于在接入存储前先通过聊天完成配置 |
-| `web` | `web` | [WebUI](webui.md)，默认发布到 NAS 所有网络接口的 8080 端口 |
+| `web` | 默认 | [WebUI](webui.md)，默认发布到 NAS 所有网络接口的 8080 端口 |
 | `mcp` | `mcp` | 带令牌鉴权的 HTTP MCP 服务，端口只发布到宿主机 `127.0.0.1:8765` |
 | `goal-mcp`、`goal-worker` | `goals` | 为 AI harness 提供按目标隔离的 MCP 会话，并派发目标 |
 | `harness-dsh`、`harness-codex`、`harness-claude` | `dsh`、`codex`、`claude` | 独立容器中的 DeepSeek harness、Codex 或 Claude Code |

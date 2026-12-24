@@ -31,6 +31,12 @@ If TV is the default, new series normally go there. Select Anime as an alternati
 
 Connect one **Plex, Jellyfin or Emby** server. Match movie libraries to movies and TV libraries to shows so MediaAgent can refresh them and check that new videos appear. [Check paths](guides/paths-and-mounts.en.md)
 
+## Keep or move the originals?
+
+Use links to keep seeding. Copy across disks, or review each move if you only want a library copy of a local file. For videos and sidecars already in the library, choose **Rename in place**.
+
+Choose **Built-in TMDB** to add descriptions and posters. [Choose a method, preview metadata and undo](guides/placement.en.md)
+
 ## Choose how much to automate
 
 | What you want | What to choose in Settings → Automation |

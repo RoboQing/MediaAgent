@@ -172,7 +172,7 @@ def step_note(note):
     if not isinstance(note, dict):
         return ""
     code = note.get("code")
-    if code in ("no_tmm", "no_plex_refresh", "no_plex_verify"):
+    if code in ("no_tmm", "metadata_off", "no_plex_refresh", "no_plex_verify"):
         return msg(code)
     if code == "unscraped":
         return TASK_MESSAGES["unscraped"]

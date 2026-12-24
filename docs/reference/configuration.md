@@ -32,7 +32,7 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | `confirm` | 网页需重新输入管理员密码，CLI 可用 `config set` 修改并显示敏感设置提示 |
 | `propose_only` | 先提交提案，再由管理员批准 |
 
-`permissions.migrate_links`、`permissions.submit_downloads`、`permissions.auto_execute_tasks`、`anidb.enabled` 和可编辑的凭据引用属于 `confirm` 层。网页录入凭据、修改这些键、批准相关提案或撤回变更时，都需要当前会话在最近五分钟内验证过管理员密码。退出登录、会话到期、修改或重置密码会使验证失效。聊天和 MCP 只能提出敏感变更。网页通过验证并更换凭据或撤回本集成的凭据更换、提案历史来恢复引用。通用设置接口禁止编辑凭据引用。远程接口锁定某个实例的任一凭据来源时，会锁定该实例的全部凭据字段及来源；本地 CLI 提案仅检查直接修改的锁定键。
+`permissions.migrate_links`、`permissions.move_files`、`permissions.organize_in_place`、`permissions.submit_downloads`、`permissions.auto_execute_tasks`、`anidb.enabled` 和可编辑的凭据引用属于 `confirm` 层。网页录入凭据、修改这些键、批准相关提案或撤回变更时，都需要当前会话在最近五分钟内验证过管理员密码。退出登录、会话到期、修改或重置密码会使验证失效。聊天和 MCP 只能提出敏感变更。网页通过验证并更换凭据或撤回本集成的凭据更换、提案历史来恢复引用。通用设置接口禁止编辑凭据引用。远程接口锁定某个实例的任一凭据来源时，会锁定该实例的全部凭据字段及来源；本地 CLI 提案仅检查直接修改的锁定键。
 
 已有 qBittorrent、HTTP 模式的 TMM、Plex、TMDB 和资源服务可验证并更换凭据。例如 `mediaagent credentials set qbittorrent nas1 --field password` 只更换密码，保留用户名来源。单实例服务的实例名为 `default`。服务先把新值写入专用的 0600 文件，验证成功后一次更新引用并移除已替换的 `*_env`。验证失败时清理本次创建的文件。旧文件保留，相关设置仍与历史记录一致时可用 `config revert ID` 恢复。私密提案录入和高级 CLI 的 `private-input` 仍可用。私密目录中的凭据引用只允许单个普通文件名，符号链接无效。
 
@@ -76,7 +76,8 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `path` | — | 媒体库根目录 |
-| `link_mode` | `"symlink"` | 建库方式：`symlink` 或 `hardlink` |
+| `link_mode` | `"symlink"` | `symlink` 软链接、`hardlink` 硬链接、`copy` 独立副本、`move` 逐次审阅后移走原件 |
+| `metadata` | `"tmm"` | `builtin` 用 TMDB 写入资料，`tmm` 使用已连接的 tinyMediaManager，`off` 关闭写入 |
 | `language` | `[tmdb] language`，再无则 `en-US` | 整个库的元数据语言，形如 `zh-CN`。用于 TMDB 查询、目标命名和核对 TMM 的刮削语言 |
 | `seed_nfo` | 有非空 `[tmm]` 时为 `true`，否则为 `false` | 建链时按需补写 `movie.nfo` 或 `tvshow.nfo`，含标题、年份和已核实的 TMDB 编号，保留已有 NFO |
 
@@ -222,10 +223,13 @@ mediaagent library naming tv --template '{title} - S{season}{episodes} [{quality
 
 | 键 | 允许 | 可通过提案开启 |
 |---|---|---|
+| `copy_files` | 复制视频和配对字幕 | 否 |
+| `move_files` | 移动本地原件，每次单独批准 | 否 |
+| `organize_in_place` | 逐项预览后在子媒体库同一目录改名 | 否 |
 | `create_links` | 在媒体库创建链接，也可回滚这些链接 | 是 |
 | `copy_subtitles` | 复制补充字幕到媒体库 | 是 |
-| `scrape_metadata` | 调用 TMM | 是 |
-| `refresh_plex` | 刷新 Plex | 是 |
+| `scrape_metadata` | 用内置 TMDB 写入资料和海报，或请求 TMM 刮削 | 是 |
+| `refresh_plex` | 刷新已连接的 Plex、Jellyfin 或 Emby 媒体库 | 是 |
 | `migrate_links` | 更改已有文件的链接方式 | 否 |
 | `submit_downloads` | 为已授权的资源添加新的下载任务 | 否 |
 | `auto_execute_tasks` | 目标任务可单独选择直接整理，在 `managed`、`autonomous` 模式下用 `auto` + `apply` 覆盖对应触发器的有效默认策略 | 是 |

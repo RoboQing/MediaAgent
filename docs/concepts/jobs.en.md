@@ -19,13 +19,13 @@ flowchart LR
 | `download_wait` | Wait at least 30 seconds before another cycle checks an incomplete torrent. Once complete, send its file list to `plan` | `submit_downloads` |
 | `added_wait` | For a `download_added` rule, wait for the new torrent to finish before `plan` | — |
 | `plan` | Identify files, verify matches, generate the plan and remove entries conflicting with existing library content | — |
-| `apply` | Create library links and write missing seed NFO files as configured | `create_links` |
-| `scrape` | Request a TMM update and scrape, then check the NFO against the verified identity | `scrape_metadata` |
-| `refresh` | Refresh the corresponding Plex library | `refresh_plex` |
-| `verify` | Check that Plex indexed all entries by path and TMDB GUID | — |
+| `apply` | Link, copy or move files. Each move requires individual review | Matching `create_links`, `copy_files` or `move_files` |
+| `scrape` | Write built-in TMDB metadata or request a TMM scrape and check the NFO against the verified identity | `scrape_metadata` |
+| `refresh` | Refresh the matching Plex, Jellyfin or Emby library | `refresh_plex` |
+| `verify` | Check indexed entries by path and TMDB ID on the media server | — |
 | `done` | Finish | — |
 
-If TMM is unconfigured, the job skips scraping. If Plex is unconfigured, it skips refresh and indexing checks. Job details and `body.step_notes` in `jobs status` record the reasons. Other steps run as usual.
+A job skips scraping if you select **No scraping** or choose TMM without connecting it. Built-in TMDB can write metadata independently. Without a media server the job skips refresh and indexing checks. Job details and `body.step_notes` in `jobs status` record the reasons. Other steps run as usual.
 
 Completed download notifications, scans and manual organization start at `plan`. Newly added torrents start at `added_wait` and authorized downloads at `download`.
 
@@ -122,7 +122,7 @@ These intervals are minimum waits. The worker picks up a due job according to th
 | `mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings FILE --preview-review` | Preview a batch of corrections and get the preview token |
 | `mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings FILE --review-token TOKEN` | Save reviewed corrections. Add `--approve` to organize at the same time |
 | `mediaagent jobs resume JOB_ID` | Retry the current step for `NEEDS_INPUT`, `WAITING_EVENT` or `FAILED` |
-| `mediaagent jobs approve JOB_ID...` | Approve `NEEDS_APPROVAL` jobs individually. A `NEEDS_INPUT` item returns `invalid_state` |
+| `mediaagent jobs approve JOB_ID...` | Batch approve ordinary pending jobs. Use the individual `jobs resume` command above for moves. A `NEEDS_INPUT` item returns `invalid_state` |
 | `mediaagent jobs cancel JOB_ID` | Cancel a job. Completed and previewed jobs cannot be canceled |
 
 The `consult` mode blocks job creation, cancellation and resumption.

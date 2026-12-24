@@ -175,13 +175,13 @@ class SubtitleService:
         plan = self.store.plan(plan_id)
         if plan["kind"] != "subtitles":
             raise AgentError("invalid_state", msg("app_subtitle_plan"))
-        return {**plan, **self.executor.subtitle_preview(plan), "proposals": self.store.subtitle_proposals(plan_id)}
+        return {**plan, **self.executor.subtitle_preview(plan), "proposals": self.store.plan_proposals(plan_id)}
 
     @capability('mutate')
     def apply_subtitle_plan(self, plan_id: str, expected_digest: str | None = None):
         with self.store.lock("goal-proposal"):
             plan = self.store.plan(plan_id)
-            if plan.get("goal_id") or self.store.subtitle_proposals(plan_id):
+            if plan.get("goal_id") or self.store.plan_proposals(plan_id):
                 raise AgentError("permission_denied", msg("app_goal_subtitles"))
             return self._apply_subtitle_plan(plan, expected_digest)
 

@@ -164,7 +164,7 @@ One-off queries and actions usually return JSON on standard output. A successful
 |---|---|---|
 | `mediaagent` | Default | Background service running `serve` |
 | `bootstrap` | `bootstrap` | Mounts just settings, state and credentials for chat-based setup before connecting storage |
-| `web` | `web` | [Web app](webui.en.md), published to port 8080 on all NAS interfaces by default |
+| `web` | Default | [Web app](webui.en.md), published to port 8080 on all NAS interfaces by default |
 | `mcp` | `mcp` | HTTP MCP service with token authentication, published only to `127.0.0.1:8765` on the host |
 | `goal-mcp`, `goal-worker` | `goals` | Isolated MCP sessions per goal and goal dispatch for AI harnesses |
 | `harness-dsh`, `harness-codex`, `harness-claude` | `dsh`, `codex`, `claude` | DeepSeek harness, Codex or Claude Code in separate containers |

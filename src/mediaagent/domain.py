@@ -433,16 +433,19 @@ class ConversionBody:
     approval_required: bool | None
     skipped: list[ConversionSkip] | None
     omitted: frozenset[str] = frozenset()
+    goal_id: str | None = None
 
     @classmethod
     def from_record(cls, value):
         omitted = frozenset(("storage", "approval_required", "skipped")).difference(value)
         return cls(value["policy"], value.get("storage"), value.get("approval_required", True),
-                   value.get("skipped"), omitted)
+                   value.get("skipped"), omitted, value.get("goal_id"))
 
     def stored_record(self):
         value = {"policy": self.policy, "storage": self.storage, "approval_required": self.approval_required,
                  "skipped": self.skipped}
+        if self.goal_id:
+            value["goal_id"] = self.goal_id
         return {k: v for k, v in value.items() if k not in self.omitted}
 
     def record(self, items):

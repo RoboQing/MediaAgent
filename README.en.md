@@ -2,7 +2,7 @@
 
 [中文](README.md) · [User guide](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.en.md)
 
-Keep seeding a download and find the same film by title on your TV. MediaAgent identifies movies and TV episodes, pairs their subtitles and gives each file a clear name in your library. **Your original files stay where they are. The library links to them without storing a second copy.**
+Keep seeding a download and find the same film by title on your TV. MediaAgent identifies movies and TV episodes, pairs their subtitles and gives each file a clear name in your library. **Using links keeps your originals in place without storing a second copy.**
 
 [Organize your first movie](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/first-run.en.md) · [Install on a NAS](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.en.md) · [Latest release](https://github.com/RoboQing/MediaAgent/releases/latest)
 
@@ -25,7 +25,7 @@ media/                         Library folder
 
 Give each library a type, movie or TV. Keep one default library for each type, even if one stays empty. You can add a second movie library called Animation. In Plex, Emby or Jellyfin, add the matching folder as the same type.
 
-Keep the source and library folders separate. The default symbolic links break if you move or delete a source. Hard links are also available when both folders share a filesystem and one writable mount. [Choose a storage layout](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.en.md#recommended-storage-layout)
+Keep the source and library folders separate. The default symbolic links depend on the original files. Use hard links on a shared mount or copy across disks. Moves require individual review. Rename files already in the library in place. [Choose a method](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/placement.en.md)
 
 ## Decide what runs automatically
 
@@ -46,7 +46,7 @@ MediaAgent starts with filenames and checks titles and episodes against TMDB. Wh
 
 Use a Linux NAS or server with Docker Compose, writable library storage and a TMDB read token. The web setup guide also asks you to connect a chat model via an OpenAI-compatible API, Ollama or Anthropic.
 
-All connections are optional. Use qBittorrent, Transmission or Deluge to pick up completed downloads. Connect Plex, Jellyfin or Emby to refresh a library and check that new videos appear. tinyMediaManager (TMM) can add metadata and posters. [Connect your services](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.en.md#connect-a-downloader-and-a-media-server)
+To identify local movies and series, connect TMDB under **Settings → Media server and metadata**. Without a chat model, choose **Continue later** and set up your two folders and file permissions from Settings. Use qBittorrent, Transmission or Deluge to pick up completed downloads. Connect Plex, Jellyfin or Emby to refresh a library and check that new videos appear. Use built-in TMDB support or tinyMediaManager (TMM) to add metadata and posters. [Connect your services](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.en.md#connect-a-downloader-and-a-media-server)
 
 - [Synology and Unraid](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/nas-docker.en.md)
 - [Docker Compose deployment](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.en.md)

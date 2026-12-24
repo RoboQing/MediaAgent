@@ -112,8 +112,9 @@ class RPCDownloaderHTTP:
 class MediaLibraryHTTP:
     """Visible files change only after the real client requests a library refresh."""
 
-    def __init__(self, library, server):
+    def __init__(self, library, server, *, shows=False):
         self.library = library
+        self.shows = shows
         self.jellyfin = server == "Jellyfin"
         self.section = "a1" * 16 if self.jellyfin else "51"
         self.refreshes = []
@@ -130,14 +131,24 @@ class MediaLibraryHTTP:
 
     def request(self, path, *, method, query, headers, data=None):
         self.check_headers(headers)
-        assert method == "POST" and path == f"/Items/{self.section}/Refresh"
+        sections = [self.section, "52"] if self.shows else [self.section]
+        assert method == "POST" and path in [f"/Items/{section}/Refresh" for section in sections]
         self.refreshes.append(path)
 
     def json(self, path, *, headers, query=None):
         self.check_headers(headers)
-        if path == "/Items":
+        if path == "/Items" and self.shows and query["ParentId"] == "52":
+            if query["IncludeItemTypes"] == "Series":
+                rows = [{"Id": "102", "Type": "Series", "ProviderIds": {"Tmdb": "19"}}]
+            else:
+                shows = sorted((self.library / "TV").rglob("*.mkv")) if self.refreshes else []
+                rows = [{"Id": str(index + 200), "Type": "Episode", "SeriesId": "102",
+                         "ParentIndexNumber": 1, "IndexNumber": index, "Path": str(file), "Size": file.stat().st_size}
+                        for index, file in enumerate(shows, 1)]
+                self.verified.extend(shows)
+        elif path == "/Items":
             assert query["ParentId"] == self.section
-            files = sorted(self.library.rglob("*.mkv")) if self.refreshes else [self.sample]
+            files = sorted((self.library / "Movies").rglob("*.mkv")) if self.refreshes else [self.sample]
             rows = [{"Id": f"{index:032x}" if self.jellyfin else str(index), "Type": "Movie",
                      "ProviderIds": {"Tmdb": "137" if file != self.sample else "300"},
                      "Path": str(file), "Size": file.stat().st_size} for index, file in enumerate(files, 1)]
@@ -146,6 +157,9 @@ class MediaLibraryHTTP:
         else:
             rows = [{"ItemId": self.section, "Name": "Plex Archive", "CollectionType": "movies",
                      "Locations": [str(self.library / "Movies")]}]
+            if self.shows:
+                rows.append({"ItemId": "52", "Name": "Series", "CollectionType": "tvshows",
+                             "Locations": [str(self.library / "TV")]})
             if self.jellyfin:
                 assert path == "/Library/VirtualFolders"
                 return rows
