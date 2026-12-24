@@ -14,6 +14,7 @@ from uuid import uuid4
 if os.name == "posix":
     import fcntl
 
+from ..i18n import msg
 from ..capabilities import OFFSET, PAGE_100, REFS, capability
 from ..errors import AgentError
 from ..library import uploads
@@ -28,7 +29,7 @@ CHAT_ATTACHMENT_TOOLS = {"inspect_uploads", "inspect_subtitle_inputs", "propose_
 def validate_name(name):
     if (not isinstance(name, str) or not name or not name.isprintable() or name in {".", ".."}
             or "/" in name or "\\" in name or len(name.encode("utf-8")) > 255):
-        raise AgentError("invalid_path", "Expected one printable filename of at most 255 UTF-8 bytes")
+        raise AgentError("invalid_path", msg("app_upload_filename"))
 
 
 def upload_root(service, create=False):
@@ -43,9 +44,9 @@ def check_directory(path):
     try:
         info = path.lstat()
     except FileNotFoundError as exc:
-        raise AgentError("not_found", "Upload directory is unavailable") from exc
+        raise AgentError("not_found", msg("app_upload_folder")) from exc
     if reparse(info) or not stat.S_ISDIR(info.st_mode):
-        raise AgentError("unsafe_path", "Unsafe upload directory")
+        raise AgentError("unsafe_path", msg("app_upload_safety"))
 
 
 def storage_path(root, identifier, name):
@@ -69,7 +70,7 @@ def storage_path(root, identifier, name):
 
 def published_path(root, filename):
     if not isinstance(filename, str) or not UPLOAD_PREFIX.match(filename):
-        raise AgentError("invalid_path", "Expected a published upload name")
+        raise AgentError("invalid_path", msg("app_upload_name"))
     identifier, name = filename[:32], filename[33:]
     validate_name(name)
     return storage_path(root, identifier, name)
@@ -84,17 +85,17 @@ def is_published(root, name, path):
 
 def upload_path(service, ref):
     if not isinstance(ref, dict) or set(ref) != {"root", "path"} or ref["root"] != "uploads":
-        raise AgentError("invalid_arguments", "Expected an uploads reference")
+        raise AgentError("invalid_arguments", msg("app_uploads_ref"))
     filename = ref["path"]
     if not isinstance(filename, str):
-        raise AgentError("invalid_path", "Invalid upload reference")
+        raise AgentError("invalid_path", msg("app_invalid_upload"))
     identifier, _, name = filename.partition("-")
     root = upload_root(service)
     if not re.fullmatch("[0-9a-f]{32}", identifier) or not name.isprintable():
         # Older subtitle refs use the portable path resolver. Staging temporary
         # files have no published ref and are never available for inspection.
         if filename.startswith(TEMP_PREFIX):
-            raise AgentError("not_found", "Unknown upload")
+            raise AgentError("not_found", msg("app_missing_upload"))
         return service.files.file(root, filename)
     validate_name(name)
     path = storage_path(root, identifier, name)
@@ -103,9 +104,9 @@ def upload_path(service, ref):
     try:
         info = path.lstat()
     except FileNotFoundError as exc:
-        raise AgentError("not_found", "Unknown upload") from exc
+        raise AgentError("not_found", msg("app_missing_upload")) from exc
     if reparse(info) or not stat.S_ISREG(info.st_mode):
-        raise AgentError("unsafe_path", "Expected a regular upload file")
+        raise AgentError("unsafe_path", msg("app_upload_regular"))
     return path
 
 
@@ -147,7 +148,7 @@ def staging_entry(path):
             try:
                 fd = os.open(directory, flags, dir_fd=fd)
             except OSError as exc:
-                raise AgentError("unsafe_path", "Upload directory changed or is unavailable") from exc
+                raise AgentError("unsafe_path", msg("app_upload_unavailable")) from exc
             stack.callback(os.close, fd)
         yield path.name, fd
 
@@ -155,7 +156,7 @@ def staging_entry(path):
 def require_same_entry(leaf, parent_fd, expected):
     current = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
     if reparse(current) or not os.path.samestat(expected, current):
-        raise AgentError("source_changed", "Staging entry changed")
+        raise AgentError("source_changed", msg("app_staging_entry"))
 
 
 def remove_bucket(bucket, expected):
@@ -204,7 +205,7 @@ def publish_staged(handle, root, path):
             with staging_entry(path) as (leaf, parent_fd):
                 actual = os.fstat(parent_fd) if parent_fd is not None else path.parent.lstat()
                 if not os.path.samestat(actual, created):
-                    raise AgentError("source_changed", "Upload directory changed")
+                    raise AgentError("source_changed", msg("app_upload_folder_changed"))
                 os.link(source, leaf, src_dir_fd=root_fd, dst_dir_fd=parent_fd)
         except (OSError, AgentError):
             remove_bucket(path.parent, created)
@@ -219,7 +220,7 @@ def stage_upload(service, name, stream):
     root = upload_root(service, create=True)
     remaining = min(limits["max_file_bytes"], limits["max_total_bytes"] - published_bytes(root))
     if remaining < 0:
-        raise AgentError("upload_too_large", "Upload storage limit exceeded")
+        raise AgentError("upload_too_large", msg("app_upload_storage"))
 
     with staging_file(root) as handle:
         if hasattr(stream, "read"):
@@ -229,7 +230,7 @@ def stage_upload(service, name, stream):
         for chunk in chunks:
             remaining -= memoryview(chunk).nbytes
             if remaining < 0:
-                raise AgentError("upload_too_large", "Upload exceeds the file or storage limit")
+                raise AgentError("upload_too_large", msg("app_upload_limit"))
             handle.write(chunk)
         handle.flush()
         size = handle.tell()
@@ -237,7 +238,7 @@ def stage_upload(service, name, stream):
         with service.store.lock("uploads"):
             service.settings_file.require_current_mount()
             if published_bytes(root) + size > limits["max_total_bytes"]:
-                raise AgentError("upload_too_large", "Upload storage limit exceeded")
+                raise AgentError("upload_too_large", msg("app_upload_storage"))
             identifier = uuid4().hex
             path = storage_path(root, identifier, name)
             publish_staged(handle, root, path)
@@ -259,14 +260,14 @@ def unlink_reviewed(root, target, public_name, identity, *, temporary=False):
             fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
             stack.callback(os.close, fd)
             if upload_identity(public_name, os.fstat(fd)) != identity:
-                raise AgentError("source_changed", "Staging file changed")
+                raise AgentError("source_changed", msg("app_staging_file"))
             try:
                 fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 return  # The upload is still streaming.
         info = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
         if reparse(info) or not stat.S_ISREG(info.st_mode) or identity != upload_identity(public_name, info):
-            raise AgentError("source_changed", "Reviewed upload has changed")
+            raise AgentError("source_changed", msg("app_reviewed_upload"))
         os.unlink(leaf, dir_fd=parent_fd)
         if target.parent != root:
             remove_bucket(target.parent, bucket)
@@ -313,7 +314,7 @@ class UploadService:
             try:
                 unlink_reviewed(root, target, path, identity)
             except FileNotFoundError as exc:
-                raise AgentError("not_found", "Unknown upload") from exc
+                raise AgentError("not_found", msg("app_missing_upload")) from exc
         return {"discarded": True}
 
     @capability("read", audiences=("mcp", "chat", "goal"), files=REFS, limit=PAGE_100, offset=OFFSET)
@@ -321,7 +322,7 @@ class UploadService:
         """Inspect attachment content, returning untrusted previews or bounded archive listings."""
         self.bounds(limit, offset, 100)
         if not isinstance(files, list) or not 1 <= len(files) <= 200:
-            raise AgentError("invalid_arguments", "Supply one to 200 upload references")
+            raise AgentError("invalid_arguments", msg("app_upload_count"))
         paths = [(ref, upload_path(self, ref)) for ref in files]
         return [{**ref, **uploads.inspect(path), "extension": Path(ref["path"]).suffix.lower()}
                 for ref, path in paths[offset:offset + limit]]

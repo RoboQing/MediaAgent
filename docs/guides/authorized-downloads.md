@@ -1,5 +1,7 @@
 # 授权下载
 
+[English](authorized-downloads.en.md) · [用户手册](../README.md)
+
 MediaAgent 可以从一个你信任的资源服务获取已授权的资源，提交给指定的 qBittorrent 实例，下载完成后自动进入整理流程。该功能默认关闭。
 
 ## 资源服务接口
@@ -40,13 +42,15 @@ submit_downloads = true
 
 ## 从已完成的下载建整理任务
 
-「下载」显示下载器中已有的种子。按实例、状态和关键词筛选，选择已完成的种子，检查文件、路径映射和大小，再按当前策略创建整理任务。有对应任务时可直接打开。CLI 依次运行以下命令。
+「下载」显示下载器中已有的种子。可按实例、状态和下载源筛选，也可输入关键词或保存路径片段后搜索。选择已完成的种子，检查文件、路径映射和大小，再按当前策略创建整理任务。有对应任务时可直接打开。CLI 依次运行以下命令。
 
 ```sh
 mediaagent call list_downloads --args '{"instance":"nas1","state":"completed"}'
 mediaagent download-files nas1 HASH
 mediaagent notify nas1 HASH
 ```
+
+要在命令行缩小范围，可以运行 `mediaagent call list_downloads --args '{"instance":"nas1","source":"downloads","save_path":"Movies"}'`。`source` 是下载源的名称，`save_path` 可以只填路径的一部分。两个筛选条件都作用于下载器的当前页。即使这一页没有匹配项，也可以加 `"offset":100` 查看接下来的 100 条。
 
 ## 提交
 

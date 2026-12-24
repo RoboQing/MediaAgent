@@ -1,4 +1,4 @@
-import { settingsCopy } from '../strings.js';
+import { t, settingsCopy } from '../strings.js';
 import { createContext, html, useContext, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { request } from '../api.js';
 import { reveal } from '../ui.js';
@@ -101,8 +101,8 @@ export function RetargetNotice({ guard, location, writable }) {
   }
   return html`<div ref=${notice} role="alert" class="notice"><strong>${settingsCopy.retargetDraft}</strong>
     <div>${editor.form?.current?.getAttribute('aria-label')}</div>
-    <button type="button" disabled=${!writable || (batch ? editor.blocked || batch.action.busy : !submitter || submitter.disabled)} onClick=${save}>保存</button>
-    <button type="button" onClick=${() => editor.reset()}>放弃修改</button></div>`;
+    <button type="button" disabled=${!writable || (batch ? editor.blocked || batch.action.busy : !submitter || submitter.disabled)} onClick=${save}>${t('save')}</button>
+    <button type="button" onClick=${() => editor.reset()}>${settingsCopy.discardDraft}</button></div>`;
 }
 
 export function useDraftRegistry() {
@@ -167,6 +167,6 @@ export function PageSave({ batch, writable }) {
   return html`<div class="page-save" ref=${batch.feedback} tabindex="-1" data-dirty=${dirty}><span>${dirty ? settingsCopy.hasDraft : settingsCopy.effectiveSettings}</span>
     <${Feedback} action=${action} />
     <button type="button" class="primary" disabled=${!writable || batch.blocked || action.busy}
-      onClick=${() => submit(null)}>保存</button>
+      onClick=${() => submit(null)}>${t('save')}</button>
     <${RedirectPrompt} busy=${action.busy || !writable} redirect=${{pending: confirmation, clear: () => confirm(null)}} confirm=${submit} /></div>`;
 }

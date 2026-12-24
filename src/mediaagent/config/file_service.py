@@ -16,6 +16,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 
+from ..i18n import msg
 from .libraries import explicit_layout
 from ..integrations.http import secret, secret_directory, secret_reference
 from ..errors import AgentError, HardlinkCrossMount, PlanImpact, SettingError
@@ -48,10 +49,10 @@ def require_confirmation(db=None):
     if audience == "operator":
         return False
     if audience != "web":
-        raise AgentError("permission_denied", "Administrator approval required")
+        raise AgentError("permission_denied", msg("config_admin"), details={"reason": "administrator"})
     check = CONFIRMATION_CHECK.get()
     if check is None or not check(db):
-        raise AgentError("confirmation_required", "Confirm your administrator password")
+        raise AgentError("confirmation_required", msg("config_confirm_password"))
     return True
 
 
@@ -82,9 +83,6 @@ def allocation_record(journal, status):
             "references": [entry["reference"] for entry in journal["files"]]}
 
 
-MOUNT_HELP = ("Configuration is read-only. Move config.toml into config/ and bind-mount "
-              "./config as a writable directory at /config/settings.")
-MIXED_LAYOUT = "Configuration migrated by another container. Update this container’s config mount."
 INVALID = (ValueError, TypeError, AttributeError, KeyError, OSError, AgentError)
 
 
@@ -250,9 +248,9 @@ def file_error(path, exc):
     if isinstance(exc, tomllib.TOMLDecodeError):
         match = re.search(r"\(at (line \d+, column \d+|end of document)\)$", str(exc))
         location = match[1] if match else "TOML"
-        reason = "Invalid TOML"
+        reason = msg("config_invalid_toml")
     else:
-        reason = str(exc) if isinstance(exc, AgentError) else "Invalid or unreadable configuration"
+        reason = str(exc) if isinstance(exc, AgentError) else msg("unreadable_config")
         key = re.match(r"[a-z][a-z0-9_]*(?:\.[a-zA-Z0-9_-]+)*", reason)
         location = getattr(exc, "location", key[0] if key else str(path))
     return {"path": str(path), "location": location, "message": reason}
@@ -338,7 +336,7 @@ class SettingsFile:
         candidate.validate_file()
         candidate.validate_references()
         if self.mixed_layout(candidate):
-            return candidate, {"location": str(self.path), "message": MIXED_LAYOUT}
+            return candidate, {"location": str(self.path), "message": msg("config_mixed_layout"), "mixed_layout": True}
         candidate = self.with_legacy(candidate)
         return candidate, hardlink_storage_error(candidate) if check_hardlinks else None
 
@@ -354,7 +352,7 @@ class SettingsFile:
             raise configuration_error(problem)
         changed = self.restart_required if loaded else deployment_settings(data) != self.deployment
         if changed:
-            raise AgentError("configuration_changed", "Deployment configuration changed")
+            raise AgentError("configuration_changed", msg("config_deployment_changed"))
         if loaded:
             return self.config
         parsed.fingerprint = file.fingerprint
@@ -362,23 +360,23 @@ class SettingsFile:
 
     def require_current_mount(self):
         if self.mixed_layout():
-            raise AgentError("configuration", MIXED_LAYOUT)
+            raise AgentError("configuration", msg("config_mixed_layout"))
 
     def read_only_reason(self):
         if self.mixed_layout():
-            return MIXED_LAYOUT
+            return msg("config_mixed_layout")
         if self.store is not None and (pending := self.store.recall(PRIVATE_PENDING)) and not self.matches_volume(pending):
-            return "Pending credentials require the original private volume and configuration mount"
+            return msg("config_pending_volume")
         if self.restart_required:
-            return "Restart required to use the changed deployment settings"
+            return msg("config_restart")
         if self.path.is_symlink():
-            return "Cannot replace a configuration symlink"
+            return msg("config_symlink")
         if self.migration_error:
             return self.migration_error
         parent = self.path.parent
         if (self.path == LEGACY_CONFIG or not parent.is_dir() or not parent.stat().st_mode & 0o222
                 or not os.access(parent, os.W_OK | os.X_OK)):
-            return MOUNT_HELP
+            return msg("config_read_only")
         try:
             info = self.path.lstat()
             if hasattr(os, "geteuid") and (info.st_uid, info.st_gid) != (os.geteuid(), os.getegid()):
@@ -388,11 +386,11 @@ class SettingsFile:
         except AgentError as exc:
             return str(exc)
         except OSError:
-            return MOUNT_HELP
+            return msg("config_read_only")
         return None
 
     def state(self):
-        error = ({"path": str(self.path), "location": str(self.path), "message": MIXED_LAYOUT}
+        error = ({"path": str(self.path), "location": str(self.path), "message": msg("config_mixed_layout")}
                  if self.mixed_layout() else self.error)
         reason = self.read_only_reason()
         return {"path": str(self.path), "writable": reason is None and not self.error,
@@ -402,8 +400,8 @@ class SettingsFile:
         if not self.writable():
             raise AgentError("configuration", self.read_only_reason())
         if self.error:
-            raise AgentError("configuration", "Fix the configuration file before saving: " +
-                             self.error["location"] + " " + self.error["message"])
+            reason = msg("config_fix", location=self.error["location"], reason=self.error["message"])
+            raise AgentError("configuration", reason)
 
     def locked_paths(self, *, credential_groups=True):
         locked = {key_parts(key) for key in self.config.web.get("locked", [])}
@@ -423,26 +421,31 @@ class SettingsFile:
             path = key_parts(key)
             spec = lookup(path)
             if spec and spec.deployment:
-                raise AgentError("permission_denied", f"{key} is deployment configuration. Edit the file and restart.")
+                raise AgentError("permission_denied", msg("config_deployment_field", field=key),
+                                 details={"reason": "deployment"})
             if (proposal and path[0] == "qbittorrent" and path[-1] == "mappings"
                     and self.config.download_path_mode(path[1]) == "pathspace"):
-                raise AgentError("permission_denied", f"{key} is controlled by the deployment configuration (PathSpace).")
+                raise AgentError("permission_denied", msg("config_pathspace", field=key),
+                                 details={"reason": "deployment"})
             if not spec:
-                raise AgentError("invalid_arguments", "Unknown setting")
+                raise AgentError("invalid_arguments", msg("config_unknown"))
             if path in locked and (changed is None or key in changed):
                 if proposal or not operator:
-                    raise AgentError("permission_denied", f"{key} is locked by web.locked")
-                notices.append(f"{key} is locked for remote interfaces")
+                    raise AgentError("permission_denied", msg("config_locked", field=key),
+                                     details={"reason": "locked"})
+                notices.append(msg("config_locked_remote", field=key))
             if needs_confirmation([key], proposal=proposal) and (not proposal or applying) and (changed is None or key in changed):
                 if not proposal and operator:
-                    notices.append(f"{key} is a sensitive setting")
+                    notices.append(msg("config_sensitive", field=key))
             tier = spec.tier_for(CALL_AUDIENCE.get())
             # An administrator may disconnect a whole service using an indirect URL.
             # Only the guarded undo of that same removal may restore the original reference.
             if removing_service and (path[-1] == "url_env" or path[:2] == ("intelligence", "backends") and path[-1] == "model_env"):
                 tier = "confirm"
             if tier == "read_only" or not proposal and tier == "propose_only":
-                raise AgentError("permission_denied", f"{key} is {tier}")
+                reason = (msg("config_read_only_field", field=key) if tier == "read_only"
+                          else msg("config_proposal_field", field=key))
+                raise AgentError("permission_denied", reason)
         if (not proposal or applying) and needs_confirmation(keys if changed is None else changed, proposal=proposal):
             require_confirmation()
         return notices
@@ -540,10 +543,11 @@ class SettingsFile:
             mixed = self.path == LEGACY_CONFIG and bool(migrated)
             parsed = self.parse(file.raw, validate=bool(migrated) and not mixed)
             self.restart_required = deployment_settings(parsed.base) != self.deployment
+            active = None if migrated else self.store.recall("setup:active")
+            legacy = active or {}
             if not journal_resolved:
                 # Another mount owns the journal. Report the file without recording a hand edit
                 # or retiring staged credentials ahead of the owner's recovery decision.
-                legacy = {} if migrated else self.store.recall("setup:active") or {}
                 self.install(self.effective(parsed, legacy), file)
                 return
             if mixed:
@@ -553,11 +557,11 @@ class SettingsFile:
                     self.retire_staged(db, runtime.data)
                 self.install(runtime, file)
                 return
-            legacy = {} if migrated else self.store.recall("setup:active") or {}
             self.legacy = None if migrated else legacy
             runtime = self.effective(parsed, legacy)
             if not migrated and self.writable():
-                if self.store.existing or self.store.recall("setup:active") is not None:
+                # Other processes can create the database before the first writable settings load.
+                if active is not None:
                     self.migrate_locked(file, parsed, legacy)
                     if not self.migration_error:
                         return
@@ -566,7 +570,7 @@ class SettingsFile:
                     runtime.validate_references()
                     self.store.remember(MIGRATED, True)
                     self.legacy = None
-            if migrated or self.legacy is None:
+            elif migrated:
                 runtime.validate_references()
             if self.fingerprint is None and not legacy and self.config.fingerprint == file.fingerprint:
                 runtime = self.config
@@ -614,7 +618,7 @@ class SettingsFile:
             }, migration_base=expected)
             self.legacy = None
         except STORAGE_ERRORS as exc:
-            self.migration_error = "Configuration migration stopped: " + file_error(self.path, exc)["message"]
+            self.migration_error = msg("config_migration", reason=file_error(self.path, exc)["message"])
             # Recovery may still commit a migration referencing this exact backup.
             if backup.exists() and not self.store.recall(PENDING):
                 os.replace(backup, backup.with_suffix(".failed.bak"))
@@ -707,17 +711,17 @@ class SettingsFile:
 
     def publish(self, file, parsed, target, source, *, verify=None, proposal=None, action="settings_write",
                 extra=None, forget=(), migration_base=None, setting_paths=(), credential_subject=None, credential_subjects=(), confirm_write=None,
-                skip_unchanged=False, removing_service=False, impact_scope=None):
+                skip_unchanged=False, removing_service=False, impact_scope=None, preserve_layout=False):
         """Caller holds setup. Prepare DB changes and the fsynced temp before replacing the file."""
         if deployment_settings(parsed.base) != deployment_settings(target):
-            raise AgentError("permission_denied", "Deployment configuration requires a manual edit and restart")
-        if "sections" in target.get("plex", {}):
+            raise AgentError("permission_denied", msg("config_deployment"), details={"reason": "deployment"})
+        if not preserve_layout and "sections" in target.get("plex", {}):
             raise SettingError("invalid_arguments", "library.libraries", LIBRARY_MESSAGES["sectionEdit"])
-        # Materialization has no semantic effect on the user's edit or its undo.
+        # Changing only the interface language must keep legacy routing and its policy version intact.
         # During v0.2 migration the database overlay is part of the old routing policy.
         previous = parsed.base if migration_base is None else migration_base
-        baseline = explicit_layout(previous)
-        if not skip_unchanged or target != parsed.base:
+        baseline = previous if preserve_layout else explicit_layout(previous)
+        if not preserve_layout and (not skip_unchanged or target != parsed.base):
             library = target.setdefault("library", {})
             if "libraries" not in parsed.base.get("library", {}):
                 legacy = {**target, "library": {k: v for k, v in library.items()
@@ -726,15 +730,15 @@ class SettingsFile:
                 for field in ("libraries", "defaults", "exceptions"):
                     library.setdefault(field, original[field])
             elif "libraries" not in library:
-                raise SettingError("configuration", "library.libraries", "请保留电影和剧集的默认媒体库。")
+                raise SettingError("configuration", "library.libraries", msg("keep_defaults"))
             if "destinations" in target and target["destinations"] != previous.get("destinations"):
-                raise SettingError("configuration", "library.exceptions", "请按媒体库名称设置例外。")
+                raise SettingError("configuration", "library.exceptions", msg("use_names"))
             if "destinations" in baseline:
                 if target.get("destinations") != baseline["destinations"]:
                     raise SettingError("configuration", "library.exceptions", LIBRARY_MESSAGES["legacyReadOnly"])
             else:
                 target.pop("destinations", None)
-        with setting_errors(setting_paths, "Invalid configuration value"):
+        with setting_errors(setting_paths, msg("config_invalid_value")):
             self.config.candidate(target).validate_file()
             for name, settings in target.get("qbittorrent", {}).items():
                 key = display(("qbittorrent", name, "mappings"))
@@ -744,13 +748,13 @@ class SettingsFile:
             candidate = self.parse(raw)
         keys = list(different_paths(target, candidate.base))
         if keys:
-            raise AgentError("configuration_changed", "Configuration differs at " + ", ".join(keys))
+            raise AgentError("configuration_changed", msg("config_different", fields=", ".join(keys)))
         values = flattened(candidate.base)
         before = flattened(baseline if migration_base is None else explicit_layout(parsed.base))
         changes = differences(before, values)
         if migration_base is None and candidate.base != parsed.base:
             self.authorize(changes, proposal=bool(proposal), applying=True, removing_service=removing_service)
-        with setting_errors(setting_paths, "Invalid configuration reference"):
+        with setting_errors(setting_paths, msg("config_invalid_reference")):
             runtime = self.effective(candidate, {})
             runtime.validate_references()
         sensitive = confirm_write(parsed.base, runtime.data) if confirm_write else False
@@ -762,7 +766,7 @@ class SettingsFile:
                                       (source, proposal, action, impact_scope))
             with self.store.connect() as db:
                 guard(db)
-        with setting_errors(setting_paths, "Unable to verify the configured settings", "verification_failed"):
+        with setting_errors(setting_paths, msg("config_verification_failed"), "verification_failed"):
             verification = verify(runtime) if verify else None
         if skip_unchanged and not any(different_paths(parsed.base, candidate.base)):
             document.require_current(self.path, file.fingerprint)
@@ -796,7 +800,7 @@ class SettingsFile:
             if PRIVATE_PENDING in forget:
                 journal = self.store.recall(PRIVATE_PENDING)
                 if not self.matches_volume(journal):
-                    raise AgentError("configuration", "Credential volume changed during the write")
+                    raise AgentError("configuration", msg("config_volume_changed"))
                 pending["volume"] = journal["volume"]
                 pending["records"][ALLOCATION + journal["id"]] = allocation_record(journal, "committed")
             self.store.remember(PENDING, pending)
@@ -843,7 +847,7 @@ class SettingsFile:
             if file.fingerprint != self.fingerprint:
                 continue
             parsed = self.parse(file.raw)
-            if "sections" in parsed.base.get("plex", {}):
+            if not options.get("preserve_layout") and "sections" in parsed.base.get("plex", {}):
                 # Resolve the old defaults before applying an edit to the layout or the service.
                 parsed = self.config.candidate(explicit_layout(parsed.base))
             target = deepcopy(parsed.base)
@@ -857,6 +861,6 @@ class SettingsFile:
             except OSError as exc:
                 if exc.errno not in {errno.EBUSY, errno.EROFS, errno.EACCES, errno.EPERM}:
                     raise
-                self.migration_error = MOUNT_HELP
-                raise AgentError("configuration", MOUNT_HELP) from exc
-        raise AgentError("configuration_changed", "Configuration changed repeatedly during the save")
+                self.migration_error = msg("config_read_only")
+                raise AgentError("configuration", msg("config_read_only")) from exc
+        raise AgentError("configuration_changed", msg("config_repeated_changes"))

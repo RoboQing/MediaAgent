@@ -1,20 +1,37 @@
 # 故障排查
 
+[English](troubleshooting.en.md) · [用户手册](../README.md)
+
 ## 先看哪里
 
-- 打开「设置」查看「健康检查」。如果检查结果不完整，未能核实的问题会保留上次记录，稍后可点「重新检查」。
-- 单个任务停住时，打开「整理 → 整理记录」，在「任务」中按状态筛选。遇到「修正识别」时，可直接点旁边的「查看完整任务」。其他任务先点「查看任务」或「审阅方案」，再点「查看完整任务」。也可以用 `mediaagent jobs show JOB_ID` 查看原因和处理建议。
-- **任务状态：** `mediaagent jobs status JOB_ID`。`status` 和 `step` 说明任务停在哪一步，`error` 给出错误码或需要你确认的问题，`decision` 记录识别过程（见 [识别与核验](../concepts/recognition.md)），`warnings` 记录元数据语言等警告。
-- **常驻服务日志：** `docker compose logs mediaagent`。`serve` 每一轮遇到的同步和扫描错误会以 JSON 输出到标准错误。
-- **配置概览：** `mediaagent call setup_status`，以及 `mediaagent storage`。
+只有一部影片出了问题，打开「整理 → 整理记录」，找到它的「查看完整任务」。先对照**源文件、目标路径和状态**。如果很多任务同时停住，先到「设置 → 健康检查」看硬盘和服务是否在线。
 
-命令执行中的应用错误输出 `{"error": {"code": ..., "message": ...}}`。所有错误码的含义见 [错误码](../reference/error-codes.md)。
+| 你看到的情况 | 先做什么 |
+|---|---|
+| 我选了自动整理，它还在等我 | 打开「待确认」。还有拿不准的影片时，点「修正识别」。之前只保存了修正时，核对整批去向后点「确认并整理」 |
+| 能看见目标路径，播放器里却没有 | 看文件行是否为「仅演练」或「待批准」。只有「已整理」表示已经核实库里的文件。已整理仍看不到时，先[核对播放器路径](paths-and-mounts.md) |
+| 改了一集，另一集和字幕也变了 | 对照「本次整理」里的原目标和新去向。两集不能指向同一目标。字幕跟错了，在「配对视频」选择同目录中正确的一集 |
+| 下载显示还有两集，当前页只找到一集 | 数量按整条下载计算，字幕不单独计数。翻页检查其他视频。原任务结束后，可以[单独整理剩余的一集](automation-and-approval.md#整理部分文件后继续处理) |
+| 另一个任务正在处理文件 | 打开已有任务继续处理。人工审阅会保留这批文件，结束或取消后才能另建任务。取消会保留已经放好的文件 |
+| 换版本后提示 `database_version` | 保留整个原目录，按[已有部署怎么试用](../getting-started/deploy.md#已有部署怎么试用)准备空状态目录。媒体库和源文件都不用搬 |
+
+<details>
+<summary>需要进一步排查时，查看任务详情和日志</summary>
+
+- `mediaagent jobs show JOB_ID` 显示文件清单和处理建议。
+- `mediaagent jobs status JOB_ID` 中的 `status` 和 `step` 说明任务停在哪一步，`error` 给出问题，`decision` 记录[识别过程](../concepts/recognition.md)，`warnings` 记录元数据语言等警告。
+- `docker compose logs mediaagent` 显示常驻服务的下载同步和扫描错误。
+- `mediaagent call setup_status` 和 `mediaagent storage` 可以核对当前设置和存储。
+
+命令返回的错误包含 `code` 和 `message`，含义见[错误码](../reference/error-codes.md)。
+
+</details>
 
 ## 设置无法保存
 
 - **保存后有待批准计划需要重新生成。** 先核对提示中的计划数。点「取消」可保留当前修改。点「继续保存」后，可通过「已保存，查看待处理任务」打开列表。命令行收到 `plan_impact` 时，见[确认保存对待批准计划的影响](../reference/cli.md#确认保存对待批准计划的影响)。
 
-  **重新生成的方案采用当前审批方式。** 请先到「设置 → 自动整理」核对。若已改为「直接整理」，新方案会直接进入执行队列，常驻服务可能在你查看前就创建链接。需要先审阅文件去向时，请确保已选中并保存「整理前先审批」，再打开受影响的任务，点「按当前设置重新生成整理方案」。
+  **重新生成前先核对整理方式。** 希望每次都先看去向，就在「设置 → 自动整理」中选择「人工审阅」并保存，再打开受影响的任务，点「按当前设置重新生成整理方案」。选「自动整理」时，符合条件的新方案可能直接执行。已经手动保存过修正的任务仍会等你确认。
 - **配置只读。** 先看「设置 → 系统」中的文件路径、配置权限和加载错误，或运行 `mediaagent config show --json`。旧的只读单文件挂载需要按[部署说明](../getting-started/deploy.md)换成可写目录，统一更新所有共用状态卷的容器。手改语法有误时，先按 `mediaagent config check` 提示的位置修正文件。
 - **`configuration_changed`。** 打开「整理 → 整理记录 → 配置变更」或运行 `mediaagent config history`，核对后来的手动修改、服务地址和凭据状态。刷新后重新审阅。如果提示提案需要重新创建，请按当前配置生成新提案。
 - **确认重定向。** 复用已有凭据并更改实际端点会返回 `permission_denied` 和确认提示。核对新地址能否接收该凭据，包括 `url_env` 解析出的地址。确认无误后，在网页同意显示的具体地址并验证密码；CLI 在原命令上加 `--confirm-redirect ENDPOINT`。
@@ -24,7 +41,7 @@
 
 | 页面提示 | 下一步 |
 |---|---|
-| `plan_changed` | 重新打开任务，核对当前源文件或计划。用 CLI 提交映射时，即使尚无计划，也可用 `mediaagent call get_job_status --args '{"job_id":"JOB_ID","review":true}'` 取得 `review_version`。核对后用 `mediaagent jobs resume JOB_ID --mappings mappings.json --plan REVIEW_VERSION` 提交。生成计划后用 `mediaagent show PLAN_ID` 审阅，再用 `mediaagent jobs resume JOB_ID --approve --plan PLAN_ID` 批准 |
+| `plan_changed` | 先保留当前窗口，对照草稿和最新去向。有人先整理了同一集、改了配对或换过文件时，旧方案会失效。重新打开任务后核对当前清单。命令行用 `mediaagent jobs show JOB_ID` 取得新版本，再[预览整批修改](automation-and-approval.md#命令行与高级设置) |
 | `rollback_changed` | 重新预览撤回清单，核对条目和摘要。CLI 单独运行 `rollback PLAN_ID` 也会以此码要求确认 |
 | `target_changed` | 目标的内容、文件身份或路径映射与预期不同。保留现有文件，检查其他程序的改动和存储映射，再核对计划 |
 
@@ -82,14 +99,14 @@
 
 | 状态 | 含义与处理 |
 |---|---|
-| `WAITING_EVENT` | 在等待外部条件或自动重试，`error` 为原因。暂时性错误最多尝试 8 次，间隔从 2 秒起逐次翻倍；存储不可用和模型额度不足会一直等待 |
-| `NEEDS_INPUT` | 需要你确认。先查看 `error` 或 `decision`。规划缺少映射时，用 `jobs resume JOB_ID --mappings mappings.json` 补充。若进入 `NEEDS_APPROVAL`，再按下一行核对并批准。库中已有冲突时先核对冲突项。刮削步骤中修正 TMM 后用 `jobs resume JOB_ID` 重新提交 |
-| `NEEDS_APPROVAL` | 用 `mediaagent show PLAN_ID` 审阅计划，核对任务的 `resolved_policy.execution` 后，再用 `jobs resume JOB_ID --approve --plan PLAN_ID` 批准 |
-| `FAILED` | 重试用尽或遇到无法自动恢复的错误。排除原因后，`jobs resume JOB_ID` 从失败的步骤重新开始 |
+| 正在等待 `WAITING_EVENT` | 正在等外部服务或自动重试。临时错误最多尝试 8 次，存储不可用和模型额度不足会继续等待 |
+| 需要你确认 `NEEDS_INPUT` | 核对片名、年份和季集，解决冲突或跳过对应文件。卡在刮削步骤时，修复 TMM 后点「重试」 |
+| 待审批 `NEEDS_APPROVAL` | 点「审阅方案」，核对视频和字幕。要让文件入库，点「确认并整理」。也可以用 `mediaagent jobs resume JOB_ID --approve --plan PLAN_ID` |
+| 失败 `FAILED` | 排除页面提示的原因后点「重试」，或运行 `mediaagent jobs resume JOB_ID` 从失败的步骤继续 |
 
-常见原因：
+遇到下面几种错误时，可以这样处理。
 
-- `permission_denied`：缺少对应的权限，或处于 `consult` 模式。完整流程需要 `create_links`、`scrape_metadata` 和 `refresh_plex`。
+- 遇到 `permission_denied` 时，检查是否处于咨询模式。要实际整理，需开启「在媒体库创建链接」。连接 TMM 或 Plex 后，分别核对「写入海报和影片信息」和「通知 Plex 刷新」。
 - 遇到 `policy_changed` 时，权限、存储或生效的自动化配置等发生了变化。整理任务请先[核对当前审批方式](#设置无法保存)，再到任务页点「按当前设置重新生成整理方案」。若是已排队的授权下载，相同实例和种子哈希会复用原任务，见[授权下载](authorized-downloads.md#提交)。
 - `duplicate_media` 或 `target_conflict`：库中已有同一作品的文件，或多个源文件对应同一目标。任务回到规划步骤等待确认。
 - `busy`：另一个操作正在进行，稍后会自动重试。
@@ -120,4 +137,4 @@
 
 - `Private input requires an interactive terminal`：`private-input` 必须在交互终端中运行，不要加 `-T`，也不要用管道输入。
 - `missing_dependency`：缺少 7-Zip（读取 `.7z` 字幕包）、ffprobe（检查内嵌字幕轨）或 MCP 依赖。官方镜像已包含这些组件。自行安装时，在项目根目录的 Python 虚拟环境中运行 `python -m pip install ".[mcp,recognition]"` 安装 Python 依赖。另外还需安装系统程序，例如在提供相应软件包的 Debian 系统上执行 `sudo apt-get update` 和 `sudo apt-get install ffmpeg 7zip`。确认运行用户的 `PATH` 中能找到 `ffmpeg`、`ffprobe` 和 `7z` 或 `7zz`。
-- `database_version`：状态数据库由更新版本的 MediaAgent 创建。请使用相同或更新的版本，不要降级。
+- **看到 `database_version`**。当前版本无法打开这个状态目录。请保留原目录，用原来的版本查看记录。要试用当前版本，请[使用独立的空状态目录](../getting-started/deploy.md#已有部署怎么试用)。

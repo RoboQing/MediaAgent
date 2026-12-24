@@ -115,7 +115,7 @@ td small { display: block; color: var(--muted); }
 .field small { display: block; font-weight: 400; margin-top: .3rem; }
 .check { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
 .check input { width: 1rem; height: 1rem; accent-color: var(--accent); }
-.form-actions { display: flex; gap: .6rem; justify-content: flex-end; margin-top: 1.4rem; }
+.form-actions { display: flex; gap: .6rem; flex-wrap: wrap; justify-content: flex-end; margin-top: 1.4rem; }
 .primary { color: white; background: var(--accent); border-color: var(--accent); font-weight: 600; }
 .primary:hover { color: white; background: #094e41; }
 .auth-panel .primary { width: 100%; }
@@ -344,12 +344,15 @@ dialog::backdrop { background: rgb(18 43 47 / 52%); }
 .actions button:hover { border-color: var(--accent); }
 .entry input { margin-right: .6rem; }
 .download-panel h2 { margin-bottom: 1rem; }
+.download-filters { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+.download-filters .field { flex: 1 1 9rem; margin: 0; min-width: 0; }
+.download-name small { display: block; color: var(--muted); }
 .download-group { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .download-group > summary { display: flex; align-items: center; gap: .5rem; padding-block: .85rem; }
 .download-group > summary::-webkit-details-marker { display: none; }
 .download-group > summary::before { content: ''; width: 1rem; height: 1rem; flex: none; background: url(./vendor/lucide/chevron-right.svg) center / contain; }
 .download-group > summary:hover { color: var(--accent); }
-.download-group > summary span { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; font-size: .875rem; color: var(--muted); }
+.download-group > summary span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; font-size: .875rem; color: var(--muted); }
 .download-group[open] > summary { background: var(--ground); padding-inline: .65rem; }
 .download-group[open] > summary::before { transform: rotate(90deg); }
 .download-group[open] .entry { padding-block: .85rem; }
@@ -359,7 +362,7 @@ dialog::backdrop { background: rgb(18 43 47 / 52%); }
 }
 @media (max-width: 40rem) {
   .download-group > summary { display: grid; grid-template-columns: 1rem 1fr; gap: .35rem; }
-  .download-group > summary span { grid-column: 2; margin: 0; white-space: normal; }
+  .download-group > summary span:last-child { grid-column: 2; margin: 0; white-space: normal; }
 }
 .task-detail h3 { font-size: 1rem; margin: 1rem 0 .25rem; }
 @media (max-width: 68rem) {
@@ -391,6 +394,11 @@ dialog.correction select { display: block; width: 100%; margin: .35rem 0 0; padd
 .correction .check:hover, .correction .check:has(:checked) { background: var(--wash); }
 .correction small { font-size: .875rem; color: var(--muted); }
 .correction .folder-preview { padding: .75rem; margin-top: .75rem; background: var(--ground); border-radius: .4rem; font-size: .9rem; }
+.correction .folder-preview + fieldset { margin-top: 1rem; }
+.review-files { margin: 0; padding: 0; list-style: none; }
+.review-files li { padding: .75rem; border-top: 1px solid var(--line); font-size: .9rem; }
+.review-files li[aria-current] { background: var(--wash); }
+.review-files label { display: block; margin-top: .5rem; }
 .correction .form-actions, .task-detail .form-actions { flex-wrap: wrap; align-items: center; }
 .correction .form-actions > div { margin-right: auto; }
 .correction button.primary:disabled { cursor: default; border-color: var(--line); background: var(--ground); color: var(--muted); }

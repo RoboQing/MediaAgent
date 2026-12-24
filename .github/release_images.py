@@ -52,12 +52,13 @@ def bundle(compose_yaml, tag):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "MediaAgent"
         folder.mkdir()
-        for name in (".env.example", "config.example.toml", "LICENSE", "NOTICE", "README.md",
-                     "docs/images/guide/13-settings.png"):
+        for name in (".env.example", "config.example.toml", "LICENSE", "NOTICE", "README.md", "README.en.md",
+                     "docs/images/guide/11-approved.png", "docs/images/guide-en/11-approved.png"):
             target = folder / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(name, target)
         shutil.copyfile("docs/agents/AGENTS.md", folder / "AGENTS.md")
+        shutil.copyfile("docs/agents/AGENTS.en.md", folder / "AGENTS.en.md")
         (folder / "compose.yaml").write_text(compose_yaml)
         shutil.copyfile(folder / ".env.example", folder / ".env")
         subprocess.run(["docker", "compose", "--profile", "*", "config", "--quiet"], cwd=folder, check=True)

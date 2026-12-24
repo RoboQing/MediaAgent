@@ -4,6 +4,9 @@
 # Application package and build metadata
 !pyproject.toml
 !README.md
+!README.en.md
+!SECURITY.md
+!SECURITY.en.md
 !LICENSE
 !NOTICE
 !src/mediaagent
@@ -14,6 +17,7 @@
 # Development image targets: test, eval and pal-probe
 !.github/release_images.py
 !tests/test*.py
+!tests/fixtures/*.json
 !tests/acceptance_fakes.py
 !tests/mount_fakes.py
 !tests/web_auth_fixture.py
@@ -26,13 +30,16 @@
 !release/public-files.txt
 !scripts/gen_reference.py
 !CHANGELOG.md
-!docs/README.md
+!docs/README*.md
 !docs/concepts/*.md
 !docs/getting-started/*.md
 !docs/guides/*.md
 !docs/reference/*.md
 !docs/images/guide/*.png
-!docs/agents/AGENTS.md
+!docs/images/guide-en/*.png
+!docs/agents/AGENTS*.md
+!skills/mediaagent/SKILL*.md
+!compose.yaml
 !config.example.toml
 
 # Local files are excluded even inside the package tree.
@@ -40,6 +47,7 @@
 **/*.py[cod]
 **/.env
 **/.env.*
+!.env.example
 **/*.env
 **/config.toml
 **/private

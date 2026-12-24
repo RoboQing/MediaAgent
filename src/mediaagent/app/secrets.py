@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from ..i18n import msg
 from ..config.catalog import entries
 from ..config.document import sync_directory
 from ..config.file_service import ALLOCATION, CLEANUP, PENDING, PRIVATE_PENDING, allocation_record, private_volume
@@ -29,7 +30,7 @@ PRIVATE_REFERENCE = re.compile(
 
 def private_reference(reference):
     if not isinstance(reference, str) or not PRIVATE_REFERENCE.fullmatch(reference):
-        raise AgentError("invalid_arguments", "Invalid private input reference")
+        raise AgentError("invalid_arguments", msg("app_private_reference"))
     return reference
 
 
@@ -124,7 +125,7 @@ def private_file_identity(reference):
     except FileNotFoundError:
         return None
     except OSError:
-        raise AgentError("invalid_state", "Invalid private file") from None
+        raise AgentError("invalid_state", msg("app_private_file")) from None
 
 
 _REPLACE_ANY = object()
@@ -148,7 +149,7 @@ def create_exclusive(target, value):
     try:
         descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     except FileExistsError:
-        raise AgentError("invalid_state", "Credential file already exists") from None
+        raise AgentError("invalid_state", msg("app_private_exists")) from None
     identity = None
     try:
         with os.fdopen(descriptor, "wb", closefd=False) as handle:
@@ -175,7 +176,7 @@ def private_bytes(value):
     if isinstance(value, str):
         value = value.encode()
     if not isinstance(value, bytes) or not 1 <= len(value) <= 8192:
-        raise AgentError("invalid_arguments", "Invalid private input length")
+        raise AgentError("invalid_arguments", msg("app_private_length"))
     return value
 
 
@@ -197,17 +198,17 @@ def publish_private_input(entry, value):
     else:
         with open_secret(entry["reference"]) as handle:
             if file_identity(os.fstat(handle.fileno())) != entry["previous"]:
-                raise AgentError("invalid_state", "Credential file changed")
+                raise AgentError("invalid_state", msg("app_credential_changed"))
             entry["backup"] = create_exclusive(backup, handle.read(8193))
         entry["candidate"] = create_exclusive(candidate, data)
         if private_file_identity(entry["reference"]) != entry["previous"]:
-            raise AgentError("invalid_state", "Credential file changed")
+            raise AgentError("invalid_state", msg("app_credential_changed"))
         os.replace(candidate, target)
         entry["written"] = entry["candidate"]
     sync_directory(target.parent)
     identity = private_file_identity(entry["reference"])
     if not identity or identity[:4] != entry["written"][:4]:
-        raise AgentError("invalid_state", "Credential file changed")
+        raise AgentError("invalid_state", msg("app_credential_changed"))
     return identity
 
 
@@ -247,7 +248,7 @@ def abort_private_write(store, journal):
 def private_write(store, path, entries, values):
     volume = private_volume()
     if volume is None:
-        raise AgentError("configuration", "Credential directory is unavailable")
+        raise AgentError("configuration", msg("app_credential_folder"))
     journal = {"id": uuid.uuid4().hex, "path": str(path), "volume": volume,
                "files": [dict(entry) for entry in entries]}
     store.remember(PRIVATE_PENDING, journal)
@@ -291,7 +292,7 @@ def write_private_value(reference, value, *, expected_file=_REPLACE_ANY):
     # Validate the existing file even for an explicit operator replacement.
     current = private_file_identity(reference)
     if expected_file is not _REPLACE_ANY and current != expected_file:
-        raise AgentError("invalid_state", "Credential file changed")
+        raise AgentError("invalid_state", msg("app_credential_changed"))
     with NamedTemporaryFile(dir=directory, delete=False) as handle:
         temp = Path(handle.name)
         identity = file_identity(os.fstat(handle.fileno()))
@@ -301,7 +302,7 @@ def write_private_value(reference, value, *, expected_file=_REPLACE_ANY):
             identity = file_identity(os.fstat(handle.fileno()))
             os.fsync(handle.fileno())
             if expected_file is not _REPLACE_ANY and private_file_identity(reference) != expected_file:
-                raise AgentError("invalid_state", "Credential file changed")
+                raise AgentError("invalid_state", msg("app_credential_changed"))
             os.replace(temp, target)
             return file_identity(os.fstat(handle.fileno()))
         finally:

@@ -2,7 +2,9 @@
 
 # CLI 命令参考
 
-本页根据 `mediaagent` 的参数解析器生成。默认显示便于阅读的文字或带缩进的 JSON。加全局参数 `--json` 时，结果和错误各占一行，适合脚本读取。应用错误在标准错误的最后一行返回 JSON。`private-input` 成功时标准输出为空。参数解析错误以状态码 2 退出；加 `--json` 时返回 `invalid_arguments` 错误，否则显示用法。各命令的用法说明见[入门](../README.md#入门)和[指南](../README.md#指南)。
+[English](cli.en.md) · [用户手册](../README.md)
+
+本页根据 `mediaagent` 的参数解析器生成。默认显示便于阅读的文字或带缩进的 JSON。加全局参数 `--json` 时，结果和错误各占一行，适合脚本读取。应用错误在标准错误的最后一行返回 JSON。`private-input` 成功时标准输出为空。参数解析错误以状态码 2 退出，加 `--json` 时返回 `invalid_arguments` 错误，否则显示用法。用法示例见[命令行入门](../getting-started/first-run-cli.md)和[用户手册](../README.md)。
 
 ## 全局参数
 
@@ -10,11 +12,13 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 全局参数写在子命令之前，例如 `mediaagent --config /config/settings/config.toml jobs list`。`--json` 和 `--confirm-plan-impact TOKEN` 也可以写在命令末尾。
 
+命令行默认依次取 `LC_ALL`、`LC_MESSAGES`、`LANG` 中首个非空值。用 `mediaagent config set ui.language en` 指定英文，或用 `mediaagent config unset ui.language` 恢复自动选择。[语言设置](configuration.md#ui)
+
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
 | `--confirm-plan-impact` | 选项 | 否 |  |  |
 | `--config` | 选项 | 否 |  | 环境变量 `MEDIAAGENT_CONFIG`，未设置时为 `config.toml` |
-| `--json` | 开关；配置、会话、审计和用量命令使用该开关输出 JSON | 否 |  |  |
+| `--json` | 开关，输出 JSON | 否 |  |  |
 
 ## 确认保存对待批准计划的影响
 
@@ -300,7 +304,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent jobs replan`
 
-按当前审批方式为同一任务重新生成整理方案。仅演练生成预览，整理前先审批等待批准，直接整理进入执行队列。对演练任务加 --formal 可为本任务生成待批准的正式方案。全部跳过的任务可用 --restore-index 和 --plan（审阅版本）恢复单个文件。
+按当前设置为同一任务重新生成方案。只看效果时生成预览。人工审阅或已手动保存过修正的任务等待确认，其余符合条件的任务可自动执行。对演练任务加 --formal 可为本任务生成待批准的正式方案。全部跳过的任务可用 --restore-index 和 --plan（审阅版本）恢复单个文件。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -311,7 +315,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent jobs resume`
 
-继续任务或提交人工映射。用 --plan 指定 `jobs show` 的 review_version，--mappings 提供映射文件。加 --preview 只预览一条映射，去掉后保存。需要批准时，用 --approve 和 --plan 指定新整理方案 ID。
+继续任务或提交人工映射。用 --plan 指定 `jobs show` 的 review_version，--mappings 提供映射文件。加 --preview 预览单条映射，--preview-review 预览整份草稿。用相同的映射和版本，加 --review-token TOKEN 保存预览过的修改。再同时提供 --approve 即可确认并整理。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -320,6 +324,8 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `--plan` | 选项 | 否 |  |  |
 | `--approve` | 开关 | 否 |  |  |
 | `--preview` | 开关 | 否 |  |  |
+| `--preview-review` | 开关 | 否 |  |  |
+| `--review-token` | 选项 | 否 |  |  |
 
 #### `mediaagent jobs show`
 

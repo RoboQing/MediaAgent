@@ -16,9 +16,10 @@ from importlib.metadata import PackageNotFoundError, version
 from itertools import islice
 from pathlib import Path
 
+from ..i18n import msg
 from ..capabilities import OFFSET, PAGE_100, capability
 from ..config import AgentError
-from ..config.catalog import display
+from ..config.catalog import SETTINGS_PAGES, display
 from ..config.file_service import CALL_AUDIENCE, record
 from ..store.web_store import GUIDE_STATE, defer_fresh_sync
 from ..config.proposals import pending_proposals
@@ -85,7 +86,7 @@ def usage_date(value, default):
             return parsed
     except (ValueError, TypeError):
         pass
-    raise AgentError("invalid_arguments", "请使用 YYYY-MM-DD 格式的日期。")
+    raise AgentError("invalid_arguments", msg("date_format"))
 
 
 def usage_totals():
@@ -159,12 +160,11 @@ class OverviewService:
         with self.store.connect() as db:
             rows = db.execute("""SELECT a.id, a.at, a.interface, a.action, a.confirmation_used,
                                  CASE WHEN a.action!='credential_provided' THEN a.subject END AS subject,
-                                 CASE WHEN json_extract(owner.value, '$') IS NULL THEN p.id END AS rollback_plan
+                                 CASE WHEN p.executing_job IS NULL THEN p.id END AS rollback_plan
                                  FROM audit a
                                  LEFT JOIN plans p ON p.id=a.subject AND p.status=a.action
                                      AND p.status IN ('applying','applied','rolling_back')
                                      AND p.kind IN ('migration','organization')
-                                 LEFT JOIN memory owner ON owner.scope='plan:job:' || p.id
                                  ORDER BY a.id DESC LIMIT ? OFFSET ?""", (limit, offset))
             return [dict(row) for row in rows]
 
@@ -233,7 +233,7 @@ class OverviewService:
         end = usage_date(until, now)
         start = usage_date(since, end.replace(day=1))
         if end < start or group_by not in ("day", "model", "purpose"):
-            raise AgentError("invalid_arguments", "请检查日期范围和分组。")
+            raise AgentError("invalid_arguments", msg("date_range"))
         cache = self.cached_model_prices()
         overrides = self.config.data.get("pricing", {}).get("overrides", {})
         dimensions = {"day": ("day",), "model": ("provider", "model"), "purpose": ("purpose",)}[group_by]
@@ -277,18 +277,18 @@ class OverviewService:
                            expected_revision: int | None = None, automation: dict | None = None,
                            settings_revision: str | None = None):
         if not isinstance(values, dict) or type(initialize) is not bool:
-            raise AgentError("invalid_arguments", "引导进度格式无效。")
+            raise AgentError("invalid_arguments", msg("guide_format"))
         for key, value in values.items():
             if key in GUIDE_FLAGS:
                 valid = type(value) is bool
             else:
                 valid = key == "step" and type(value) is int and 0 <= value < 4
             if not valid:
-                raise AgentError("invalid_arguments", "引导进度包含未知字段或无效的值。")
+                raise AgentError("invalid_arguments", msg("guide_fields"))
 
         if values.get("inProgress") and not initialize:
             if type(expected_revision) is not int or expected_revision < 0:
-                raise AgentError("invalid_arguments", "请提交页面读取的引导进度修订号。")
+                raise AgentError("invalid_arguments", msg("guide_revision"))
 
         reviewed = set()
         if values.get("completed"):
@@ -297,17 +297,17 @@ class OverviewService:
             reviewed = {"serviceVersion"}
         # Only the Web initializer imports a legacy browser record.
         if initialize and CALL_AUDIENCE.get() != "web" and values.keys() - {"inProgress"}:
-            raise AgentError("invalid_arguments", "初始化只能开始引导。请另行提交核对过的配置版本。")
+            raise AgentError("invalid_arguments", msg("guide_begin"))
         required = set() if initialize else reviewed
         expected = {} if expected_versions is None else expected_versions
         if not isinstance(expected, dict) or expected.keys() != required or any(
                 not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in expected.values()):
-            raise AgentError("invalid_arguments", "请提交此步骤核对过的配置指纹。")
+            raise AgentError("invalid_arguments", msg("guide_fingerprint"))
 
         # A stale tab may still believe setup is unfinished; compare against the current settings.
         defer = bool(values.get("inProgress")) and values.keys() <= {"inProgress", "dismissed"} and not initialize
         if automation is not None and (initialize or values != {"completed": True, "dismissed": True, "inProgress": False}):
-            raise AgentError("invalid_arguments", "只能在保存并完成引导时提交自动化设置。")
+            raise AgentError("invalid_arguments", msg("guide_automation"))
         with self.store.lock("setup"):
             current = {}
             if initialize or reviewed or defer:
@@ -315,24 +315,24 @@ class OverviewService:
                 writer.refresh_locked()
                 writer.require_current_mount()
                 if writer.error and reviewed and not initialize:
-                    raise AgentError("configuration", "配置加载失败，请检查配置后重新核对。")
+                    raise AgentError("configuration", msg("guide_failed"))
                 current = guide_versions(writer.config)
                 if any(current[key] != value for key, value in expected.items()):
-                    raise AgentError("configuration_changed", "配置已更改，请重新核对当前设置。")
+                    raise AgentError("configuration_changed", msg("settings_changed"))
             if automation == {}:
                 if settings_revision != writer.fingerprint[2]:
-                    raise AgentError("configuration_changed", "配置已更改，请重新加载并核对后再保存。")
+                    raise AgentError("configuration_changed", msg("revision"))
                 saved = self._save_guide_state(values, initialize, current, expected_revision)
                 return {**saved, "settings_revision": settings_revision, "download_status": guide_download_status(writer.config)}
             if automation is not None:
                 state = self.get_guide_state() or {}
                 if expected_revision is not None and state.get("revision", 0) != expected_revision:
-                    raise AgentError("invalid_state", "引导进度已更改，请重新加载。")
+                    raise AgentError("invalid_state", msg("guide_changed"))
 
                 def completion(candidate):
                     versions = guide_versions(candidate)
                     if versions["serviceVersion"] != expected["serviceVersion"]:
-                        raise AgentError("configuration_changed", "配置已更改，请重新核对当前设置。")
+                        raise AgentError("configuration_changed", msg("settings_changed"))
                     # Journal completion with the file replacement so recovery opens sync for the reviewed policy.
                     return {GUIDE_STATE: {**state, **values, **versions, "revision": state.get("revision", 0) + 1}}
 
@@ -356,7 +356,7 @@ class OverviewService:
             if expected_revision is not None and expected_revision != revision:
                 if values.get("inProgress") and values.keys() <= {"inProgress", "dismissed"} and not initialize:
                     return state
-                raise AgentError("invalid_state", "引导进度已更改，请重新加载。")
+                raise AgentError("invalid_state", msg("guide_changed"))
             deferring = values.get("inProgress") and values.keys() <= {"inProgress", "dismissed"} and not initialize
             if deferring and state.get("completed") and state.get("automationVersion") == current.get("automationVersion"):
                 return state
@@ -399,7 +399,7 @@ class OverviewService:
         if group == "decisions":
             rows = [dict(row) for row in page]
         else:
-            rows = self._job_page([self.store._job_record(row) for row in page], check)
+            rows = self._job_page([self.store._job_record(row, db) for row in page], check)
 
             def priority(row):
                 if row["explanation"] or row["action"] in {"correct", "replan"}:
@@ -436,7 +436,7 @@ class OverviewService:
     def list_pending_items(self, group: str, limit: int = 20, offset: int = 0):
         self.bounds(limit, offset, 100)
         if group not in PENDING_GROUPS:
-            raise AgentError("invalid_arguments", "Unknown pending group")
+            raise AgentError("invalid_arguments", msg("app_pending_group"))
         with self.store.connect() as db:
             db.execute("BEGIN")
             return self._pending_group(db, group, limit, offset)
@@ -447,12 +447,7 @@ class OverviewService:
         with self.store.connect() as db:
             db.execute("BEGIN")
             # History can verify a source through any job or independently executed plan.
-            sources = {}
-            for job_id, files, plan in self.store.history_sources(db):
-                if plan:
-                    files = self._plan_refs(files, plan, include_missing=True)
-                for ref in files:
-                    sources.setdefault((ref["root"], ref["path"]), job_id)
+            sources = self.store.recent_sources(db)
             lookup = self.executor.placement_lookup(sources, with_times=True)
             evidence = {}
 
@@ -476,24 +471,19 @@ class OverviewService:
                 field = display(("pathspace", "roots", name, "path"))
             page, breadcrumb = field_location(field)
             findings.append({"code": storage["status"], "subject": name,
-                             "subject_text": "媒体库" if name == "library" else name,
-                             "title": "未配置" if missing else "存储离线",
-                             "what": "请设置媒体库目录。" if missing else "无法访问目录，请检查挂载和读取权限。",
+                             "subject_text": SETTINGS_PAGES["storage"] if name == "library" else name,
+                             "title": msg("not_configured") if missing else msg("offline"),
+                             "what": msg("choose_library") if missing else msg("folder_unavailable"),
                              "settings": {"page": page, "field": field, "breadcrumb": breadcrumb}})
 
-        # Pick destinations in history order before loading the jobs that describe them.
-        selected = {}
-        for key, job_id in sources.items():
-            if Path(key[1]).suffix.lower() in VIDEO and (placement := check(key)) and placement.state == "placed":
-                selected.setdefault(placement.target, job_id)
-                if len(selected) == 3:
-                    break
-        jobs = [self.store.job(job_id) for job_id in dict.fromkeys(selected.values())]
         recent = {}
-        for job in self._job_page(jobs, evidence.get):
-            for row in job["work_rows"]:
-                if row["kind"] == "result" and selected.get(row["target"]) == job["id"]:
-                    recent.setdefault(row["target"], row)
+        for key, (job_id, position) in sources.items():
+            if Path(key[1]).suffix.lower() not in VIDEO or not (placement := check(key)):
+                continue
+            if placement.state == "placed" and placement.target not in recent:
+                recent[placement.target] = self._placed_row(key, placement, job_id, position)
+                if len(recent) == 3:
+                    break
         return {**groups, "pending": list(pending.values()), "remaining": remaining, "findings": findings,
                 "recent": list(recent.values()), "health_summary": report["summary"]}
 
@@ -504,10 +494,11 @@ class OverviewService:
             db.execute("BEGIN")
             # The badge, the workbench counts and the pending page read the same group queries.
             groups = {group: self._pending_group(db, group) for group in PENDING_GROUPS}
+        services = {kind: bool(integration_instances(self.config, kind)) for kind in PROBED_KINDS if kind != "model"}
         return {"version": application_version(), "pending_count": sum(groups.values()), "pending_groups": groups,
                 "file": self.settings_file.state(), "chat": {"available": reason is None, "reason": reason},
                 "storage_configured": bool(self.config.library or self.config.roots),
-                "services_configured": any(integration_instances(self.config, kind) for kind in PROBED_KINDS if kind != "model"),
+                "services_configured": all(services.values()), "configured_services": services,
                 "mode": self.config.mode, "approval": policy.approval, "execution": policy.execution}
 
     @capability('read')

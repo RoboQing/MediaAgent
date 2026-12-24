@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 
 from ..errors import AgentError
+from ..i18n import msg
 from .store import AUDIT_INTERFACE
 
 
@@ -60,7 +61,7 @@ class WebStore:
                                     (SELECT 1 FROM web_admin WHERE scrypt_hash=?)""",
                                  (now + seconds, digest, now, expected_hash)).rowcount
             if not updated:
-                raise AgentError("authentication", "Sign in to continue")
+                raise AgentError("authentication", msg("web_session"))
             self.store._audit(db, "web_admin", "password_confirmed")
             return db.execute("SELECT confirmed_until FROM web_sessions WHERE digest=?", (digest,)).fetchone()[0]
 
@@ -84,7 +85,7 @@ class WebStore:
                                     VALUES (1, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
                                  (username, *credentials)).rowcount
             if not created:
-                raise AgentError("invalid_state", "An administrator already exists")
+                raise AgentError("invalid_state", msg("admin_exists"))
             defer_fresh_sync(db, automation, now)
             self.store._audit(db, "web_admin", "admin_created")
             self._save_session(db, digest, expires, now, min(expires, now + confirmation_seconds))
@@ -96,7 +97,7 @@ class WebStore:
                 self._save_session(db, digest, expires, now)
                 return
             self.store._audit(db, "web_admin", "login_failure")
-        raise AgentError("authentication", "Invalid username or password")
+        raise AgentError("authentication", msg("login_invalid"))
 
     def logout(self, digest):
         with self.write() as db:
@@ -108,7 +109,7 @@ class WebStore:
                                     WHERE id=1 AND (? IS NULL OR scrypt_hash=?)""",
                                  (*credentials, expected_hash, expected_hash)).rowcount
             if not changed:
-                raise AgentError("invalid_state", "Administrator credentials changed or account is missing")
+                raise AgentError("invalid_state", msg("web_admin_changed"))
             db.execute("DELETE FROM web_sessions")
             action = "password_reset" if expected_hash is None else "password_changed"
             self.store._audit(db, "web_admin", action)

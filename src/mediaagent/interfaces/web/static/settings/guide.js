@@ -3,7 +3,7 @@ import { invoke } from '../api.js';
 import { guideSteps, serviceInfo, settingsCopy, t } from '../strings.js';
 import { SettingsChat } from '../chat.js';
 import { Notice, reveal } from '../ui.js';
-import { ServiceGuide, statusText } from './service-guide.js';
+import { ServiceGuide, serviceSummary, statusText } from './service-guide.js';
 import { Content, loadSettings, useSettings } from './pages.js';
 import { useDirtyForm } from './page-draft.js';
 import { Feedback, useAction, useLoad } from './fields.js';
@@ -66,7 +66,6 @@ function GuideReview({ state, dirty, detection, reviewServices, finish }) {
 function Steps({ state, guide, update, leaveGuard, onFinished, refreshOverview }) {
   const { guide_ready: done, guide_step, guide_versions } = state.value.status;
   const [step, select] = useState((guide_step ?? 1) - 1);
-  const [summary, setSummary] = useState('');
   const [showSummary, setShowSummary] = useState(false);
   const [pending, setPending] = useState(null);
   const [navigationError, setNavigationError] = useState('');
@@ -90,14 +89,14 @@ function Steps({ state, guide, update, leaveGuard, onFinished, refreshOverview }
   const action = useAction();
   useEffect(() => {
     if (state.value.data.file.writable && !done.every(Boolean) && !guide.inProgress && !guide.dismissed) {
-      update({ inProgress: true }, { expected_revision: guide.revision ?? 0 }).catch(() => setNavigationError('引导进度保存失败，请重新加载。'));
+      update({ inProgress: true }, { expected_revision: guide.revision ?? 0 }).catch(() => setNavigationError(t('progressFailed')));
     }
   }, []);
   const dirty = useDirtyForm(region);
   function canMove(target, discard = false) {
     if (action.busy || state.loading || region.current.querySelector('[aria-busy="true"]')) {
       setPending(null);
-      setNavigationError('正在验证或保存，请稍候。');
+      setNavigationError(t('waitSaving'));
       return false;
     }
     setNavigationError('');
@@ -145,7 +144,7 @@ function Steps({ state, guide, update, leaveGuard, onFinished, refreshOverview }
         return;
       }
       if (step === 0 && !done[0]) throw { message: modelIssue || settingsCopy.modelInstructions };
-      if (step === 1 && !done[1]) throw { message: '请选择可写的媒体库文件夹，然后保存并检查。' };
+      if (step === 1 && !done[1]) throw { message: t('saveWritableFolder') };
       if (step === 2) {
         if (state.value.status.storage_error) throw { message: state.value.status.storage_error.message };
         setShowSummary(target !== 'skip');
@@ -161,7 +160,7 @@ function Steps({ state, guide, update, leaveGuard, onFinished, refreshOverview }
       throw { code: 'configuration_changed', message: settingsCopy.reviewChanged };
     }
     if (!latest.status.guide_ready.slice(0, 3).every(Boolean)) {
-      state.refresh(); throw { message: '请先核对前面步骤的配置，再保存并完成。' };
+      state.refresh(); throw { message: t('reviewSetup') };
     }
     if (latest.status.guide_versions.automationVersion !== guide_versions.automationVersion) {
       state.refresh(); throw { message: settingsCopy.guidePolicyChanged };
@@ -193,26 +192,26 @@ function Steps({ state, guide, update, leaveGuard, onFinished, refreshOverview }
       if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault(); move('later');
     }}>${settingsCopy.later}</a></div>
-    <div class="split-layout"><ol class="guide-steps" aria-label="引导步骤">
+    <div class="split-layout"><ol class="guide-steps" aria-label=${t('guideSteps')}>
     ${guideSteps.map(([name], index) => html`<li><button aria-current=${index === step ? 'step' : undefined}
       onClick=${() => move(index)}>${index + 1}. ${name}<small>${index === 0 && step === 0 ? modelState.label : t(done[index] ? 'guideReady' : 'guidePending')}</small></button></li>`)}
     </ol><section class="panel settings-detail guide-step"><h2 ref=${heading} class="guide-step-heading" tabindex="-1">${guideSteps[step][0]}</h2>
       ${![0, 3].includes(step) && html`<p>${guideSteps[step][1]}</p>`}
       ${step >= 2 && html`<small>${t('scrapeHint')}</small>`}
-      ${step === 3 && showSummary && html`<p role="status">${summary}</p>`}
+      ${step === 3 && showSummary && html`<p role="status">${serviceSummary(state.value.data, detection.value)}</p>`}
       <fieldset ref=${region} class="page-editors" disabled=${state.saving}>${step === 2 ? html`<${ServiceGuide} key=${reset} ...${state.value}
-        refresh=${state.recheck} version=${state.version} detection=${detection} onSummary=${setSummary} discardedPlexRevision=${discardedPlexRevision.current} />` : step === 3 ?
+        refresh=${state.recheck} version=${state.version} detection=${detection} discardedPlexRevision=${discardedPlexRevision.current} />` : step === 3 ?
         html`<${ApprovalStep} key=${reset} state=${state} guide=${guide} detection=${detection} finish=${finish} />` :
         html`<${Content} guideStep onModelIssue=${setModelState} key=${step + '-' + reset} page=${pages[step]} ...${state.value}
           refresh=${state.refresh} version=${state.version} />`}</fieldset>
-      ${pending !== null && html`<div role="group" tabindex="-1" ref=${reveal} aria-label="未保存的修改"><p>此步骤有未保存的修改。</p>
-        <button onClick=${saveDraft}>返回表单并保存</button>
-        <button onClick=${() => move(pending, true)}>放弃修改并继续</button>
-        <button onClick=${() => setPending(null)}>取消</button></div>`}
+      ${pending !== null && html`<div role="group" tabindex="-1" ref=${reveal} aria-label=${settingsCopy.discardTitle}><p>${t('unsavedStep')}</p>
+        <button onClick=${saveDraft}>${t('returnAndSave')}</button>
+        <button onClick=${() => move(pending, true)}>${settingsCopy.discardAndContinue}</button>
+        <button onClick=${() => setPending(null)}>${t('cancel')}</button></div>`}
       <div class="form-actions"><button disabled=${step === 0} onClick=${() => move(step - 1)}>${settingsCopy.back}</button>
-        ${step === 2 && html`<button disabled=${action.busy || state.loading} onClick=${() => move('skip')}>全部跳过</button>`}
+        ${step === 2 && html`<button disabled=${action.busy || state.loading} onClick=${() => move('skip')}>${t('skipServices')}</button>`}
         ${step < 3 && html`<button class="primary" disabled=${action.busy || state.loading} onClick=${() => move('next')}>
-          ${step === 2 ? '继续' : settingsCopy.next}</button>`}</div>
+          ${step === 2 ? t('continueSetup') : settingsCopy.next}</button>`}</div>
       <${Feedback} action=${{ ...action, error: navigationError || action.error }} />
     </section></div>`;
 }
@@ -220,6 +219,6 @@ function Steps({ state, guide, update, leaveGuard, onFinished, refreshOverview }
 export function SetupPage({ guide, update, leaveGuard, connectionsChanged, onFinished, refreshOverview }) {
   const state = useSettings(true, true, connectionsChanged);
   return html`<${Notice} message=${state.error} />
-    ${state.error && html`<button onClick=${state.refresh}>重新加载引导</button>`}
-    ${state.value ? html`<${Steps} onFinished=${onFinished} refreshOverview=${refreshOverview} state=${state} guide=${guide} update=${update} leaveGuard=${leaveGuard} />` : html`<p role="status">正在加载…</p>`}`;
+    ${state.error && html`<button onClick=${state.refresh}>${t('reloadGuide')}</button>`}
+    ${state.value ? html`<${Steps} onFinished=${onFinished} refreshOverview=${refreshOverview} state=${state} guide=${guide} update=${update} leaveGuard=${leaveGuard} />` : html`<p role="status">${t('loading')}</p>`}`;
 }

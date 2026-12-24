@@ -1,5 +1,7 @@
 # AI 工具操作 MediaAgent
 
+[English](https://github.com/RoboQing/MediaAgent/blob/main/docs/agents/AGENTS.en.md) · [用户手册](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.md)
+
 本手册供在部署目录中协助管理员的 Codex、Claude Code、DSH 等工具使用。先确认管理员要处理的源、媒体库、任务或目标。在容器内运行 MediaAgent CLI。
 
 ## 找到部署文件
@@ -33,7 +35,7 @@ mediaagent --json audit
 mediaagent --json usage --by model
 ```
 
-将大写占位符替换为实际 ID。脚本和 AI 工具必须始终在命令前加全局参数 `--json`，不要解析不加 `--json` 时的文字输出：任务相关命令（`jobs list/show/status/pending` 等）此时输出中文说明，格式会随版本变化。加 `--json` 时，成功结果在 stdout 输出一行 JSON，错误在 stderr 输出一行 `{"error":{"code":"…","message":"…"}}`。
+将大写占位符替换为实际 ID。脚本和 AI 工具应在命令前加全局参数 `--json`。普通文字输出会随界面语言和版本变化。加 `--json` 时，成功结果在 stdout 输出一行 JSON，错误在 stderr 输出一行 `{"error":{"code":"…","message":"…"}}`。按字段名、状态值和错误码判断，保留用户原有的语言选择。
 
 应用错误退出码 1，按稳定的 `error.code` 分支。参数语法错误退出码 2；加 `--json` 时错误码为 `invalid_arguments`，并附 `usage`。`config check` 的无效结果和 `models test` 的失败结论也会返回 1，应检查 stdout 中的 `valid` 或 `code`。高级凭据命令 `mediaagent private-input REFERENCE` 成功时 stdout 为空。
 

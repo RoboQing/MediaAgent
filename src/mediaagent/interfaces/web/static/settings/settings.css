@@ -50,7 +50,7 @@
 .folder-preview { padding: .75rem; background: var(--wash); }
 .folder-preview p { margin: .25rem 0; }
 .storage-advanced { margin-block: 1rem; border-top: 1px solid var(--line); }
-.settings-detail form[aria-label="媒体库"] { padding-bottom: .75rem; }
+.settings-detail .library-editor { padding-bottom: .75rem; }
 
 .service-list { list-style: none; margin: .8rem 0 1.2rem; padding: 0; }
 .service-list > li { padding: .65rem 0; border-bottom: 1px solid var(--line); }
@@ -194,7 +194,9 @@
   .shell .topbar { gap: 0; }
   .shell .top-nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; }
   .shell .top-nav a { flex-direction: column; justify-content: center; padding: .45rem .1rem; font-size: .75rem; gap: .12rem; border-radius: 0; }
-  .shell .top-nav a { min-height: 3.875rem; }
+  .shell .top-nav a { min-height: 3.875rem; min-width: 0; text-align: center; }
+  .shell .top-nav a > span { overflow-wrap: anywhere; }
+  :lang(en) .shell .top-nav a { font-size: clamp(.625rem, 2.75vw, .75rem); }
   .shell .top-nav a[aria-current] { background: transparent; color: white; box-shadow: inset 0 3px #a6e6c7; }
   .shell .top-nav a[aria-current] img { filter: invert(1); }
   .shell .pending-badge { position: absolute; top: .15rem; right: calc(50% - 1.6rem); font-size: .65rem; }

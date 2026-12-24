@@ -6,22 +6,19 @@ JSON records; these texts are only added beside them.
 """
 
 import json
-import re
 import shlex
 from pathlib import Path
 
-from ..config.catalog import SETTINGS_CATALOG, display, key_parts, lookup, setting_label, setting_page
+from ..i18n import CatalogSection, language, msg, use_language
+from ..config.catalog import display, key_parts, lookup, setting_label, setting_page
 from ..config.file_service import needs_confirmation
 from ..errors import ErrorCode
 
 # The settings UI imports the same labels and field-to-page sections from this catalog.
-TASK_MESSAGES = SETTINGS_CATALOG["taskMessages"]
-HEALTH_MESSAGES = SETTINGS_CATALOG["healthMessages"]
-SETTINGS_PAGES = SETTINGS_CATALOG["settingsPages"]
-HOST_ACCESS = SETTINGS_CATALOG["hostAccess"]
-
-AI_SETTINGS_CHANGE = "AI 只能提出修改建议，需由管理员确认。"
-ENVIRONMENT_VALUE = "此项由部署环境提供，请修改 .env 中对应的环境变量，再重新创建容器（如 `docker compose up -d`，仅 restart 不会读取新值）"
+TASK_MESSAGES = CatalogSection("taskMessages")
+HEALTH_MESSAGES = CatalogSection("healthMessages")
+SETTINGS_PAGES = CatalogSection("settingsPages")
+HOST_ACCESS = CatalogSection("hostAccess")
 
 
 def web_change_note(key, row, writable, data):
@@ -36,46 +33,46 @@ def web_change_note(key, row, writable, data):
 
     if field.endswith("_env"):
         if not section.get(field):
-            return "要使用环境变量，请在部署配置中指定变量名，在 .env 中设置值后重新创建容器（如 `docker compose up -d`）"
-        return "环境变量名由部署配置指定，请在 .env 中修改对应的值，再重新创建容器（如 `docker compose up -d`）"
+            return msg("set_environment")
+        return msg("edit_environment")
     if field in {"model", "url"} and section.get(field + "_env"):
-        return ENVIRONMENT_VALUE
+        return msg("environment_value")
     if row["locked"]:
-        return "此项已被管理员锁定"
+        return msg("admin_locked")
     if row["tier"] == "read_only" or row.get("override"):
-        return "此项由部署环境管理"
+        return msg("deployment_managed")
     if not writable:
-        return "配置文件当前不可写"
+        return msg("read_only_config")
 
-    action = "修改并保存"
+    action = msg("edit_save")
     confirm = needs_confirmation([key])
     if model and field == "type":
-        return "模型后端类型固定为模型 API"
+        return msg("fixed_backend")
     if model and field in {"provider", "preset"}:
         if section.get("url_env"):
-            return "服务地址由部署环境提供，页面中的常用服务商已锁定"
-        action = "选择「常用服务商」后点「测试并使用」"
+            return msg("provider_locked")
+        action = msg("select_provider")
         confirm = True
     elif model and field in {"model", "url"}:
-        action = "修改后点「测试并使用」"
+        action = msg("test_model")
         confirm = True
     elif page in {"media", "downloader"} and kind in {"plex", "qbittorrent", "tmm", "tmdb", "resource_source"} and not data.get(kind):
-        action = "填写连接信息后点「保存」"
+        action = msg("add_connection")
         confirm = True
     elif row["credential"]:
         if section.get(field.removesuffix("_file") + "_env"):
-            return ENVIRONMENT_VALUE
+            return msg("environment_value")
         if page not in {"models", "media", "downloader"}:
-            return "此凭据由部署环境管理"
-        action = "更换密钥后点「测试并使用」" if model else "更换凭据后点「保存」"
+            return msg("deployment_credential")
+        action = msg("change_model_key") if model else msg("change_credentials")
     elif key == "library.libraries":
-        action = "选择对应媒体库的 Plex 分区后点「保存媒体库」"
+        action = msg("choose_plex")
     elif page == "storage" and (kind in {"library", "recognition", "anidb"} or key in {"tmdb.language", "mount_markers.library"}):
-        action = "修改后点「保存媒体库」"
+        action = msg("save_libraries")
     elif kind in {"sources", "mount_markers"}:
-        action = "修改后点「保存下载目录」"
-    note = f"在 设置 → {SETTINGS_PAGES[page]} 中{action}"
-    return note + "，保存时需验证管理员密码" if confirm else note
+        action = msg("save_download_folder")
+    note = msg("settings_action", page=SETTINGS_PAGES[page], action=action)
+    return note + msg("password_to_save") if confirm else note
 
 
 def field_location(field):
@@ -136,87 +133,95 @@ def explain_health(row, cli="mediaagent", space=None):
             "commands": commands, "cli_note": note}
 
 
-LINK_MODE_PAGE, LINK_MODE_LOCATION = field_location("library.link_mode")
-MAPPINGS_PAGE, MAPPINGS_LOCATION = field_location("qbittorrent.*.mappings")
-FIELD_LOCATIONS = {"hardlink_cross_mount": LINK_MODE_LOCATION, "qbittorrent_file_missing": MAPPINGS_LOCATION}
-STORAGE_LAYOUT = {"panel": "storage_layout", "label": TASK_MESSAGES["storageLayout"],
-                  "url": "https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md#推荐的存储布局"}
-SYMLINK_CAUSE = TASK_MESSAGES["linkAccess"]
-NO_MODEL_QUESTION = "没有设置识别用的模型，只能按文件名识别。"
-# HardlinkCrossMount stores its message, not its code, when it blocks a job at review.
-HARDLINK_MARK = "硬链接要求源文件和媒体库在同一个挂载中"
+FIELD_LOCATIONS = {"hardlink_cross_mount": "library.link_mode",
+                   "qbittorrent_file_missing": "qbittorrent.*.mappings"}
+PAGE_MESSAGES = CatalogSection("pageMessages")
 
-PAGE_MESSAGES = {
-    "reopen": "请重新打开设置页。",
-    "language": "请输入语言代码，例如 en-US。",
-    "fields": "请检查此页的设置字段。",
-    "revision": "配置已更改，请重新加载并核对后再保存。",
-    "plex_libraries": "请核对 Plex 媒体库。",
-    "downloader_connection": "下载器连接已更改，请保存连接后重新检测路径映射。",
-    "plex_connection": "Plex 连接已更改，请保存连接后重新检测路径。",
-    "credentials": "请检查服务凭据。",
-    "credential_owner": "请核对服务名称和凭据。",
-    "all_credentials": "请填写此服务的全部凭据。",
-    "model": "请先设置对话模型。",
-    "storage_form": "请提供需要核验的存储路径和标记。",
-    "storage_keys": "存储表单只接受下载目录、媒体库路径、挂载标记和语言设置。",
-    "storage_value": "无效的存储字段。",
-    "address": "请先填写服务地址。",
-    "detect_path": "请重新检测 Plex 路径。",
-    "review_path": "请重新核对 Plex 检测结果。",
-    "manual_path": "请核对手动填写的路径和检测结果。",
-    "empty": "没有需要保存的修改。",
-}
-
-STATUS_TEXT = {
-    "NEEDS_APPROVAL": "待审批", "NEEDS_INPUT": "需要你确认", "READY": "排队中", "RUNNING": "正在整理",
-    "WAITING_EVENT": "等待中", "DRY_RUN": "演练完成", "COMPLETED": "已完成", "FAILED": "失败", "CANCELLED": "已取消",
-}
-WAITING_TEXT = {"tmm_pending": "等待 TMM 刮削", "plex_pending": "等待 Plex 刷新"}
+STATUS_TEXT = CatalogSection("jobStatus")
+WAITING_TEXT = CatalogSection("waitingStatus")
 WAITING_STEPS = {"download", "download_wait", "added_wait"}
 
 # code: (what happened, likely causes, how to fix, settings page, settings field)
-PROBLEMS = SETTINGS_CATALOG["jobExplanations"]
-UNKNOWN = PROBLEMS["unknown"]
+PROBLEMS = CatalogSection("jobExplanations")
 
 # Why a filename-rule match still needs the operator's confirmation.
-RISKS = {
-    "verification_required": "设置要求每个按文件名识别的结果都经你确认",
-    "specials_numbering": "这是特别篇（第 0 季），编号常与正片不同",
-    "alternate_numbering": "TMDB 还记录了这部剧的其他集数编排，文件名里的集号可能对应另一种编排",
-    "collection_context": "同一批里还有文件需要确认，这一集要和整批一起核对",
-    "rule_error": "按文件名找到的影片没有通过 TMDB 核对",
-    "metadata_language": TASK_MESSAGES["languageMismatch"],
-}
+RISKS = CatalogSection("recognitionRisks")
 MODEL_ERRORS = {"decision_budget", "invalid_decision", "invalid_response", "auth_failed", "model_not_found",
                 "no_tool_call", "no_tool_support", "backend_unavailable", "backend_waiting"}
 SYMLINK_CODES = {"tmm_data_source", "tmm_missing_metadata", "scrape_failed", "scrape_unresolved", "tmm_path", "plex_pending"}
 
 
+def step_note(note):
+    """Localize stored step reasons, including the fixed notes used by earlier workers."""
+    if isinstance(note, str):
+        for code in ("no_tmm", "no_plex_refresh", "no_plex_verify", "unscraped"):
+            with use_language("zh"):
+                original = step_note({"code": code})
+            if original == note:
+                return step_note({"code": code})
+        return note
+    if not isinstance(note, dict):
+        return ""
+    code = note.get("code")
+    if code in ("no_tmm", "no_plex_refresh", "no_plex_verify"):
+        return msg(code)
+    if code == "unscraped":
+        return TASK_MESSAGES["unscraped"]
+    if code == "plex_skipped" and note.get("action") in ("refresh", "verify"):
+        names = [msg(kind + "_library") if kind in ("movie", "tv") else kind
+                 for kind in note.get("libraries") or () if isinstance(kind, str)]
+        return msg(code, names=(", " if language() == "en" else "、").join(names), action=msg(note["action"]))
+    return ""
+
+
+def display_job(row):
+    """Return a view. Raw worker messages and model replies stay in the journal."""
+    body = row["body"]
+    if notes := body.get("step_notes"):
+        body = {**body, "step_notes": {key: step_note(value) for key, value in notes.items()}}
+        row = {**row, "body": body}
+    decision = row.get("decision") or {}
+    if decision.get("question_code") == "no_recognition_model":
+        refs = body.get("files") or []
+        indices = decision.get("backend_indices") or []
+        hints = {int(i): hint for i, hint in (decision.get("rule_hints") or {}).items()
+                 if i.isdigit() and int(i) < len(refs) and isinstance(hint, dict) and hint.get("risks")}
+        question = msg("no_model")
+        if indices and all(type(i) is int and 0 <= i < len(refs) for i in indices):
+            question += " " if language() == "en" else ""
+            question += hint_question(hints, refs) if hints else unresolved_question(refs, indices)
+        row = {**row, "decision": {**decision, "question": question}}
+        if row.get("error") and row["error"] == decision.get("question"):
+            row["error"] = question
+    return row
+
+
 def status_text(status, step=None, error=None):
     if status == "NEEDS_INPUT" and step == "verify":
-        return "还差一步"
+        return msg("one_step_left")
     if status == "WAITING_EVENT":
         if error in WAITING_TEXT:
             return WAITING_TEXT[error]
         if step in WAITING_STEPS:
-            return "等待下载完成"
-        return "稍后自动重试" if error else STATUS_TEXT[status]
-    return STATUS_TEXT.get(status, "状态未知")
+            return msg("await_download")
+        return msg("retry_scheduled") if error else STATUS_TEXT[status]
+    return STATUS_TEXT.get(status, msg("unknown_status"))
 
 
 def setting_field(code, instance=None):
     if code in {"unmapped_download", "qbittorrent_file_missing"} and isinstance(instance, str) and instance:
         return display(("qbittorrent", instance, "mappings"))
-    return PROBLEMS.get(code, UNKNOWN)[4]
+    return PROBLEMS.get(code, PROBLEMS["unknown"])[4]
 
 
-def explain(code, *, detail=None, symlink=False, instance=None, reported_path=None):
+def explain(code, *, owner_job_id=None, symlink=False, instance=None, reported_path=None):
     """The three-part explanation of one code. Unknown codes get a generic sentence."""
-    what, causes, fix, page, _ = PROBLEMS.get(code, UNKNOWN)
+    what, causes, fix, page, _ = PROBLEMS.get(code, PROBLEMS["unknown"])
     if code == "qbittorrent_file_missing" and isinstance(reported_path, str) and reported_path:
-        what = f"qBittorrent 报告文件位于 {reported_path}，MediaAgent 在对应目录中未找到。"
-    fix = fix.replace("{linkMode}", LINK_MODE_LOCATION).replace("{mappings}", MAPPINGS_LOCATION)
+        what = msg("missing_qbit_file", reported_path=reported_path)
+    if code in FIELD_LOCATIONS:
+        location = setting_label(FIELD_LOCATIONS[code])
+        fix = fix.replace("{linkMode}", location).replace("{mappings}", location)
     if page:
         fix = fix.replace("{page}", SETTINGS_PAGES[page])
     result = {"code": code, "what": what, "causes": list(causes), "fix": fix}
@@ -224,35 +229,35 @@ def explain(code, *, detail=None, symlink=False, instance=None, reported_path=No
         result["settings"] = {"page": page, "label": SETTINGS_PAGES[page],
                               **({"field": field} if (field := setting_field(code, instance)) else {})}
     if code in FIELD_LOCATIONS:
-        result["settings"]["breadcrumb"] = FIELD_LOCATIONS[code]
+        result["settings"]["breadcrumb"] = location
         return result  # These diagnostics have structured fields. Keep the raw message in technical details.
     if symlink and code in SYMLINK_CODES:
-        result["causes"].insert(0, SYMLINK_CAUSE)
-        result["docs"] = dict(STORAGE_LAYOUT)
-    if isinstance(detail, str):
-        # Questions often open with the same sentence as the summary; keep only what adds to it.
-        detail = detail.strip()
-        detail = detail[len(what):].strip() if detail.startswith(what) else detail
-        if detail and re.search(r"[一-鿿]", detail):
-            result["detail"] = detail[:1000]
+        result["causes"].insert(0, TASK_MESSAGES["linkAccess"])
+        result["docs"] = {"panel": "storage_layout", "label": TASK_MESSAGES["storageLayout"],
+                          "url": msg("storage_url")}
+    if code == "source_owned" and owner_job_id:
+        result["detail"] = TASK_MESSAGES["sourceOwned"].format(job=owner_job_id)
     return result
 
 
 def risk_text(risks):
     texts = [RISKS[code] for code in risks if code in RISKS]
-    return "；".join(texts) if texts else "文件名规则无法单独确认"
+    return (" · " if language() == "en" else "；").join(texts) if texts else msg("rule_uncertain")
 
 
 def hint_question(hints, refs):
-    """A Chinese question naming each file the filename rules could not verify and why."""
-    return "请确认以下文件的识别结果：" + "；".join(
+    """Name each file the filename rules could not verify, with the reason."""
+    if language() == "en":
+        return msg("confirm_files") + ", ".join(
+            f"{Path(refs[index]['path']).name} ({risk_text(hint['risks'])})" for index, hint in sorted(hints.items())) + "."
+    return msg("confirm_files") + "；".join(
         f"{Path(refs[index]['path']).name}（{risk_text(hint['risks'])}）" for index, hint in sorted(hints.items())) + "。"
 
 
 def unresolved_question(refs, indices):
-    names = "、".join(Path(refs[index]["path"]).name for index in sorted(indices)[:5])
-    more = f" 等 {len(indices)} 个文件" if len(indices) > 5 else ""
-    return f"还不确定这些文件是哪部影片或哪一集：{names}{more}。请逐个确认识别结果。"
+    names = (", " if language() == "en" else "、").join(Path(refs[index]["path"]).name for index in sorted(indices)[:5])
+    more = msg("more_files", count=len(indices)) if len(indices) > 5 else ""
+    return msg("unknown_matches", names=names, more=more)
 
 
 def work_title(item):
@@ -289,7 +294,7 @@ def job_title(job, plan=None, decision=None):
             if title and title not in works:
                 works.append(title)
     if works:
-        return works[0] + (f" 等 {len(works)} 部" if len(works) > 1 else "")
+        return works[0] + (msg("more_titles", count=len(works)) if len(works) > 1 else "")
     body = job.get("body") or {}
     download = job.get("download_name") or (body.get("download") or {}).get("name")
     if isinstance(download, str) and download.strip():
@@ -301,8 +306,8 @@ def job_title(job, plan=None, decision=None):
     first = job.get("first_file") or (files[0].get("path") if files and isinstance(files[0], dict) else None)
     if isinstance(first, str) and first:
         count = job.get("file_count") or len(files)
-        return Path(first).name + (f" 等 {count} 个文件" if count and count > 1 else "")
-    return "整理任务"
+        return Path(first).name + (msg("total_files", count=count) if count and count > 1 else "")
+    return msg("organization_task")
 
 
 def recognition_explanation(code):
@@ -334,8 +339,6 @@ def job_problem(job, plan=None, decision=None, link_mode=None):
         code = error
     elif step == "scrape" and status in {"NEEDS_INPUT", "FAILED"}:
         code = "scrape_failed"
-    elif isinstance(error, str) and HARDLINK_MARK in error:
-        code = "hardlink_cross_mount"
     elif status == "NEEDS_INPUT" and step == "plan" and (decision or {}).get("question_code") in PROBLEMS:
         code = decision["question_code"]
     elif status == "NEEDS_INPUT" and step == "plan" and decision and error and error == decision.get("question"):
@@ -359,7 +362,7 @@ def failure_explanation(exc):
 
 
 def review_notes(decision):
-    """Chinese note per file index for files whose recognition the operator must confirm."""
+    """Review note per file index for files whose recognition the operator must confirm."""
     notes = {}
     for index, hint in ((decision or {}).get("rule_hints") or {}).items():
         if isinstance(hint, dict):

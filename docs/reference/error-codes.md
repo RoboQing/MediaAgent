@@ -1,5 +1,7 @@
 # 错误码
 
+[English](error-codes.en.md) · [用户手册](../README.md)
+
 CLI 在执行命令时捕获应用或数据错误，会在标准错误输出 `{"error": {"code": "错误码", "message": "说明"}}` 并以状态码 1 退出；MCP 工具以同样的 `{"error": {...}}` 结构返回。任务失败或等待时，错误码记录在任务的 `error` 字段。各错误码在任务中如何重试，见 [任务状态与步骤](../concepts/jobs.md#自动重试)。
 
 命令行语法错误由 argparse 处理，标准错误显示用法和原因，退出码为 2。使用全局参数 `--json` 时会返回 `invalid_arguments` 和用法提示。`attach-subtitle` 在暂存前向 stderr 输出弃用提示。捕获应用或数据错误时，请解析 stderr 最后一行的 JSON。成功执行 `private-input` 的退出码为 0，标准输出为空。
@@ -24,6 +26,7 @@ CLI 在执行命令时捕获应用或数据错误，会在标准错误输出 `{"
 | `configuration` | 配置缺失或无效，例如缺少凭据、后端未配置、路径重叠、监听非回环地址却没有 TLS。若提示未知模型预设或缺少 Plex 分区，按所报配置键修正 |
 | `configuration_changed` | 设置、提案对应的服务或端点已变化。重新加载并比较配置历史，检测建议需重新检测，提案按需重新生成 |
 | `confirmation_required` | 当前网页会话缺少近期的密码确认。在原会话中重新输入管理员密码，再核对并提交 |
+| `plan_impact` | 保存这次设置会使待批准的方案失效。核对受影响的方案数后选择是否继续。[确认保存对待批准计划的影响](cli.md#确认保存对待批准计划的影响) |
 | `plan_changed` | 整理方案、执行方式或审阅过的源文件已变化。重新打开任务，核对当前执行方式和文件。若某行标为 `source_changed`，重新确认该行并使用新的 `source_revision`。若提示其他任务占用，等原任务执行或撤回后重试 |
 | `policy_changed` | 整理方案或下载请求生成后，权限、存储、自动化等配置发生了变化。在任务详情点「按当前设置重新生成整理方案」，或运行 `mediaagent jobs replan JOB_ID`，再核对目标。下载请求按实例和种子哈希去重，原任务的重试条件见[授权下载](../guides/authorized-downloads.md#提交) |
 | `storage_changed` | 存储配置与整理方案生成时不同，回滚前请恢复原来的存储配置 |
@@ -32,7 +35,7 @@ CLI 在执行命令时捕获应用或数据错误，会在标准错误输出 `{"
 | `authentication` | 登录外部服务失败（如 qBittorrent）。Web 返回 HTTP 401 表示需要登录、登录凭据错误或首次设置码错误 |
 | `rate_limited` | 同一来源登录或首次设置尝试过频，Web 返回 HTTP 429，请稍后再试 |
 | `missing_dependency` | 缺少可选组件：7-Zip、ffprobe 或 MCP 依赖 |
-| `database_version` | 状态数据库由更新版本的 MediaAgent 创建 |
+| `database_version` | 状态库格式不兼容。保留原目录，使用原版本查看记录，或为当前版本指定新的空状态目录 |
 
 Web HTTP 层还会返回 `host`、`origin`、`csrf`（403，对应请求头校验失败），`body_too_large`（413，非上传请求体超过 1 MiB），`method_not_allowed`（405）和 `internal_error`（500）。
 

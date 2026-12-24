@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, unquote_plus, urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 from ..errors import AgentError
-
+from ..i18n import msg
 
 
 # Multiple requests in one detection (including login) share a monotonic deadline.
@@ -51,7 +51,7 @@ class HTTP:
         parts = urlsplit(url)
         if parts.scheme not in {"http", "https"} or not parts.hostname or any(
                 (parts.username, parts.password, parts.query, parts.fragment)):
-            raise AgentError("configuration", "Invalid service URL")
+            raise AgentError("configuration", msg("provider_url"))
         self.url, self.timeout = url.rstrip("/"), timeout
         self.response_limit = 16 * 1024 * 1024
         self.response_size = 0
@@ -65,11 +65,11 @@ class HTTP:
         # (including folded lines) before urllib can send or quote a credential in an error.
         if any(not isinstance(value, str) or not re.fullmatch(r"[\t\x20-\x7e\xa0-\xff]*", value)
                for value in headers.values()):
-            raise AgentError("configuration", "Invalid HTTP header value")
+            raise AgentError("configuration", msg("provider_header"), details={"reason": "invalid_header"})
         try:
             request = Request(url, data=data, headers=headers, method=method)
         except Exception:
-            raise AgentError("configuration", "Invalid HTTP request") from None
+            raise AgentError("configuration", msg("provider_request")) from None
         deadline = REQUEST_DEADLINE.get()
         try:
             timeout = self.timeout if deadline is None else remaining_timeout(deadline, self.timeout)
@@ -80,8 +80,8 @@ class HTTP:
                     payload = read_before_deadline(response, self.response_limit, deadline, timeout)
         except HTTPError as exc:
             if exc.code == 402:  # an exhausted balance or quota needs an operator, not quick retries
-                raise AgentError("remote_quota", "Service returned HTTP 402: balance or quota exhausted") from exc
-            error = AgentError("remote_error", f"Service returned HTTP {exc.code}")
+                raise AgentError("remote_quota", msg("provider_quota")) from exc
+            error = AgentError("remote_error", msg("provider_status", status=exc.code))
             error.http_status = exc.code
             if path in {"/messages", "/chat/completions"} and exc.code in (400, 422):
                 # Only a local classification crosses the transport boundary.
@@ -100,16 +100,16 @@ class HTTP:
         except (URLError, OSError) as exc:
             if deadline is not None and isinstance(getattr(exc, "reason", exc), TimeoutError):
                 raise TimeoutError from exc
-            error = AgentError("remote_unavailable", "Service did not respond")
+            error = AgentError("remote_unavailable", msg("provider_unavailable"))
             error.timed_out = isinstance(getattr(exc, "reason", exc), TimeoutError)
             raise error from None
         except (ValueError, TypeError, http.client.InvalidURL):
-            raise AgentError("configuration", "Invalid HTTP request") from None
+            raise AgentError("configuration", msg("provider_request")) from None
         except http.client.HTTPException:
-            raise AgentError("remote_error", "Invalid HTTP response") from None
+            raise AgentError("remote_error", msg("provider_response")) from None
         self.response_size = len(payload)
         if self.response_size > self.response_limit:
-            raise AgentError("remote_error", "Service response exceeded size limit")
+            raise AgentError("remote_error", msg("provider_response_too_large"))
         return payload
 
     def json(self, path, *, body=None, headers=None, query=None):
@@ -120,7 +120,7 @@ class HTTP:
         try:
             return json.loads(self.request(path, data=data, headers=headers, query=query))
         except ValueError as exc:
-            raise AgentError("remote_error", "Service returned invalid JSON") from exc
+            raise AgentError("remote_error", msg("provider_json")) from exc
 
 
 def contains_secret(value, secrets, *, reject_unresolved=True):
@@ -144,7 +144,7 @@ def secret_directory():
 
 def secret_path(filename):
     if not isinstance(filename, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,96}", filename):
-        raise AgentError("configuration", "Invalid secret reference")
+        raise AgentError("configuration", msg("provider_secret_reference"))
     return secret_directory() / filename
 
 
@@ -181,14 +181,14 @@ def secret(settings, name):
         try:
             return read_secret_file(filename)[0]
         except (OSError, ValueError):
-            raise AgentError("configuration", f"Private input required for {name}") from None
+            raise AgentError("configuration", msg("provider_private_input", field=name)) from None
     if not variable or not os.environ.get(variable):
-        raise AgentError("configuration", f"Missing environment variable for {name}")
+        raise AgentError("configuration", msg("provider_variable", field=name))
     return os.environ[variable]
 
 
 def endpoint(settings, default=None):
     url = secret(settings, "url") if "url_env" in settings else settings.get("url", default)
     if not url:
-        raise AgentError("configuration", "Set url or url_env for the service")
+        raise AgentError("configuration", msg("provider_endpoint"))
     return url

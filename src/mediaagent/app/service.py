@@ -7,6 +7,7 @@ on: config, integrations, store, goals, settings_file, files, executor and route
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 
+from ..i18n import msg
 from ..capabilities import Registry
 from ..config import Config
 from ..config.file_service import CALL_AUDIENCE, INVALID, SettingsFile, configuration_error, confirm_plan_impact, file_error
@@ -24,6 +25,9 @@ from .configuration import ConfigurationService
 from .service_discovery import ServiceDiscovery
 from .settings import SettingsCapabilities
 from .inspection import InspectionService
+from .media_queries import MediaQueryService
+from .plex_paths import PlexPathService
+from .qbit_mappings import QbitMappingService
 from .downloads import DownloadService
 from .planning import PlanningService
 from .library import LibraryService
@@ -41,6 +45,19 @@ INTERFACES = {"operator": "cli", "mcp": "mcp", "web": "web", "chat": "chat", "pl
 SCHEDULING = frozenset({"tick", "run_worker_once", "dispatch_harness_goal"})
 
 
+def configured_language(filename):
+    """Select startup messages before service initialization, even for an incomplete configuration."""
+    try:
+        config = Config(filename, load=False)
+        if config.filename.is_file():
+            ui = config.read_base().get("ui")
+            if isinstance(ui, dict) and ui.get("language") in ("en", "zh"):
+                return ui["language"]
+    except INVALID:
+        pass  # The normal configuration loader reports the actual error.
+    return "auto"
+
+
 class CallConfig:
     """Resolve configuration for components shared across concurrent capability calls."""
     def __init__(self, settings_file):
@@ -54,9 +71,10 @@ class CallConfig:
         return getattr(self.current(), name)
 
 
-class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService, DownloadService, PlanningService,
-              LibraryService, SubtitleService, UploadService, TaskService, WorkerService, GoalService, OverviewService,
-              HealthService):
+class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService,
+              PlexPathService, QbitMappingService, MediaQueryService, DownloadService, PlanningService,
+              LibraryService, SubtitleService, UploadService, TaskService, WorkerService, GoalService,
+              OverviewService, HealthService):
     """Shared application entry point for the CLI, MCP, and internal workflows."""
 
     def __init__(self, config, integrations: Integrations | None = None, *, inspection_only=False, health_only=False):
@@ -89,10 +107,19 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
         roots = self.config.roots
         space = self._path_inspection()
 
-        def locate(root, path):
-            if space.mounts and root in roots:
-                return space.source_location(roots[root], path) or (root, path)
-            return root, path
+        def locate(root, path, *, aliases=False):
+            location = space.source_location(roots[root], path) if space.mounts and root in roots else None
+            if not aliases:
+                return location or (root, path)
+            views = {(root, path)}
+            if location:
+                for local in space.source_views(location):
+                    for name, base in roots.items():
+                        if local != base and local.is_relative_to(base):
+                            relative = local.relative_to(base).as_posix()
+                            if space.source_location(base, relative) == location:
+                                views.add((name, relative))
+            return views
 
         return locate
 
@@ -152,11 +179,11 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
         """
         interface = interface or INTERFACES.get(audience)
         if interface not in INTERFACES.values():
-            raise AgentError("invalid_arguments", "Unknown calling interface")
+            raise AgentError("invalid_arguments", msg("app_caller"))
         if deferred and audience != "operator":
-            raise AgentError("invalid_arguments", "Only operator calls may defer argument checks")
+            raise AgentError("invalid_arguments", msg("app_defer_checks"))
         if self.store is None and name not in {"settings_check", "settings_show", "detect_plex_paths", "health_report"}:
-            raise AgentError("configuration", "A valid configuration is required")
+            raise AgentError("configuration", msg("app_invalid_config"))
         item = REGISTRY.validate(name, arguments, audience, deferred)
         context = AUDIT_INTERFACE.set(interface)
         audience_context = CALL_AUDIENCE.set(audience)

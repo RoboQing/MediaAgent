@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import sys
 import time
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -22,6 +23,10 @@ MODEL_URL = "http://model.invalid/v1"
 QB_URL = "http://qbittorrent:8080"
 NAS_MEDIA = "/volume1/media"
 NAS_DOWNLOADS = "/volume1/downloads"
+MOVIE_FOLDER = "电影"
+TV_FOLDER = "剧集"
+EXISTING = "已有电影"
+QUESTION = "请核对《沙丘》的年份和版本。"
 ANSWER = "打开「设置」，选择「AI 助手」。在「花费」里可以查看累计、本月和今日的估算费用。"
 FILES = (
     "流浪地球.2019.mkv", "沙丘.2021.mkv", "千与千寻.2001.mkv", "盗梦空间.2010.mkv",
@@ -61,8 +66,8 @@ class Metadata:
 
 
 def download_files(name):
-    if name == "绝命毒师.S01":
-        return [f"{name}/绝命毒师.S01E{n:02}.mkv" for n in range(1, 8)]
+    if name == FILES[4]:
+        return [f"{name}/{name}E{n:02}.mkv" for n in range(1, 8)]
     return [name]
 
 
@@ -98,7 +103,7 @@ class Plex(FakeMediaServer):
             return super().libraries()
         return {"complete": True, "sections": [
             {"type": kind, "id": ident, "title": title, "locations": ["/media/" + title]}
-            for kind, ident, title in (("movie", "1", "电影"), ("show", "2", "剧集"))]}
+            for kind, ident, title in (("movie", "1", MOVIE_FOLDER), ("show", "2", TV_FOLDER))]}
 
 
 class Integrations(BuiltinIntegrations):
@@ -123,7 +128,7 @@ def respond(body):
         if body["messages"][-1]["role"] != "tool":
             return call("setup_status")
         return {"content": json.dumps({"reply": ANSWER})}
-    return {"content": json.dumps({"status": "needs_input", "question": "请核对《沙丘》的年份和版本。"})}
+    return {"content": json.dumps({"status": "needs_input", "question": QUESTION})}
 
 
 class GuidePaths:
@@ -151,7 +156,7 @@ class GuidePaths:
             result = {k: self.translate(v, incoming=incoming, key=field if k == "value" else k)
                       for k, v in value.items()}
             if not incoming and value.get("code") == "tmm_data_source" and "fix" in value:
-                result["fix"] = re.sub(re.escape(str(self.library)) + r"(?=/|、|。|$)", NAS_MEDIA, value["fix"])
+                result["fix"] = re.sub(re.escape(str(self.library)) + r"(?=/|、|。|[., ]|$)", NAS_MEDIA, value["fix"])
             return result
         if isinstance(value, list):
             return [self.translate(v, incoming=incoming, key=key) for v in value]
@@ -169,7 +174,25 @@ class GuidePaths:
 
 
 @contextmanager
-def demo(root):
+def demo(root, language):
+    """A single capture run uses one set of sample metadata across all fake services."""
+    with ExitStack() as stack:
+        if language == "en":
+            stack.enter_context(patch.multiple(
+                sys.modules[__name__], MOVIE_FOLDER="Movies", TV_FOLDER="TV", EXISTING="Example Movie",
+                QUESTION="Check the year and edition of Dune.",
+                ANSWER="Open Settings and select AI assistant. Under Cost, you can see estimates for today, this month and all time.",
+                FILES=("The Wandering Earth.2019.mkv", "Dune.2021.mkv", "Spirited Away.2001.mkv",
+                       "Inception.2010.mkv", "Breaking Bad.S01", "Frieren.S01E05-E06.mkv", "Release notes.txt"),
+                MOVIES=[(535167, "The Wandering Earth", 2019), (438631, "Dune", 2021), (841, "Dune", 1984),
+                        (693134, "Dune Part Two", 2024), (191720, "Jodorowsky's Dune", 2013),
+                        (129, "Spirited Away", 2001), (27205, "Inception", 2010)],
+                SHOWS=[(1396, "Breaking Bad", 2008), (209867, "Frieren", 2023)]))
+        yield stack.enter_context(_nas(root, language))
+
+
+@contextmanager
+def _nas(root, language):
     from .live_server import make_service
 
     paths = GuidePaths(root)
@@ -180,9 +203,11 @@ def demo(root):
             path = downloads / filename
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(b"demo")
-    (library / "电影" / "已有电影 (2018)").mkdir(parents=True)
-    (library / "电影" / "已有电影 (2018)" / "已有电影.mkv").touch()
-    (library / "剧集" / "已有剧集 (2018)" / "Season 01").mkdir(parents=True)
+    movie = library / MOVIE_FOLDER / f"{EXISTING} (2018)"
+    movie.mkdir(parents=True)
+    (movie / f"{EXISTING}.mkv").touch()
+    show = "Example Series" if language == "en" else "已有剧集"
+    (library / TV_FOLDER / f"{show} (2018)" / "Season 01").mkdir(parents=True)
     private = root / "private"
     private.mkdir()
     with ExitStack() as stack:
@@ -210,7 +235,7 @@ def demo(root):
 [sources]
 downloads = "{downloads}"
 [library]
-language = "zh-CN"
+language = "{'en-US' if language == 'en' else 'zh-CN'}"
 [tmdb]
 url = "http://metadata.invalid"
 token_env = "GUIDE_TOKEN"

@@ -10,6 +10,7 @@ from .catalog import find_scopes
 from ..paths.directories import open_directory
 from ..paths.validation import relative
 from ..errors import AgentError
+from ..i18n import msg
 from ..domain import VIDEO
 from .files import media_files, reparse
 from ..recognition.recognition import MOVIE
@@ -149,7 +150,9 @@ def validate_additions(library, videos, additions, store, full_scan=False, listi
         return {}
 
     def conflict(target, existing):
-        raise AgentError("duplicate_media", f"{target.relative_to(library)} conflicts with {existing.relative_to(library)}")
+        first, second = target.relative_to(library), existing.relative_to(library)
+        raise AgentError("duplicate_media", msg("fs_conflict", target=first, conflicts=second),
+                         details={"conflicts": {first.as_posix(): [second.as_posix()]}})
 
     identities = {}
     by_source = {}

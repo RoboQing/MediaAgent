@@ -1,5 +1,5 @@
 import { libraryCopy, serviceInfo, settingsCopy, t } from '../strings.js';
-import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
+import { html, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { reveal } from '../ui.js';
 import { segment, servicePrefix, sourceNames } from './fields.js';
 import { DraftOwner, DraftScope, useDraftRegistry } from './page-draft.js';
@@ -36,15 +36,15 @@ export function serviceRows(detection, data, status, registry) {
 }
 
 export function statusText(row) {
-  if (row.status === 'failed') return '连接失败 · ' + row.message;
+  if (row.status === 'failed') return t('connectFailed') + row.message;
   if (row.complete === false) return settingsCopy.discoveryIncomplete + ' · ' + row.message;
   if (row.candidates?.length > 1) return settingsCopy.chooseAddress;
   if (row.status === 'connected') {
-    return '✓ 已连接' + (row.libraries == null ? '' : ' · ' + row.libraries + ' 个媒体库');
+    return t('connectedService') + (row.libraries == null ? '' : ' · ' + t('libraryCount')(row.libraries));
   }
-  if (row.status === 'found') return row.kind === 'qbittorrent' ? '需要登录' : '需要令牌或密钥';
+  if (row.status === 'found') return row.kind === 'qbittorrent' ? settingsCopy.signInNeeded : t('tokenNeeded');
   if (row.status === 'unverified') return settingsCopy.serviceUnverified;
-  return row.kind === 'tmdb' ? '未设置访问令牌' : '未找到';
+  return row.kind === 'tmdb' ? t('missingToken') : t('notFound');
 }
 
 function ServiceRow({ connection, ...props }) {
@@ -88,32 +88,31 @@ function ServiceRow({ connection, ...props }) {
     ${row.kind === 'tmm' && row.configured && html`<${TmmSource} data=${props.data} connection=${connection} connectionEdited=${endpointDirty} />`}</li>`;
 }
 
-export function ServiceGuide({ data, status, refresh, version, detection, onSummary, discardedPlexRevision }) {
+export function serviceSummary(data, report) {
+  if (!report || report.revision !== data.revision) return t('unverifiedServices');
+  const missing = Object.keys(serviceInfo).filter(kind => report.services.some(row => row.kind === kind) &&
+    !report.services.some(row => row.kind === kind && row.status === 'connected'));
+  const notes = missing.map(kind => t('notConnected') + serviceInfo[kind][0] + t('colon') + serviceInfo[kind][2]);
+  if (!sourceNames(data).length) notes.push(t('noFolderSelected'));
+  if (notes.length) notes.push(t('addLater'));
+  if (report.services.some(row => row.kind === 'plex' && row.status === 'connected') &&
+      !data.settings['library.libraries']?.value.some(row => row.plex_section)) {
+    notes.push(libraryCopy.checkPlexSections);
+  }
+  return notes.length ? t('serviceNotes')(notes) : t('allConnected');
+}
+
+export function ServiceGuide({ data, status, refresh, version, detection, discardedPlexRevision }) {
   const [folder, chooseFolder] = useState(null);
   const report = detection.value;
   const scope = useDraftRegistry();
   const rows = serviceRows(detection, data, status, scope);
   const roots = sourceNames(data);
-  useEffect(() => {
-    if (!report || report.revision !== data.revision) {
-      onSummary('服务尚未核对，可以稍后在设置中继续。');
-      return;
-    }
-    const missing = Object.keys(serviceInfo).filter(kind => report.services.some(row => row.kind === kind) &&
-      !report.services.some(row => row.kind === kind && row.status === 'connected'));
-    const notes = missing.map(kind => '未连接 ' + serviceInfo[kind][0] + '：' + serviceInfo[kind][2]);
-    if (!roots.length) notes.push('尚未选择下载目录，暂时不会扫描下载内容');
-    if (report.services.some(row => row.kind === 'plex' && row.status === 'connected') &&
-        !data.settings['library.libraries']?.value.some(row => row.plex_section)) {
-      notes.push(libraryCopy.checkPlexSections);
-    }
-    onSummary(notes.length ? notes.join('；') + '。可以稍后在设置中添加。' : '已连接所有服务。');
-  }, [report, data.revision]);
   return html`<${DraftScope.Provider} value=${scope}><${SettingsRows.Provider} value=${data.settings}><div class="service-guide">
     ${report?.offline_folders.map(name => html`<p role="alert">${settingsCopy.offlineDownloads(name)}</p>`)}
     ${status.storage_error && html`<div role="alert"><p>${settingsCopy.separateFolders}</p>
-      <details><summary>查看存储错误详情</summary><p>${status.storage_error.message}</p></details></div>`}
-    <button type="button" onClick=${refresh} disabled=${detection.loading}>重新检查</button>
+      <details><summary>${t('storageError')}</summary><p>${status.storage_error.message}</p></details></div>`}
+    <button type="button" onClick=${refresh} disabled=${detection.loading}>${t('healthRecheck')}</button>
     ${detection.loading && html`<p role="status">${settingsCopy.checkingServices}</p>`}
     ${detection.error && html`<p role="alert" class="notice" tabindex="-1" ref=${reveal}>${detection.error} ${libraryCopy.retrySections}</p>`}
     <ul class="service-list">${rows.map(connection => html`
@@ -121,8 +120,8 @@ export function ServiceGuide({ data, status, refresh, version, detection, onSumm
         <${ServiceRow} connection=${connection} data=${data} discardedPlexRevision=${discardedPlexRevision}
           version=${version} checking=${!detection.ready} />
       </${DraftOwner.Provider}>`)}</ul>
-    <${DownloadFolder} data=${data} chosen=${folder} choose=${chooseFolder} caption="不使用下载器：选择下载目录" />
-    <small>选定的下载目录用于扫描影片，整理结果写入媒体库。</small>
-    ${roots.length > 0 && html`<p>下载目录：${roots.map(name => data.settings['sources.' + segment(name)].value).join('、')}</p>`}
+    <${DownloadFolder} data=${data} chosen=${folder} choose=${chooseFolder} caption=${t('chooseWithoutDownloader')} />
+    <small>${t('folderPurpose')}</small>
+    ${roots.length > 0 && html`<p>${t('downloadPathLabel')}${roots.map(name => data.settings['sources.' + segment(name)].value).join(t('listSeparator'))}</p>`}
   </div></${SettingsRows.Provider}></${DraftScope.Provider}>`;
 }

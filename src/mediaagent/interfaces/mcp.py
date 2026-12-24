@@ -2,6 +2,7 @@
 
 from functools import partial, wraps
 
+from ..i18n import msg
 from ..errors import AgentError
 from ..app.secrets import secret
 from ..app.service import REGISTRY
@@ -37,7 +38,7 @@ def create_server(service, transport_security=None, audience="mcp"):
         from anyio import to_thread
         from mcp.server.fastmcp import FastMCP
     except ImportError as exc:
-        raise AgentError("missing_dependency", "Install mediaagent[mcp]") from exc
+        raise AgentError("missing_dependency", msg("app_mcp")) from exc
 
     interface = "goal" if audience == "goal" else "mcp"
 
@@ -70,7 +71,7 @@ def run(service, transport):
         import uvicorn
         from mcp.server.transport_security import TransportSecuritySettings
     except ImportError as exc:
-        raise AgentError("missing_dependency", "Install mediaagent[mcp]") from exc
+        raise AgentError("missing_dependency", msg("app_mcp")) from exc
 
     audience = "goal" if transport == "goal-http" else "mcp"
     settings = service.settings("goal_mcp" if audience == "goal" else "mcp")

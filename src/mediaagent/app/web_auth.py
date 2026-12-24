@@ -11,6 +11,7 @@ from contextlib import contextmanager
 
 from ..config.file_service import CALL_AUDIENCE, CONFIRMATION_CHECK
 from ..errors import AgentError
+from ..i18n import msg
 from ..store.web_store import WebStore
 
 
@@ -31,7 +32,7 @@ def password_hash(password, salt, n, r, p):
 
 def new_credentials(password):
     if len(password) < 10:
-        raise AgentError("invalid_arguments", "Use a password of at least 10 characters")
+        raise AgentError("invalid_arguments", msg("password_short"))
     salt = secrets.token_bytes(16)
     return salt, password_hash(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P), SCRYPT_N, SCRYPT_R, SCRYPT_P
 
@@ -61,7 +62,7 @@ class Attempts:
                 self.peers.popitem(last=False)
             delay, last = self.peers.get(peer, (0, now))
             if now < last + delay or (peer not in self.peers and len(self.peers) >= 8192):
-                raise AgentError("rate_limited", "Too many attempts. Try again later.")
+                raise AgentError("rate_limited", msg("login_attempts"))
             # Reserve the next attempt before hashing, including for simultaneous requests.
             self.peers[peer] = (min(60, max(1, delay * 2)), now)
             self.peers.move_to_end(peer)
@@ -88,14 +89,14 @@ class WebAuth:
 
     def setup(self, peer, username, password, setup_code):
         if self.store.admin_exists():
-            raise AgentError("invalid_state", "An administrator already exists")
+            raise AgentError("invalid_state", msg("admin_exists"))
         self.attempts.begin(peer)
         expected = self.setup_digest
         if expected is None or not hmac.compare_digest(digest(setup_code), expected):
             self.store.login_failure()
-            raise AgentError("authentication", "Invalid setup code")
+            raise AgentError("authentication", msg("setup_code_invalid"))
         if not username.strip() or len(username) > 128 or not username.isprintable():
-            raise AgentError("invalid_arguments", "Use a username of 1–128 printable characters")
+            raise AgentError("invalid_arguments", msg("username_invalid"))
         credentials = new_credentials(password)
         token = secrets.token_urlsafe(32)
         now = time.time()
@@ -111,7 +112,7 @@ class WebAuth:
         verified = matches_password(password, account)
         if account is None or not hmac.compare_digest(username.encode(), account["username"].encode()) or not verified:
             self.store.login_failure()
-            raise AgentError("authentication", "Invalid username or password")
+            raise AgentError("authentication", msg("login_invalid"))
         token = secrets.token_urlsafe(32)
         now = time.time()
         seconds = REMEMBER_SECONDS if remember else SESSION_SECONDS
@@ -137,7 +138,7 @@ class WebAuth:
         account = self.store.account()
         if not matches_password(password, account) or account is None:
             self.store.confirmation_failure()
-            raise AgentError("invalid_password", "Invalid current password")
+            raise AgentError("invalid_password", msg("password_incorrect"))
         return account
 
     def confirm(self, peer, token, password):

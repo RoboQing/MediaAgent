@@ -8,6 +8,7 @@ import time
 from urllib.request import ProxyHandler, build_opener
 
 from ..errors import AgentError
+from ..i18n import language, msg, use_language
 from .http import HTTP, NoRedirect
 
 
@@ -24,21 +25,22 @@ class ProbeHTTP(HTTP):
     def request(self, path, query=None, data=None, headers=None, method=None):
         # urllib socket timeouts reset on each read. A disposable process lets the
         # caller stop even a stalled resolver or a peer that trickles headers.
-        args = {"url": self.url, "path": path, "query": query, "data": data.decode() if data else None,
-                "headers": headers, "method": method, "direct": self.direct, "timeout": self.timeout, "limit": self.response_limit}
+        args = {"language": language(), "url": self.url, "path": path, "query": query,
+                "data": data.decode() if data else None, "headers": headers, "method": method,
+                "direct": self.direct, "timeout": self.timeout, "limit": self.response_limit}
         command = [sys.executable, "-m", "mediaagent.integrations.probe_http"]
         payload = json.dumps(args).encode()
         if time.monotonic() >= self.deadline:
-            raise AgentError("remote_unavailable", "Model service deadline exceeded")
+            raise AgentError("remote_unavailable", msg("provider_model_timeout"))
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
             try:
                 output, _ = process.communicate(payload, timeout=max(0, self.deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
-                raise AgentError("remote_unavailable", "Model service deadline exceeded") from None
+                raise AgentError("remote_unavailable", msg("provider_model_timeout")) from None
         if process.returncode or not output:
-            raise AgentError("remote_unavailable", "Model service request failed")
+            raise AgentError("remote_unavailable", msg("provider_model_request"))
         status, _, body = output.partition(b"\n")
         if status:
             detail = json.loads(status)
@@ -58,7 +60,8 @@ def serve_request():
     if args["data"] is not None:
         args["data"] = args["data"].encode()
     try:
-        body = client.request(**args)
+        with use_language(args.pop("language", "zh")):
+            body = client.request(**args)
     except AgentError as exc:
         status = {"code": exc.code, "message": str(exc), "http_status": getattr(exc, "http_status", None),
                   "model_error": getattr(exc, "model_error", None)}

@@ -1,5 +1,7 @@
 # 识别与核验
 
+[English](recognition.en.md) · [用户手册](../README.md)
+
 识别由 MediaAgent 负责。文件名规则和模型都只提出候选身份，每个候选都要经过 TMDB 核验后才会进入计划。
 
 ## 身份从哪里来

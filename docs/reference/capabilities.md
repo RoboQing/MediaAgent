@@ -2,7 +2,9 @@
 
 # 能力与 MCP 工具参考
 
-本页由 `scripts/gen_reference.py` 根据能力注册表生成。每项能力是一个应用服务方法，参数校验、策略检查和文件操作都在服务内完成；同一能力通过不同接入方式提供给不同的受众。本地 CLI 可用 `mediaagent call 能力名 --args '{...}'` 按名称选择能力。
+[English](capabilities.en.md) · [用户手册](../README.md)
+
+本页由 `scripts/gen_reference.py` 根据能力注册表生成。每项能力是一个应用服务方法，参数校验、策略检查和文件操作都在服务内完成。同一能力通过不同接入方式提供给不同的受众。本地 CLI 可用 `mediaagent call 能力名 --args '{...}'` 按名称选择能力。
 
 ## 受众
 
@@ -15,7 +17,7 @@
 | `planner` | 识别后端，以及目标 MCP（`mediaagent mcp --transport goal-http`） |
 | `goal` | 绑定到已认证 harness 会话的目标 MCP（`mediaagent mcp --transport goal-http`） |
 
-MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp` 提供受众包含 `mcp` 的能力；`--transport goal-http` 向已认证的 harness 会话提供受众包含 `planner` 或 `goal` 的能力。
+MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp` 提供受众包含 `mcp` 的能力。`--transport goal-http` 向已认证的 harness 会话提供受众包含 `planner` 或 `goal` 的能力。
 
 `submit_organization` 和 `queue_harness_goal` 需要正在进行的聊天轮次。`goal_context` 和 `goal_propose_*` 需要有效的目标会话。直接用 CLI 调用这些能力会因缺少上下文而被拒绝。
 
@@ -104,6 +106,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`notify_download`](#notify_download) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`organize_download_file`](#organize_download_file) | 提议 | ✓ | ✓ |  |  |  |  |
 | [`preview_recognition`](#preview_recognition) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`preview_review`](#preview_review) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_rollback`](#preview_rollback) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_subtitle_plan`](#preview_subtitle_plan) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`probe_source_media`](#probe_source_media) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
@@ -281,7 +284,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `field` | `string` | 否 |  |
 | `propose` | `boolean` | 否 |  |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -369,7 +372,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `approval` | `string` | 否 | `{"enum": ["auto", "manual"]}` |
 | `execution` | `string` | 否 | `{"enum": ["apply", "dry_run"]}` |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -403,7 +406,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `files` | `array<object>` | 是 | 结构见下方 |
 | `mappings` | `array<object>` | 否 |  |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -491,7 +494,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`、`chat`、`goal`
-- 说明：在指定源目录查找字幕文件和字幕压缩包。
+- 说明：在源目录查找字幕和压缩包。传入媒体库内的视频相对路径 `video` 可筛选该视频的候选，省略时浏览目录中的全部字幕。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -499,6 +502,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `directory` | `string` | 否 |  |
 | `limit` | `integer` | 否 |  |
 | `offset` | `integer` | 否 |  |
+| `video` | `string` | 否 |  |
 
 ### `dispatch_harness_goal`
 
@@ -667,7 +671,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `files` | `array<object>` | 是 | 结构见下方 |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -701,7 +705,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `files` | `array<object>` | 是 | 结构见下方 |
 | `mappings` | `array<object>` | 是 | 结构见下方 |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -724,7 +728,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 }
 ```
 
-`mappings` 的结构：
+`mappings` 的结构
 
 ```json
 {
@@ -874,7 +878,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `limit` | `integer` | 否 |  |
 | `offset` | `integer` | 否 |  |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -920,7 +924,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -992,7 +996,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`、`mcp`、`chat`
-- 说明：从新到旧列出种子，并附上已关联的任务 ID 和状态。
+- 说明：从新到旧列出种子、关联任务 ID 和状态。可显示的保存路径见 `save_path`，映射到的下载源见 `source`。传入 `source` 或 `save_path`（路径片段）可筛选当前页。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1000,8 +1004,10 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `state` | `string` | 否 | 结构见下方 |
 | `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
+| `source` | `string` | 否 |  |
+| `save_path` | `string` | 否 |  |
 
-`state` 的结构：
+`state` 的结构
 
 ```json
 {
@@ -1043,7 +1049,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `offset` | `integer` | 否 |  |
 | `status` | `string` | 否 | 结构见下方 |
 
-`status` 的结构：
+`status` 的结构
 
 ```json
 {
@@ -1122,7 +1128,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
 | `offset` | `integer` | 否 | `{"minimum": 0}` |
 
-`status` 的结构：
+`status` 的结构
 
 ```json
 {
@@ -1231,6 +1237,18 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `expected_plan_id` | `string` | 是 |  |
 | `mapping` | `object` | 是 |  |
 
+### `preview_review`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：预览整份审阅草稿中的视频、配套字幕、跳过项和冲突。确认并整理时提交相同的 mappings 和返回的 review_token。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `job_id` | `string` | 是 |  |
+| `expected_plan_id` | `string` | 是 |  |
+| `mappings` | `array<object>` | 是 | `{"maxItems": 2000, "minItems": 1}` |
+
 ### `preview_rollback`
 
 - 副作用：只读（`read`）
@@ -1297,7 +1315,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `name` | `string` | 是 |  |
 | `settings` | `object` | 是 | 结构见下方 |
 
-`kind` 的结构：
+`kind` 的结构
 
 ```json
 {
@@ -1317,7 +1335,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 }
 ```
 
-`settings` 的结构：
+`settings` 的结构
 
 ```json
 {
@@ -1536,7 +1554,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `files` | `array<object>` | 是 | 结构见下方 |
 | `mappings` | `array<object>` | 是 | 结构见下方 |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -1559,7 +1577,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 }
 ```
 
-`mappings` 的结构：
+`mappings` 的结构
 
 ```json
 {
@@ -1611,7 +1629,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `files` | `array<object>` | 否 | 结构见下方 |
 | `backend` | `string` | 否 |  |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -1682,7 +1700,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：变更（`mutate`）
 - 受众：`operator`、`web`
-- 说明：继续任务、补充人工映射或批准整理方案。网页提交映射时，expected_plan_id 须使用打开审阅页时 get_job_status 返回的 review_version。
+- 说明：继续任务、保存识别修正或批准整理方案。expected_plan_id 使用审阅时的 review_version。要一次确认并整理，请提交 preview_review 核对过的 mappings、review_token、approve=true 和 expected_execution=apply。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
@@ -1691,6 +1709,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `approve` | `boolean` | 否 |  |
 | `expected_plan_id` | `string` | 否 |  |
 | `expected_execution` | `string` | 否 |  |
+| `review_token` | `string` | 否 |  |
 
 ### `rollback`
 
@@ -1892,7 +1911,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `field` | `string` | 否 |  |
 | `propose` | `boolean` | 否 |  |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -1946,7 +1965,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `approval` | `string` | 否 | `{"enum": ["manual", "auto"]}` |
 | `execution` | `string` | 否 | `{"enum": ["apply", "dry_run"]}` |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -1979,7 +1998,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | --- | --- | --- | --- |
 | `files` | `array<object>` | 是 | 结构见下方 |
 
-`files` 的结构：
+`files` 的结构
 
 ```json
 {
@@ -2043,7 +2062,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 - 副作用：只读（`read`）
 - 受众：`operator`、`web`
-- 说明：发送一次最小工具调用，返回固定的 code 和中文 message。
+- 说明：发送一次最小工具调用，返回固定的 code 和当前语言的 message。
 
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |

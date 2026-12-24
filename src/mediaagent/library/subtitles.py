@@ -12,9 +12,13 @@ from threading import Thread
 from zipfile import BadZipFile, ZipFile
 
 from ..errors import AgentError
+from ..i18n import msg
 from ..paths.validation import relative
 from ..domain import VIDEO
+from ..recognition.recognition import MOVIE
+from .duplicates import EPISODE, TMDB_TAG, episode_numbers, season_number
 from .files import media_files, reparse, walk_error
+from .nfo import normalized
 
 
 TEXT = {".ass", ".ssa", ".srt", ".vtt"}
@@ -26,7 +30,7 @@ LANGUAGE = re.compile(r"[a-z]{2,3}(?:-[A-Z]{2})?")
 
 def language(value):
     if not isinstance(value, str) or not LANGUAGE.fullmatch(value):
-        raise AgentError("invalid_arguments", "Expected a subtitle language such as zh-CN or zh-TW")
+        raise AgentError("invalid_arguments", msg("fs_subtitle_language"))
     return value
 
 
@@ -52,14 +56,14 @@ def run_7z(arguments, limit):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-                raise AgentError("invalid_archive", "7z exceeded the processing time limit") from None
+                raise AgentError("invalid_archive", msg("fs_7z_timeout")) from None
             finally:
                 reader.join()
             if process.returncode or not chunks or len(chunks[0]) > limit:
-                raise AgentError("invalid_archive", "7z failed or exceeded the output limit")
+                raise AgentError("invalid_archive", msg("fs_7z_failed"))
             return chunks[0]
     except OSError as exc:
-        raise AgentError("missing_dependency", "Install 7-Zip to read .7z subtitle archives") from exc
+        raise AgentError("missing_dependency", msg("fs_install_7z")) from exc
 
 
 def member(name, size):
@@ -77,7 +81,7 @@ def validate_members(members):
     for entry in members:
         key = entry["member"].casefold()
         if key in seen:
-            raise AgentError("invalid_archive", "Duplicate subtitle member name")
+            raise AgentError("invalid_archive", msg("fs_duplicate_member"))
         seen.add(key)
     return members
 
@@ -86,7 +90,7 @@ def seven_zip_rows(path):
     listing = run_7z(["l", "-slt", "-sccUTF-8", "--", str(path)], 2 * 1024 * 1024).decode("utf-8")
     sections = listing.replace("\r\n", "\n").partition("\n----------\n")[2].strip().split("\n\n")
     if len(sections) > 1000:
-        raise AgentError("invalid_archive", "Archive contains too many entries")
+        raise AgentError("invalid_archive", msg("fs_archive_entries"))
     for section in sections:
         pairs = [line.split(" = ", 1) for line in section.splitlines()]
         if any(len(pair) != 2 for pair in pairs) or len({pair[0] for pair in pairs}) != len(pairs):
@@ -98,7 +102,7 @@ def list_inputs(path):
     extension = path.suffix.lower()
     size = path.stat().st_size
     if extension not in INPUTS or not 0 < size <= MAX_ARCHIVE:
-        raise AgentError("invalid_subtitle", "Expected a supported subtitle file or an archive up to 64 MiB")
+        raise AgentError("invalid_subtitle", msg("fs_subtitle_format"))
     if extension in TEXT:
         return [{"member": "", "size": size}] if size <= MAX_SUBTITLE else []
     members = []
@@ -107,13 +111,13 @@ def list_inputs(path):
             with ZipFile(path) as archive:
                 infos = archive.infolist()
                 if len(infos) > 1000:
-                    raise AgentError("invalid_archive", "Archive contains too many entries")
+                    raise AgentError("invalid_archive", msg("fs_archive_entries"))
                 for info in infos:
                     if not info.is_dir() and not info.flag_bits & 1 and not stat.S_ISLNK(info.external_attr >> 16):
                         if entry := member(info.filename, info.file_size):
                             members.append(entry)
         except BadZipFile as exc:
-            raise AgentError("invalid_archive", "Invalid ZIP archive") from exc
+            raise AgentError("invalid_archive", msg("fs_invalid_zip")) from exc
     else:
         for row in seven_zip_rows(path):
             attributes = row.get("Attributes", "").split()
@@ -128,7 +132,7 @@ def list_inputs(path):
 def read_member(path, name, members):
     match = next((item for item in members if item["member"] == name), None)
     if match is None:
-        raise AgentError("invalid_subtitle", "Subtitle member is unavailable")
+        raise AgentError("invalid_subtitle", msg("fs_subtitle_member"))
     ext = Path(name or path.name).suffix.lower()
     if not name:
         with path.open("rb") as handle:
@@ -139,12 +143,12 @@ def read_member(path, name, members):
     else:
         content = run_7z(["x", "-so", "-spd", "-sccUTF-8", f"-i!{name}", "--", str(path)], MAX_SUBTITLE)
     if not 0 < len(content) == match["size"] <= MAX_SUBTITLE or b"\0" in content:
-        raise AgentError("invalid_subtitle", "Subtitle is not a supported text track")
+        raise AgentError("invalid_subtitle", msg("fs_subtitle_text"))
     sample = content[:65536].lower()
     if ((ext in {".ass", ".ssa"} and b"[events]" not in sample)
             or (ext == ".vtt" and not content.removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"))
             or (ext == ".srt" and b"-->" not in sample)):
-        raise AgentError("invalid_subtitle", "Subtitle contents do not match the track format")
+        raise AgentError("invalid_subtitle", msg("fs_subtitle_content"))
     return ext, content
 
 
@@ -171,9 +175,62 @@ def inventory(root, directory, languages, limit, offset):
     return rows
 
 
+# Keep a region attached to its language so repeated tags cannot cause backtracking.
+TRACK_SUFFIX = re.compile(
+    r"(?:[. _-]+(?:(?:zh|en|ja|ko|fr|es|de|ru|pt|it)(?:-(?:hans|hant|[a-z]{2}))?+"
+    r"|eng|chi|chs|cht|zho|jpn|kor|forced|sdh|default|简体|繁体))+$", re.I)
 
 
-def discover(root, directory, limit, offset):
+def _title(path):
+    stem = TRACK_SUFFIX.sub("", path.stem) if path.suffix.lower() in INPUTS else path.stem
+    episode = EPISODE.search(stem)
+    title = stem[:episode.start()] if episode else stem
+    folder = path.parent
+    if episode and season_number(folder.name) is not None:
+        folder = folder.parent
+    if episode and not normalized(title):
+        # Some releases use Show/Season 01/S01E01 rather than repeating the title.
+        title = folder.name
+    title = TMDB_TAG.sub("", title)
+    release = MOVIE.match(title)
+    if release:
+        return normalized(release["title"]), int(release["year"])
+    parent = MOVIE.match(TMDB_TAG.sub("", folder.name))
+    year = int(parent["year"]) if parent and normalized(parent["title"]) == normalized(title) else None
+    return normalized(title), year
+
+
+def for_video(video, source, record):
+    """Match before paging. Only trust a source name from a verified library placement."""
+    path = Path(video)
+    title, year = _title(path)
+    titles = {title}
+    tags = TMDB_TAG.findall(video)
+    episodes = episode_numbers(path, None)
+    original = None
+    if record:
+        tags = [str(record["tmdb_id"])]
+        titles.update(normalized(name) for name in (record["title"], *record.get("aliases", ())))
+        year = record["year"]
+        episodes = {(record["season"], n) for n in record.get("episodes", ())}
+        if record["root"] == source:
+            original = Path(record["source"])
+
+    def matches(candidate):
+        if tags and any(tag not in tags for tag in TMDB_TAG.findall(str(candidate))):
+            return False
+        if original and candidate.parent == original.parent:
+            if TRACK_SUFFIX.sub("", candidate.stem).casefold() == original.stem.casefold():
+                return True
+        if episode_numbers(candidate, None) != episodes:
+            return False
+        name, release = _title(candidate)
+        return bool(name and name in titles and (not year or not release or year == release))
+
+    return matches
+
+
+def discover(root, directory, limit, offset, *, matches=None):
     def entries():
         for folder, children, files in os.walk(directory, onerror=walk_error):
             folder = Path(folder)
@@ -182,12 +239,12 @@ def discover(root, directory, limit, offset):
                 path = folder / name
                 if path.suffix.lower() not in INPUTS:
                     continue
+                if matches and not matches(path.relative_to(root)):
+                    continue
                 entry = path.lstat()
                 if stat.S_ISREG(entry.st_mode) and not reparse(entry):
                     yield path.relative_to(root).as_posix()
     return list(islice(entries(), offset, offset + limit))
-
-
 
 
 def embedded_tracks(video):
@@ -199,9 +256,9 @@ def embedded_tracks(video):
             env={key: os.environ[key] for key in ("PATH", "SystemRoot", "LANG") if key in os.environ})
         data = json.loads(result.stdout)
     except FileNotFoundError as exc:
-        raise AgentError("missing_dependency", "Install ffprobe for embedded subtitle checks") from exc
+        raise AgentError("missing_dependency", msg("fs_install_ffprobe")) from exc
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise AgentError("invalid_media", "Unable to inspect embedded subtitle tracks") from exc
+        raise AgentError("invalid_media", msg("fs_probe_tracks")) from exc
     return [{"index": track.get("index"), "codec": track.get("codec_name"),
              "language": track.get("tags", {}).get("language"), "label": track.get("tags", {}).get("title")}
             for track in data.get("streams", [])[:256]]

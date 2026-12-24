@@ -1,4 +1,4 @@
-import { label, pageMetadata, settingsCopy, t } from '../strings.js';
+import { locale, label, pageMetadata, settingsCopy, t } from '../strings.js';
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke, errorText } from '../api.js';
 import { Disclosure, Icon, Notice } from '../ui.js';
@@ -43,11 +43,10 @@ export function useLoad(loader, deps, keepOnError = false) {
 }
 
 function settingsError(error) {
-  return errorText(error)
-    .replace(/^web\.allowed_hosts: (?=[\u3400-\u9fff])/, '')
-    .replace(/^library\.(?:libraries|exceptions|defaults\.(?:tv|movie)|path): (?=[\u3400-\u9fff])/, '')
-    .replace(/: Invalid configuration value$/, '：设置值无效，请检查格式或取值范围。')
-    .replace(/: Invalid configuration reference$/, '：引用的配置不存在或有冲突。');
+  if (error.reason && /^(web\.allowed_hosts|library\.(libraries|exceptions|defaults\.(tv|movie)|path))$/.test(error.field)) {
+    return error.reason;
+  }
+  return errorText(error);
 }
 
 export function useAction() {
@@ -69,7 +68,7 @@ export function useAction() {
           setState({ message: error.message });
           requestAnimationFrame(() => trigger?.focus());
         } else if (error.code === 'draft_conflict') setState({ conflict: error });
-        else setState({ error: error.message ? settingsError(error) : '操作失败，请重试。' });
+        else setState({ error: error.message ? settingsError(error) : t('actionFailed') });
       }
     } finally {
       active.current = null;
@@ -97,13 +96,13 @@ export async function connectionFeedback(test, onResult) {
   const success = ['ok', 'local', 'verified'].includes(code);
   onResult?.(success);
   const reasons = {
-    ok: '模型已调用测试工具', verified: '服务已通过验证', local: '本地程序可用',
-    auth_failed: '请检查密钥和访问权限', model_not_found: '找不到指定模型',
-    no_tool_support: '模型不支持工具调用', no_tool_call: '模型未调用测试工具',
-    unreachable: '无法连接模型服务', invalid_response: '模型响应格式有误',
+    ok: t('testToolCalled'), verified: t('serviceVerified'), local: t('programAvailable'),
+    auth_failed: t('checkKey'), model_not_found: t('missingModel'),
+    no_tool_support: t('noTools'), no_tool_call: t('noTestCall'),
+    unreachable: t('modelUnreachable'), invalid_response: t('modelInvalid'),
   };
-  return html`<span>${success ? '成功' : '失败'} · ${Object.hasOwn(reasons, code) ? reasons[code] : '请检查连接设置'}</span>
-    <details><summary>详情</summary><code>${code}</code>${result.message && html`<p>${result.message}</p>`}</details>`;
+  return html`<span>${success ? t('success') : t('failed')} · ${Object.hasOwn(reasons, code) ? reasons[code] : t('checkConnection')}</span>
+    <details><summary>${t('details')}</summary><code>${code}</code>${result.message && html`<p>${result.message}</p>`}</details>`;
 }
 
 export function Feedback({ action }) {
@@ -115,13 +114,13 @@ export function lockedCreation(data, prefix, fields) {
 }
 
 export function lockReason(row, file) {
-  if (!row) return '正在加载…';
-  if (row.override) return '由 ' + row.override + ' 提供';
-  if (!file.writable) return '配置文件只读';
+  if (!row) return t('loading');
+  if (row.override) return t('providedBy')(row.override);
+  if (!file.writable) return t('readonlyConfig');
   if (row.locked) return settingsCopy.adminLocked;
   if (row.deployment) return settingsCopy.deployment;
   if (row.tier === 'read_only') return settingsCopy.managedField;
-  if (row.tier === 'propose_only') return '需要提交提案';
+  if (row.tier === 'propose_only') return t('proposalRequired');
   return '';
 }
 
@@ -139,7 +138,7 @@ export function parseField(raw, type) {
   }
   if (type === 'list') {
     try { const value = JSON.parse(raw); if (Array.isArray(value)) return value; } catch {}
-    throw { message: '请使用 JSON 数组格式。' };
+    throw { message: t('jsonArray') };
   }
   return raw;
 }
@@ -153,7 +152,7 @@ export function sameFieldInput(raw, current, type) {
 }
 
 export function Field(props) {
-  return props.row ? html`<${SettingField} key=${props.path} ...${props} />` : html`<p role="status">正在加载…</p>`;
+  return props.row ? html`<${SettingField} key=${props.path} ...${props} />` : html`<p role="status">${t('loading')}</p>`;
 }
 
 export function useRedirect() {
@@ -175,11 +174,11 @@ export function useRedirect() {
 export function RedirectPrompt({ redirect, confirm, busy }) {
   const ack = redirect.pending;
   if (!ack) return null;
-  const action = { set: '保存', list: settingsCopy.listModels, unset: settingsCopy.reset, revert: settingsCopy.revert }[ack.action];
-  return html`<div role="group" aria-label="确认凭据端点"><p>${action}后，现有凭据将发送到以下端点。</p>
+  const action = { set: t('save'), list: settingsCopy.listModels, unset: settingsCopy.reset, revert: settingsCopy.revert }[ack.action];
+  return html`<div role="group" aria-label=${t('confirmEndpoint')}><p>${t('sendExisting')(action)}</p>
     <ul>${ack.endpoints.map(url => html`<li><code>${url}</code></li>`)}</ul>
-    <button type="button" disabled=${busy} onClick=${() => confirm(ack)}>允许发送并${action}</button>
-    <button type="button" disabled=${busy} onClick=${redirect.clear}>取消</button></div>`;
+    <button type="button" disabled=${busy} onClick=${() => confirm(ack)}>${t('allowSend')(action)}</button>
+    <button type="button" disabled=${busy} onClick=${redirect.clear}>${t('cancel')}</button></div>`;
 }
 
 function HostList({ value, edit, disabled }) {
@@ -187,10 +186,10 @@ function HostList({ value, edit, disabled }) {
   const save = rows => edit(format(rows));
   return html`<fieldset disabled=${disabled}><legend>${fieldLabels['web.allowed_hosts']}</legend>
     ${hosts.map((host, index) => html`<div class="form-actions">
-      <input aria-label=${'访问地址 ' + (index + 1)} value=${host} placeholder=${settingsCopy.example('nas.example.com')}
+      <input aria-label=${t('hostNumber') + (index + 1)} value=${host} placeholder=${settingsCopy.example('nas.example.com')}
         onInput=${e => save(hosts.map((v, i) => i === index ? e.target.value : v))} />
       <button type="button" aria-label=${settingsCopy.removeHost + ' ' + (index + 1)}
-        onClick=${() => save(hosts.filter((_, i) => i !== index))}>移除</button></div>`)}
+        onClick=${() => save(hosts.filter((_, i) => i !== index))}>${t('removeFile')}</button></div>`)}
     <button type="button" disabled=${hosts.length >= 64} onClick=${() => save([...hosts, ''])}>${settingsCopy.addHost}</button></fieldset>`;
 }
 
@@ -217,7 +216,7 @@ function SettingField({ path, row, file, save, batch, choices, choiceLabels, sug
   }, [current]);
   const locked = lockReason(row, file);
   const field = path.split('.').at(-1);
-  const caption = title || fieldLabels[path] || fieldLabels[field] || '设置值';
+  const caption = title || fieldLabels[path] || fieldLabels[field] || t('value');
   const dirty = draft !== current || reset;
   function resetToEffective() {
     setReset(false);
@@ -241,33 +240,33 @@ function SettingField({ path, row, file, save, batch, choices, choiceLabels, sug
       { ...args, expected_revision: revision }, signal, acknowledgement), { check: base.guard({ [path]: args.value }), signal });
     if (!result) return;
     resetToEffective();
-    return settingsCopy.saved;
+    if (path !== 'ui.language') return settingsCopy.saved;
   });
   return html`<form ref=${form} class="setting" role="group" aria-label=${caption} data-key=${path} data-dirty=${dirty || undefined} onSubmit=${e => { e.preventDefault(); if (batch) batch.submit(null); else store(false); }}>
     ${hosts ? null : mapping ? html`<strong>${caption}</strong>` : html`<label for=${path}><strong>${caption}</strong></label>`}
     ${help && html`<small>${help}</small>`}
-    <div class="setting-meta"> ${row.override ? '由外部配置提供' : row.default ? settingsCopy.defaultValue : row.value == null ? settingsCopy.unset : settingsCopy.set}
-      ${row.restart && ' · 需重启'} ${!locked && row.tier === 'confirm' && ' · 需验证管理员密码'}</div>
+    <div class="setting-meta"> ${row.override ? t('externalValue') : row.default ? settingsCopy.defaultValue : row.value == null ? settingsCopy.unset : settingsCopy.set}
+      ${row.restart && t('restartRequired')} ${!locked && row.tier === 'confirm' && t('passwordRequired')}</div>
     ${mapping && row.warnings?.map(message => html`<p role="status">${message}</p>`)}
     ${reset && html`<small>${settingsCopy.resetOnSave}</small>`}
-    ${!hosts && !mapping && draft !== current && html`<small>当前生效：${choiceLabels?.[current] || optionLabels[current] || current || settingsCopy.unset}</small>`}
-    ${!hosts && row.type === 'list' && !mapping && !locked && html`<small>使用 JSON 数组填写，可用 [] 清空。${settingExamples[field] && html`<details><summary>格式示例</summary><pre>${JSON.stringify(settingExamples[field], null, 2)}</pre></details>`}</small>`}
+    ${!hosts && !mapping && draft !== current && html`<small>${t('effective')}${choiceLabels?.[current] || optionLabels[current] || current || settingsCopy.unset}</small>`}
+    ${!hosts && row.type === 'list' && !mapping && !locked && html`<small>${t('arrayPrompt')}${settingExamples[field] && html`<details><summary>${t('exampleFormat')}</summary><pre>${JSON.stringify(settingExamples[field], null, 2)}</pre></details>`}</small>`}
     ${locked && html`<p class="lock-note"><${Icon} name="lock" /> ${row.deployment || row.override ? settingsCopy.deploymentValue : locked}</p>`}
     ${hosts ? html`<${HostList} value=${draft} edit=${edit} disabled=${disabled} />` : row.type === 'bool' ? html`<input id=${path} type="checkbox" role="switch" checked=${draft === 'true'}
       disabled=${disabled} onChange=${e => edit(String(e.target.checked))} />` : options ? html`<select id=${path} value=${draft} disabled=${disabled} onChange=${e => edit(e.target.value)}>
-      <option value="">${choiceLabels?.[''] || '使用默认值'}</option>${[...new Set([...options, ...(draft ? [draft] : [])])].map(v =>
+      ${path !== 'ui.language' && html`<option value="">${choiceLabels?.[''] || t('useDefault')}</option>`}${[...new Set([...options, ...(draft ? [draft] : [])])].map(v =>
         html`<option key=${v} value=${v}>${choiceLabels?.[v] || optionLabels[v] || v}</option>`)}</select>` :
       mapping ? html`<${mapping.Editor} mapping=${mapping} rows=${JSON.parse(draft || '[]')}
         edit=${rows => edit(format(rows))} syncRows=${rows => edit(format(rows))} disabled=${disabled}
         needsReview=${needsReview} setNeedsReview=${setNeedsReview} acceptReview=${() => base.accept(path)} />` :
-      row.type === 'list' && locked ? html`<span>${(row.value || []).join('、') || '未设置'}</span>` :
+      row.type === 'list' && locked ? html`<span>${(row.value || []).join(t('listSeparator')) || settingsCopy.unset}</span>` :
       row.type === 'list' ? html`<textarea id=${path} disabled=${disabled} rows="3" value=${draft}
         onInput=${e => edit(e.target.value)} />` :
       html`<input id=${path} list=${suggestions ? listId : undefined} disabled=${disabled}
-        value=${draft} placeholder=${locked ? '未设置' : settingsCopy.resetPlaceholder} onInput=${e => edit(e.target.value)} />
+        value=${draft} placeholder=${locked ? settingsCopy.unset : settingsCopy.resetPlaceholder} onInput=${e => edit(e.target.value)} />
         ${suggestions && html`<datalist id=${listId}>${suggestions.map(v => html`<option value=${v} />`)}</datalist>`}`}
     <${RedirectPrompt} redirect=${redirect} busy=${disabled} confirm=${ack => store(ack.action === 'unset', ack)} />
-    ${!locked && html`<div class="form-actions">${!batch && html`<button type="submit" disabled=${disabled || needsReview || draft === current}>保存</button>`}
+    ${!locked && html`<div class="form-actions">${!batch && html`<button type="submit" disabled=${disabled || needsReview || draft === current}>${t(path === 'ui.language' ? 'saveLanguage' : 'save')}</button>`}
       ${!row.default && row.value != null && html`<button type="button" disabled=${disabled || needsReview}
         onClick=${() => batch ? setReset(!reset) : store(true)}>${reset ? settingsCopy.cancelReset : settingsCopy.reset}</button>`}</div>`}
     ${targetGuard && html`<${RetargetNotice} guard=${targetGuard} location=${path} writable=${file.writable} />`}
@@ -277,11 +276,11 @@ function SettingField({ path, row, file, save, batch, choices, choiceLabels, sug
 
 export function Fields({ data, matches, choices = {}, choiceLabels, mapping, credentialStates = false }) {
   return Object.entries(data.settings).filter(([key, row]) => matches(key, row) && (!row.credential || credentialStates))
-    .map(([key, row]) => row.credential ? html`<div class="setting" key=${key} data-key=${key}><strong>${fieldLabels[key.split('.').at(-1)] || '服务凭据'}</strong>
+    .map(([key, row]) => row.credential ? html`<div class="setting" key=${key} data-key=${key}><strong>${fieldLabels[key.split('.').at(-1)] || t('serviceCredential')}</strong>
       <small>${settingsCopy.credentialUsage}</small><p>${label('credentialStatus', row.status)}
-        ${row.updated && ' · ' + new Date(row.updated * 1000).toLocaleString('zh-CN')}</p>
+        ${row.updated && ' · ' + new Date(row.updated * 1000).toLocaleString(locale)}</p>
       ${(row.locked || row.deployment) && html`<p><${Icon} name="lock" /> ${lockReason(row, data.file)}
-        ${row.restart && ' · 需重启'}</p>`}</div>` :
+        ${row.restart && t('restartRequired')}</p>`}</div>` :
       html`<${Field} key=${key} path=${key} row=${row} file=${data.file} save=${data.save} batch=${data.batch} choices=${choices[key]}
         choiceLabels=${choiceLabels?.[key]}
         mapping=${mapping && key === mapping.key && mapping} />`);
@@ -298,8 +297,8 @@ export function HistoryComparison({ row, format = text => text }) {
     (row.action === 'approve_setup' ? t('approveProposal') : t('rollbackProposal'))} ${t('unavailable')}</p>`;
   return html`${row.comparison.map(change => html`<p class="setting-comparison" key=${change.key}>
     <strong>${format(change.label)}</strong><br />
-    ${t('before')}：${change.before}<br />${t('after')}：${change.after}</p>`)}
-    <${Disclosure} title=${settingsCopy.configFields}><code>${row.keys.join('、')}</code></${Disclosure}>`;
+    ${t('before')}${t('colon')}${change.before}<br />${t('after')}${t('colon')}${change.after}</p>`)}
+    <${Disclosure} title=${settingsCopy.configFields}><code>${row.keys.join(t('listSeparator'))}</code></${Disclosure}>`;
 }
 
 export function History({ matches, prefixes, save, version, writable, settings, targetGuard, retargets, dirty, metadataExplained }) {
@@ -313,12 +312,12 @@ export function History({ matches, prefixes, save, version, writable, settings, 
   const revert = (row, ack) => action.run(async signal => {
     if (retargets?.(row) && !targetGuard.allow(row.id)) return;
     if (await save(expected_revision => redirect.write('settings_revert', { entry_id: row.id, expected_revision }, signal, ack),
-      { check: base.guard({}, { keys: row.keys }), signal })) return '已撤回';
+      { check: base.guard({}, { keys: row.keys }), signal })) return t('undoDone');
   });
   return html`<details class="change-history" onToggle=${e => setOpen(e.currentTarget.open)}>
     <summary>${settingsCopy.changeHistory}</summary><${Notice} message=${result.error} />
-    ${open && (result.loading ? '正在加载…' : rows?.length ? html`<ol>${rows.map(row => html`<li key=${row.id}>
-      <time>${new Date(row.time * 1000).toLocaleString('zh-CN')}</time> · ${label('historySource', row.interface)}
+    ${open && (result.loading ? t('loading') : rows?.length ? html`<ol>${rows.map(row => html`<li key=${row.id}>
+      <time>${new Date(row.time * 1000).toLocaleString(locale)}</time> · ${label('historySource', row.interface)}
       <${HistoryComparison} row=${row} format=${format} />
       ${redirect.pending?.entry_id === row.id && html`<${RedirectPrompt} redirect=${redirect}
         busy=${action.busy || !writable || dirty && !retargets?.(row)} confirm=${ack => revert(row, ack)} />`}

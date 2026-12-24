@@ -6,7 +6,7 @@ import { call, Pager, pageSize, planPath, size, UploadForm } from './shared.js';
 
 function age(seconds) {
   for (const [unit, count] of [['day', 86400], ['hour', 3600], ['minute', 60], ['seconds', 1]]) {
-    if (seconds >= count || count === 1) return Math.floor(seconds / count) + ' ' + t(unit);
+    if (seconds >= count || count === 1) return t('duration')(Math.floor(seconds / count), unit);
   }
 }
 

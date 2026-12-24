@@ -18,6 +18,7 @@ import tomlkit
 from tomlkit.container import OutOfOrderTableProxy
 from tomlkit.items import AoT, Array, InlineTable, String, Whitespace
 
+from ..i18n import msg
 from ..errors import AgentError
 
 
@@ -211,7 +212,7 @@ def sync_directory(directory):
 
 def require_current(path, expected):
     if Document.read(path).fingerprint != expected:
-        raise AgentError("configuration_changed", "The configuration file changed during validation")
+        raise AgentError("configuration_changed", msg("config_validation_changed"))
 
 
 def preserve_owner(fd, info):
@@ -220,15 +221,15 @@ def preserve_owner(fd, info):
         try:
             os.fchown(fd, info.st_uid, info.st_gid)
         except (AttributeError, OSError) as exc:
-            raise AgentError("configuration", "Cannot preserve configuration file ownership") from exc
+            raise AgentError("configuration", msg("config_file_owner")) from exc
 
 
 def prepare_replacement(temp, path, expected):
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode):
-        raise AgentError("configuration", "Cannot replace a configuration symlink")
+        raise AgentError("configuration", msg("config_symlink"))
     if (info.st_mtime_ns, info.st_size) != expected[:2]:
-        raise AgentError("configuration_changed", "The configuration file changed before replacement")
+        raise AgentError("configuration_changed", msg("config_replace_changed"))
     with temp.open("rb") as stream:
         fd = stream.fileno()
         preserve_owner(fd, info)
@@ -241,7 +242,7 @@ def replace_config(temp, path, state, expected):
     directory.mkdir(mode=0o700, exist_ok=True)
     current = Document.read(path)
     if current.fingerprint != expected:
-        raise AgentError("configuration_changed", "The configuration file changed during validation")
+        raise AgentError("configuration_changed", msg("config_validation_changed"))
     require_current(path, expected)
     prepare_replacement(temp, path, expected)
     with staged(directory / "config", current.raw, 0o600) as backup:

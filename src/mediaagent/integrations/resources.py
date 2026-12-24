@@ -3,12 +3,13 @@
 from urllib.parse import quote
 
 from ..errors import AgentError
+from ..i18n import msg
 from .http import HTTP, endpoint, secret
 
 
 def resource_object(value):
     if not isinstance(value, dict):
-        raise AgentError("remote_error", "Resource source returned an invalid object")
+        raise AgentError("remote_error", msg("provider_resource"))
     return value
 
 

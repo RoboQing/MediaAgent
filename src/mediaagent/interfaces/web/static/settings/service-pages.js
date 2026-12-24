@@ -45,7 +45,7 @@ function Connection({ data, onMetadata, refresh, recheck, version, connection, d
     ${row.kind === 'tmm' && item && html`<${TestScrape} onMetadata=${onMetadata} explained=${sourceOpen} key=${item.test_scrape_stamp} availability=${item.test_scrape} libraryWide=${!item.path_confirmed} draftPending=${data.batch.dirty}
       allowed=${status.permissions.scrape_metadata && status.automation.mode !== 'consult'} />`}
     ${row.configured && html`<details><summary>${settingsCopy.manageConnection}</summary>
-      ${removing ? html`<p>${keepExecutable ? settingsCopy.removeTmmQuestion : settingsCopy.removeQuestion}</p><button type="button" onClick=${() => remove(false)}>取消</button>
+      ${removing ? html`<p>${keepExecutable ? settingsCopy.removeTmmQuestion : settingsCopy.removeQuestion}</p><button type="button" onClick=${() => remove(false)}>${t('cancel')}</button>
         <button type="button" disabled=${action.busy || data.batch.dirty} onClick=${() => action.run(async signal => {
           await data.save(expected_revision => invoke('settings_update', { key: prefix, unset: true, expected_revision }, signal),
             { check: base.guard({}, { tables: [prefix] }), signal });

@@ -82,11 +82,11 @@ export function automationDraft(rows, choice, edits, suggestions) {
   let warning = '';
   if (choice && matchingPreset(values) !== selected) {
     const fields = Object.entries(presets[selected]).filter(([key, value]) => values['automation.' + key] !== value)
-      .map(([key]) => fieldLabels[key] + '为「' + optionLabels[values['automation.' + key]] + '」');
-    warning = '高级设置中' + fields.join('、') + '，保存后按此设置处理。';
+      .map(([key]) => t('policyField')(fieldLabels[key], optionLabels[values['automation.' + key]]));
+    warning = t('advancedEffect')(fields.join(t('listSeparator')));
   }
   if (['review', 'direct'].includes(selected) && !values[linkKey]) {
-    warning += `「${fieldLabels.create_links}」已关闭，` + (selected === 'review' ? '即使批准也不会整理文件。' : '下载完成后也不会整理文件。');
+    warning += t('linksDisabled')(fieldLabels.create_links, selected === 'review');
   }
   return { changes, values, selected, warning };
 }
@@ -98,9 +98,9 @@ function AdvancedField({ path, row, value, edit, file, lists }) {
   const options = controls[field];
   return html`<div class="setting" data-key=${path}>
     <label for=${path}><strong>${caption}</strong></label>
-    <${Info} label=${caption + '说明'} text=${automationHelp[field] || permissionNotes[field]} />
+    <${Info} label=${t('aboutField')(caption)} text=${automationHelp[field] || permissionNotes[field]} />
     ${locked && html`<p class="lock-note">${locked}</p>`}
-    ${value === null ? html`<small>保存后将使用默认值。</small>` :
+    ${value === null ? html`<small>${t('defaultAfterSave')}</small>` :
       row.type === 'bool' ? html`<input id=${path} type="checkbox" role="switch" checked=${value}
         disabled=${Boolean(locked)} onChange=${e => edit(e.target.checked)} />` :
       options ? html`<select aria-label=${caption} id=${path} value=${value} disabled=${Boolean(locked)}
@@ -111,7 +111,7 @@ function AdvancedField({ path, row, value, edit, file, lists }) {
       html`<input id=${path} type="number" min="0" step="1" required value=${value} disabled=${Boolean(locked)}
         onInput=${e => edit(e.target.value)} />`}
     ${value !== null && !Array.isArray(row.value) && String(row.value) !== String(value) &&
-      html`<small>当前生效：${optionLabels[row.value] || row.value}</small>`}
+      html`<small>${t('effective')}${optionLabels[row.value] || row.value}</small>`}
     ${!locked && !row.default && html`<button type="button" onClick=${() => edit(value === null ? row.value : null)}>
       ${value === null ? settingsCopy.cancelReset : settingsCopy.reset}</button>`}
   </div>`;
@@ -204,6 +204,14 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
       value=${edits[key] === null ? null : Array.isArray(values[key]) ? JSON.stringify(values[key], null, 2) : values[key]}
       edit=${v => edit(key, v)} lists=${lists} />`;
   }
+  function option(name) {
+    const [caption, note] = approvalChoices[name];
+    return html`<div key=${name}><label class="automation-choice">
+      <input type="radio" name="handling" aria-label=${caption} aria-describedby=${'note-' + name}
+        checked=${selected === name} disabled=${Object.entries(presetSettings(name)).some(([k, v]) => locked(k) && values[k] !== v)}
+        onChange=${() => selectPreset(name)} />
+      <span><strong>${caption}</strong>${name === 'review' && html`<small class="recommended">${t('recommended')}</small>`}<small id=${'note-' + name}>${note}</small></span></label></div>`;
+  }
   return html`<form class="automation-form" data-dirty=${changed} onSubmit=${submit}>
     <div class="automation-sync panel" data-key=${syncKey}>
       <label><input type="checkbox" role="switch" checked=${values[syncKey] ?? true} disabled=${action.busy || Boolean(locked(syncKey))}
@@ -215,15 +223,10 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
       ${rows[syncKey].locked && html`<small>${settingsCopy.adminLocked}</small>`}
     </div>
     <fieldset class="approval-options panel" disabled=${action.busy || !data.file.writable}><legend>${t('policyTitle')}</legend>
-    ${Object.entries(approvalChoices).map(([name, [caption, note]]) => html`<div key=${name}><label class="automation-choice">
-      <input type="radio" name="handling" aria-label=${caption} aria-describedby=${'note-' + name}
-        checked=${selected === name} disabled=${Object.entries(presetSettings(name)).some(([k, v]) => locked(k) && values[k] !== v)}
-        onChange=${() => selectPreset(name)} />
-      <span><strong>${caption}</strong>${name === 'review' && html`<small class="recommended">推荐</small>`}<small id=${'note-' + name}>${note}</small></span></label>
-
-    </div>`)}
+    ${['review', 'direct'].map(option)}
+    ${finish ? option('practice') : selected === 'practice' && html`<p>${t('previewDefault')(approvalChoices.practice[0])}</p>`}
     ${selected === 'custom' && html`<label class="automation-choice"><input type="radio" name="handling" checked />
-      <span>自定义（在高级中设置）</span></label>`}
+      <span>${t('advancedApproval')}</span></label>`}
     </fieldset>
       ${actions.length > 0 && html`<div class="automation-followups panel"><h3>${settingsCopy.followUpActions}</h3>
         ${actions.map(([key, label]) => html`<label key=${key}><input type="checkbox" checked=${values[key]}
@@ -231,15 +234,16 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
         <small class=${actions.some(([key]) => key !== 'permissions.copy_subtitles' && !values[key]) ? '' : 'reserved-help'}>${settingsCopy.followUpPermissions}</small>
       </div>`}
     ${warning && html`<p role="status">${warning}</p>`}
-    ${overrides.length > 0 && html`<section aria-label="单独设置的规则">
-      <p>有单独设置的规则。多条规则同时匹配时，按第一条处理。</p>
+    ${overrides.length > 0 && html`<section aria-label=${t('customRules')}>
+      <p>${t('firstRule')}</p>
       <ul>${overrides.map(rule => html`<li>${describeOverride(rule, values)}</li>`)}</ul>
       <button type="button" disabled=${action.busy || Boolean(locked('automation.triggers'))}
-        onClick=${() => edit('automation.triggers', inheritRulePolicy(rules))}>让这些规则也按上面的选择</button>
+        onClick=${() => edit('automation.triggers', inheritRulePolicy(rules))}>${t('inheritRules')}</button>
     </section>`}
     <fieldset disabled=${action.busy}>
     <details><summary>${settingsCopy.advanced}</summary>
       <section><h3>${settingsCopy.approvalAndExecution}</h3>
+        ${!finish && option('practice')}
         ${Object.keys(controls).map(k => advancedField('automation.' + k))}
       </section>
       <section><h3>${settingsCopy.fileChecks}</h3>
@@ -255,6 +259,6 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
     <div class="form-actions"><small>${changed ? settingsCopy.hasDraft : settingsCopy.nextJobPolicy}</small><${Feedback} action=${action} />
       ${waitingForReport && html`<small role="status">${settingsCopy.waitForServiceCheck}</small>`}
       <button type="submit" class="primary" disabled=${waitingForReport || action.busy || !data.file.writable || !finish && !changed}>
-      ${finish ? settingsCopy.finish : '保存'}</button></div>
+      ${finish ? settingsCopy.finish : t('save')}</button></div>
   </form>`;
 }

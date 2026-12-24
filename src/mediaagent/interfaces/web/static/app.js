@@ -6,7 +6,7 @@ import { needsSetup, initializeGuide, HealthProvider, Workbench } from './overvi
 import { SettingsPage } from './settings/pages.js';
 import { mappingInstance } from './settings/fields.js';
 import { SetupPage } from './settings/guide.js';
-import { connectionStatus, label, pageTitle, plain, settingsNav, settingsPages, t } from './strings.js';
+import { connectionStatus, label, locale, pageTitle, plain, settingsNav, settingsPages, t } from './strings.js';
 import { Browse, browseRoute } from './browse/index.js';
 import { WorkHistory } from './work-history.js';
 import { ProposalReview } from './proposal-review.js';
@@ -340,6 +340,7 @@ function Shell({ auth, path, syncAuth, replaceRoute, leaveGuard, followSetupLink
 }
 
 function App() {
+  const [language, updateLanguage] = useState(locale);
   const [auth, setAuth] = useState(null);
   const [hash, setHash] = useState(location.hash);
   const [message, setMessage] = useState('');
@@ -381,12 +382,15 @@ function App() {
       historyIndex.current = index;
       setHash(location.hash);
     };
-    const expired = event => syncAuth(label('message', event.detail), true);
+    const expired = event => syncAuth(plain(event.detail), true);
+    const translated = () => updateLanguage(locale);
+    window.addEventListener('language-changed', translated);
     window.addEventListener('hashchange', route);
     window.addEventListener('signin-required', expired);
     syncAuth();
     return () => {
       current.current?.abort();
+      window.removeEventListener('language-changed', translated);
       window.removeEventListener('hashchange', route);
       window.removeEventListener('signin-required', expired);
     };
@@ -421,7 +425,7 @@ function App() {
     if (signedIn && page === 'workbench') title = workTitle(path);
     document.title = auth ? title + ' · ' + t('product') : t('product');
     if (signedIn && location.hash === hash && hash !== '#/' + path) replaceRoute(path);
-  }, [auth, hash, path]);
+  }, [auth, hash, path, language]);
 
   if (!auth) return html`<main class="auth-layout"><div class="auth-panel"><${Brand} />
     ${error ? html`<${Notice} message=${error} /><button onClick=${() => syncAuth()}>${t('retry')}</button>`

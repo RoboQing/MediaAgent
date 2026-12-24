@@ -1,5 +1,7 @@
 # 安全政策
 
+[English](SECURITY.en.md) · [用户手册](https://github.com/RoboQing/MediaAgent/blob/main/docs/README.md)
+
 ## 支持的版本
 
 | 版本 | 是否提供安全修复 |

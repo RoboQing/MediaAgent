@@ -5,6 +5,7 @@ from pathlib import Path
 from ..config.libraries import owner_for
 from ..library.nfo import normalized
 from ..errors import AgentError
+from ..i18n import msg, settings_catalog
 from ..domain import SUBTITLE, VIDEO, ExcludedWork, MediaIdentity, MediaRef
 
 TV = re.compile(r"^(?P<title>.+?)[ ._\-]+S(?P<season>\d{1,2})E(?P<first>\d{1,3})(?:-?E(?P<last>\d{1,3}))?(?=$|[ ._\-\[])", re.I)
@@ -49,14 +50,14 @@ def verify_backend_mappings(tmdb, proposals, allowed, refs, existing):
         if type(index) is not int or index not in allowed:
             unexpected.append(index if type(index) is int else None)
         elif index in by_index:
-            issues[index] = "Backend proposed more than one decision for this file"
+            issues[index] = msg("provider_multiple_matches")
         else:
             by_index[index] = proposal
     for index, proposal in by_index.items():
         if index in issues or proposal.get("ignore") is True:
             continue
         if tmdb is None:
-            raise AgentError("configuration", "TMDB is needed to verify work and episode identity")
+            raise AgentError("configuration", msg("tmdb_required"))
         try:
             verified[index] = identity(tmdb, proposal, proposal.get("tmdb_id"))
         except AgentError as exc:
@@ -73,7 +74,7 @@ def verify_backend_mappings(tmdb, proposals, allowed, refs, existing):
             if tmdb is not None and tmdb.excluded_adult(proposal.get("type"), proposal.get("tmdb_id")):
                 skipped[index] = {"reason": "adult_content", "type": proposal["type"], "tmdb_id": proposal["tmdb_id"]}
             else:
-                issues[index] = "An adult_content skip requires a TMDB title marked adult while adult titles are disabled"
+                issues[index] = msg("provider_adult_skip")
         elif proposal.get("reason") == "duplicate_version":
             retained = proposal.get("retained_index")
             alternate = (verified.get(retained) or existing.get(retained)) if type(retained) is int else None
@@ -82,9 +83,9 @@ def verify_backend_mappings(tmdb, proposals, allowed, refs, existing):
                 skipped[index] = {"reason": "duplicate_version", "retained_index": retained,
                                   **media_identity(alternate.record())}
             else:
-                issues[index] = "A duplicate skip requires a retained file with the same verified identity"
+                issues[index] = msg("provider_duplicate_skip")
         else:
-            issues[index] = "File might be a valid episode or special. A skip requires corroborating evidence."
+            issues[index] = msg("provider_unverified_skip")
     return {**verified, **dict.fromkeys(skipped, "ignore")}, skipped, issues, unexpected
 
 
@@ -130,20 +131,25 @@ def recognize(tmdb, parsed):
     return identity(tmdb, parsed, matches[0]["id"])
 
 
+def invalid_mapping(reason):
+    message = settings_catalog()["taskMessages"]["mappingErrors"][reason]
+    return AgentError("invalid_mapping", message, details={"mapping_error": reason})
+
+
 def identity(tmdb, mapping, tmdb_id):
     kind = mapping.get("type")
     if kind not in ("movie", "tv") or type(tmdb_id) is not int or tmdb_id <= 0:
-        raise AgentError("invalid_mapping", "Mapping requires a TMDB movie or TV identifier")
+        raise invalid_mapping("tmdb_id")
     record = tmdb.get(f"/{kind}/{tmdb_id}")
     if (not isinstance(record, dict) or type(record.get("id")) is not int or record["id"] != tmdb_id
             or record.get("excluded")):
-        raise AgentError("invalid_mapping", "TMDB identifier could not be verified")
+        raise invalid_mapping("tmdb_unverified")
     key = "title" if kind == "movie" else "name"
     date = "release_date" if kind == "movie" else "first_air_date"
     title = safe_name(record[key]) if isinstance(record.get(key), str) else ""
     year = record[date][:4] if isinstance(record.get(date), str) else ""
     if not title or not re.fullmatch(r"[0-9]{4}", year):
-        raise AgentError("invalid_mapping", "TMDB title or release year is unavailable")
+        raise invalid_mapping("tmdb_missing_details")
     aliases = ()
     season, episodes, edition = None, (), None
     original = record.get("original_title" if kind == "movie" else "original_name")
@@ -154,14 +160,14 @@ def identity(tmdb, mapping, tmdb_id):
         if (type(season) is not int or season < 0 or not isinstance(episodes, list)
                 or not 1 <= len(episodes) <= 2 or any(type(n) is not int or n < 1 for n in episodes)
                 or episodes != list(range(episodes[0], episodes[0] + len(episodes)))):
-            raise AgentError("invalid_mapping", "Expected a season and one or two consecutive episodes")
+            raise invalid_mapping("episode_range")
         valid = {entry["episode_number"] for entry in tmdb.episodes(tmdb_id, season)
                  if isinstance(entry, dict) and type(entry.get("episode_number")) is int}
         if not set(episodes) <= valid:
-            raise AgentError("invalid_mapping", "Episodes are missing from TMDB")
+            raise invalid_mapping("tmdb_missing_episodes")
     if mapping.get("edition"):
         if kind != "movie" or not isinstance(mapping["edition"], str) or not safe_name(mapping["edition"]):
-            raise AgentError("invalid_mapping", "Movie edition must be a non-empty label")
+            raise invalid_mapping("invalid_edition")
         edition = safe_name(mapping["edition"])
     return MediaIdentity(kind, tmdb_id, title, int(year), season, tuple(episodes), aliases, edition)
 
@@ -230,7 +236,7 @@ def subtitle_owner(root, path, videos):
     return None, ""
 
 
-def make_items(files, refs, mapping, mode, destinations=(), existing=None, libraries=()):
+def make_items(files, refs, mapping, mode, destinations=(), existing=None, libraries=(), records=None, download_files=()):
     refs = [MediaRef.from_record(ref) for ref in refs]
     planned = {}
     for index, ref in enumerate(refs):
@@ -241,9 +247,14 @@ def make_items(files, refs, mapping, mode, destinations=(), existing=None, libra
         if decision is None or decision == "ignore":
             continue
         work = (existing or {}).get((decision.kind, decision.tmdb_id))
-        folder = None
-        location = {"existing_work": work["path"]} if work else {}
-        for destination in destinations if not work else ():
+        folder = destination_name = None
+        preferred = records[index].preferred_library if records else None
+        if preferred:
+            library = next((lib for lib in libraries if lib["name"] == preferred and lib["type"] == decision.kind), None)
+            if not library:
+                raise AgentError("invalid_mapping", msg("choose_type"))
+            folder, destination_name = library["folder"], preferred
+        for destination in destinations if not work and not preferred else ():
             if destination.get("type", decision.kind) != decision.kind:
                 continue
             if destination.get("source", ref.root) != ref.root:
@@ -251,33 +262,45 @@ def make_items(files, refs, mapping, mode, destinations=(), existing=None, libra
             if "tmdb_id" in destination and destination["tmdb_id"] != decision.tmdb_id:
                 continue
             folder = destination["path"]
-            location = {"destination": destination.get("name", destination["path"])}
+            destination_name = destination.get("name", folder)
             break
         target = target_for(path, decision, work, folder)
-        if owner := owner_for(target, libraries):
-            location["library"] = owner["name"]
-        item = files.item(ref.root, ref.path, target, mode, **decision.record(), **location)
+        owner = owner_for(target, libraries)
+        if preferred and (not owner or owner["name"] != preferred):
+            raise AgentError("invalid_mapping", msg("existing_show"))
+        item = files.item(ref.root, ref.path, target, mode, identity=decision, library=owner["name"] if owner else None,
+                          destination=destination_name, existing_work=work["path"] if work else None)
         if ref.fingerprint is not None and item.fingerprint != ref.fingerprint:
-            raise AgentError("source_changed", f"Discovered file changed: {ref.path}")
+            raise AgentError("source_changed", msg("provider_changed_video", path=ref.path))
         if ref.size is not None and item.fingerprint[2] != ref.size:
-            raise AgentError("storage_unavailable", f"Download size has not stabilized: {ref.path}")
+            raise AgentError("storage_unavailable", msg("provider_unstable_video", path=ref.path))
         planned[index] = item
     videos = video_candidates((ref.root, ref.path, planned.get(i)) for i, ref in enumerate(refs))
+    # A manually reassigned subtitle may still be named for a sibling outside this job.
+    original = videos
+    if download_files and records and any(r.video_index is not None for r in records):
+        original = video_candidates((f["root"], f["path"], None) for f in download_files)
     items = list(planned.values())
-    for ref in refs:
+    for index, ref in enumerate(refs):
         path = Path(ref.path)
         if path.suffix.lower() not in SUBTITLE or ref.fingerprint is None:
             continue
-        video, suffix = subtitle_owner(ref.root, path, videos)
+        if records and (chosen := records[index].video_index) is not None:
+            _, suffix = subtitle_owner(ref.root, path, original)
+            video = planned.get(chosen)
+            if video and (video.root != ref.root or Path(video.source).parent != path.parent):
+                raise AgentError("invalid_mapping", msg("same_folder_sub"))
+            suffix = suffix or path.suffix
+        else:
+            video, suffix = subtitle_owner(ref.root, path, videos)
         if video is not None:
             target = str(Path(video.target).with_suffix("")).replace("\\", "/")
             suffix = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", suffix)
-            item = files.item(ref.root, ref.path, target + suffix,
-                              mode, type=video.details["type"], video_target=video.target,
-                              **{k: video.details[k] for k in ("library",) if k in video.details})
+            item = files.item(ref.root, ref.path, target + suffix, mode, link_type=video.identity.kind,
+                              video_target=video.target, library=video.library)
             if item.fingerprint != ref.fingerprint:
-                raise AgentError("source_changed", f"Discovered subtitle changed: {ref.path}")
+                raise AgentError("source_changed", msg("provider_changed_subtitle", path=ref.path))
             if ref.size is not None and item.fingerprint[2] != ref.size:
-                raise AgentError("storage_unavailable", f"Subtitle size has not stabilized: {ref.path}")
+                raise AgentError("storage_unavailable", msg("provider_unstable_subtitle", path=ref.path))
             items.append(item)
     return items

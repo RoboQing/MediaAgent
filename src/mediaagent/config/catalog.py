@@ -6,16 +6,14 @@ import re
 import tomllib
 from dataclasses import dataclass
 
-from ..errors import AgentError, settings_catalog
+from ..errors import AgentError
+from ..i18n import CatalogSection, msg
 from ..integrations.http import HTTP
 
 
-SETTINGS_CATALOG = settings_catalog()
-VALIDATION_MESSAGES = {
-    "anidb_port": "AniDB 本地端口须在 1 至 65535 之间。",
-    "positive_timeout": "超时时间须大于零。",
-}
-LIBRARY_MESSAGES = SETTINGS_CATALOG["libraryMessages"]
+SETTINGS_CATALOG = CatalogSection()
+VALIDATION_MESSAGES = CatalogSection("validationMessages")
+LIBRARY_MESSAGES = CatalogSection("libraryMessages")
 
 
 DEPLOYMENT = frozenset({"state", "web", "mcp", "goal_mcp", "goals", "pathspace"})
@@ -62,23 +60,22 @@ MODEL_URLS = {"openai": "https://api.openai.com/v1", "ollama": "http://localhost
 @dataclass(frozen=True)
 class ModelPreset:
     id: str
-    display_name: str
     provider: str
     url: str | None
     list_path: str | None = "/models"
 
 
 MODEL_PRESETS = {p.id: p for p in (
-    ModelPreset("openai", "OpenAI", "openai", MODEL_URLS["openai"]),
-    ModelPreset("anthropic", "Anthropic", "anthropic", MODEL_URLS["anthropic"]),
-    ModelPreset("deepseek", "DeepSeek", "openai", "https://api.deepseek.com"),
-    ModelPreset("openrouter", "OpenRouter", "openai", "https://openrouter.ai/api/v1"),
-    ModelPreset("siliconflow", "硅基流动", "openai", "https://api.siliconflow.cn/v1"),
-    ModelPreset("dashscope", "阿里云百炼（通义）", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "/api/v1/models"),
-    ModelPreset("moonshot", "Kimi（Moonshot）", "openai", "https://api.moonshot.cn/v1"),
-    ModelPreset("zhipu", "智谱", "openai", "https://open.bigmodel.cn/api/paas/v4", None),
-    ModelPreset("ollama", "Ollama", "ollama", "http://host.docker.internal:11434/v1"),
-    ModelPreset("custom", "自定义（OpenAI 兼容）", "openai", None),
+    ModelPreset("openai", "openai", MODEL_URLS["openai"]),
+    ModelPreset("anthropic", "anthropic", MODEL_URLS["anthropic"]),
+    ModelPreset("deepseek", "openai", "https://api.deepseek.com"),
+    ModelPreset("openrouter", "openai", "https://openrouter.ai/api/v1"),
+    ModelPreset("siliconflow", "openai", "https://api.siliconflow.cn/v1"),
+    ModelPreset("dashscope", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "/api/v1/models"),
+    ModelPreset("moonshot", "openai", "https://api.moonshot.cn/v1"),
+    ModelPreset("zhipu", "openai", "https://open.bigmodel.cn/api/paas/v4", None),
+    ModelPreset("ollama", "ollama", "http://host.docker.internal:11434/v1"),
+    ModelPreset("custom", "openai", None),
 )}
 
 
@@ -108,7 +105,7 @@ def default_model_url(settings):
     if "preset" in settings:
         preset = MODEL_PRESETS.get(settings["preset"])
         if preset is None:
-            raise AgentError("configuration", "未知模型预设（preset）。")
+            raise AgentError("configuration", msg("invalid_preset"))
         return preset.url
     return MODEL_URLS.get(model_provider(settings))
 
@@ -130,6 +127,7 @@ def credentials(section, names):
 
 
 register("state", "path")
+register("ui", "language")
 for listener in ("web", "mcp", "goal_mcp"):
     register(listener, "bind tls_certificate tls_key")
     register(listener, "port", int)
@@ -219,7 +217,7 @@ def key_parts(key):
             raise ValueError
         return tuple(parts)
     except ValueError:
-        raise AgentError("invalid_arguments", "Expected a TOML setting path") from None
+        raise AgentError("invalid_arguments", msg("config_setting_path")) from None
 
 
 def lookup(path):
@@ -229,9 +227,9 @@ def lookup(path):
 
 # Where the WebUI shows each setting, so chat can name settings the way the settings pages do.
 # The settings pages import the same page names, field labels and sections from this catalog.
-SETTINGS_PAGES = SETTINGS_CATALOG["settingsPages"]
+SETTINGS_PAGES = CatalogSection("settingsPages")
 SETTINGS_SECTIONS = {page: tuple(prefixes) for page, prefixes in SETTINGS_CATALOG["sections"].items()}
-FIELD_LABELS = SETTINGS_CATALOG["fieldLabels"]
+FIELD_LABELS = CatalogSection("fieldLabels")
 
 
 def setting_page(key):
@@ -253,7 +251,8 @@ def setting_label(key):
         caption = FIELD_LABELS[group] + " · " + name
     else:
         caption = FIELD_LABELS.get(key) or FIELD_LABELS.get(field) or FIELD_LABELS.get(field + "_file") or field
-    return f"设置 → {SETTINGS_PAGES[page]} → {caption}"
+    root = msg("settings_title")
+    return f"{root} → {SETTINGS_PAGES[page]} → {caption}"
 
 
 def entries(data, *, missing=False):
@@ -280,22 +279,22 @@ def validate_catalog(data):
         if spec.credential and pattern[-1].endswith("_file"):
             raw = (*pattern[:-1], pattern[-1].removesuffix("_file"))
             for path, _ in expand_path(data, raw):
-                raise AgentError("configuration", f"{display(path)} requires a file or environment reference")
+                raise AgentError("configuration", msg("config_credential_reference", field=display(path)))
 
 
 def validate_types(data):
     for key, (spec, value) in entries(data):
         if spec.kind is float and type(value) in (int, float):
             if not -sys.float_info.max <= value <= sys.float_info.max:
-                raise AgentError("configuration", f"{key} requires a finite number")
+                raise AgentError("configuration", msg("config_finite_number", field=key))
             continue
         if isinstance(value, list):
             try:
                 json.dumps(value, allow_nan=False)
             except (TypeError, ValueError):
-                raise AgentError("configuration", f"{key} contains an unsupported array value") from None
+                raise AgentError("configuration", msg("config_array_value", field=key)) from None
         if type(value) is not spec.kind:
-            error = AgentError("configuration", f"{key} requires {spec.kind.__name__}")
+            error = AgentError("configuration", msg("config_field_type", field=key, kind=spec.kind.__name__))
             error.location = key
             raise error
 
@@ -305,7 +304,7 @@ def expand_path(node, pattern, path=(), *, missing=False):
         yield path, node
         return
     if node is not None and not isinstance(node, dict):
-        raise AgentError("configuration", f"{display(path)} requires a table")
+        raise AgentError("configuration", msg("config_table", field=display(path)))
     table = node or {}
     head, *tail = pattern
     for key in table if head == "*" else (head,):

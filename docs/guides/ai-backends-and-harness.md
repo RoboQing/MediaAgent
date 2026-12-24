@@ -1,5 +1,7 @@
 # AI 后端与 harness
 
+[English](ai-backends-and-harness.en.md) · [用户手册](../README.md)
+
 MediaAgent 自己负责识别、路径、策略和执行。模型只在三个地方参与，而且只能读取资料和提出建议：
 
 - **识别后端**：文件名规则无法确认身份时，复核整个合集并给出映射（见 [识别与核验](../concepts/recognition.md)）。
@@ -90,7 +92,7 @@ mediaagent chat '整理附件中的文件' --files /config/state/refs.json --exe
 - 聊天可以生成配置提案和字幕计划，但不能批准或执行它们，也不会索要密码或令牌。
 - 配置了 `[goals]` 后，聊天可以把多步目标交给 harness，执行方式沿用你本轮选择的 `--execution`。
 
-聊天必须使用 `model_api` 后端。
+聊天必须使用 `model_api` 后端。每一轮对话按发起时的界面语言请求回复。切换语言后，新一轮使用新的选择。已发送的对话和文件名保持原样。[界面语言](../reference/configuration.md#ui)
 
 ## MCP
 
@@ -182,7 +184,7 @@ docker compose exec mediaagent mediaagent goals status GOAL_ID
 
 对于执行方式为 `apply` 的目标：
 
-- 整理任务用 `mediaagent jobs resume JOB_ID --approve` 批准；
+- 整理任务用 `mediaagent jobs resume JOB_ID --approve --plan PLAN_ID` 批准；
 - 链接转换、字幕和下载提案用 `mediaagent goals approve GOAL_ID PROPOSAL_ID` 逐个批准。
 
 预演目标获准后仍保持预演。

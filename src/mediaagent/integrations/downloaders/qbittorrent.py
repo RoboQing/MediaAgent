@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from ...errors import AgentError
+from ...i18n import msg
 from ...domain import MEDIA, VIDEO
 from ...paths.pathspace import PathSpace
 from ...paths.topology import absolute
@@ -25,17 +26,17 @@ def ready(torrent):
 
 def selected_media(entry):
     if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or len(entry["name"]) > 4096:
-        raise AgentError("invalid_download_data", "Invalid torrent file name")
+        raise AgentError("invalid_download_data", msg("provider_torrent_name"))
     if Path(entry["name"]).suffix.lower() not in MEDIA:
         return False
     priority, progress = entry.get("priority"), entry.get("progress")
     if type(priority) is not int or priority < 0 or type(progress) not in (int, float) or not 0 <= progress <= 1:
-        raise AgentError("invalid_download_data", "Invalid torrent file selection")
+        raise AgentError("invalid_download_data", msg("provider_torrent_selection"))
     if priority == 0 or progress < 1:
         return False
     index = entry.get("index", 0)
-    if type(index) is not int or index < 0 or type(entry.get("size")) is not int or entry["size"] < 0:
-        raise AgentError("invalid_download_data", "Invalid torrent file index or size")
+    if any(type(n) is not int or not 0 <= n < 2**63 for n in (index, entry.get("size"))):
+        raise AgentError("invalid_download_data", msg("provider_torrent_file"))
     return True
 
 
@@ -77,11 +78,11 @@ class QBittorrent:
                 try:
                     response = self.http.request("/api/v2/app/webapiVersion", headers=self.headers)
                 except AgentError as exc:
-                    raise AgentError("authentication", f"qBittorrent login failed: {name}") from exc
+                    raise AgentError("authentication", msg("provider_qbit_login", instance=name)) from exc
                 if re.fullmatch(rb"\d+(?:\.\d+)+", response.strip()):
                     return
             if response.strip() != b"Ok.":
-                raise AgentError("authentication", f"qBittorrent login failed: {name}")
+                raise AgentError("authentication", msg("provider_qbit_login", instance=name))
 
     def session_secrets(self):
         return [self._password, *(cookie.value for cookie in getattr(self.http, "cookies", ()))]
@@ -98,7 +99,7 @@ class QBittorrent:
         values = self.http.json("/api/v2/torrents/info", headers=self.headers,
                                 query={"hashes": torrent_hash})
         if not isinstance(values, list):
-            raise AgentError("invalid_download_data", "Expected torrent list")
+            raise AgentError("invalid_download_data", msg("invalid_torrents"))
         return next((value for value in values if isinstance(value, dict) and value.get("hash") == torrent_hash), None)
 
     def add_magnet(self, magnet, save_path):
@@ -108,13 +109,13 @@ class QBittorrent:
         payload = self.http.request("/api/v2/torrents/add", data=urlencode(values).encode(),
                                     headers=self.headers)
         if payload.strip() != b"Ok.":
-            raise AgentError("download_failed", "qBittorrent did not accept the authorized download")
+            raise AgentError("download_failed", msg("provider_qbit_download"))
 
     def default_save_path(self):
         preferences = self.http.json("/api/v2/app/preferences", headers=self.headers)
         # Only an absent preference can mean there is no default location to check.
         if not isinstance(preferences, dict) or ("save_path" in preferences and not isinstance(preferences["save_path"], str)):
-            raise AgentError("invalid_download_data", "Invalid qBittorrent save path preference")
+            raise AgentError("invalid_download_data", msg("provider_qbit_location"))
         return preferences.get("save_path")
 
     def torrents(self, **query):
@@ -131,7 +132,7 @@ class QBittorrent:
             query["hashes"] = torrent_hash
         torrents = self.torrents(**query)
         if not isinstance(torrents, list):
-            raise AgentError("invalid_download_data", "Expected torrent list")
+            raise AgentError("invalid_download_data", msg("invalid_torrents"))
         for torrent in torrents:
             if (not isinstance(torrent, dict) or (torrent_hash and torrent.get("hash") != torrent_hash)
                     or self.category and torrent.get("category") != self.category):
@@ -150,12 +151,12 @@ class QBittorrent:
 
     def _completion_event(self, torrent):
         if not isinstance(torrent.get("hash"), str) or not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", torrent["hash"]):
-            raise AgentError("invalid_download_data", "Expected a torrent hash")
+            raise AgentError("invalid_download_data", msg("app_torrent_hash"))
         if not isinstance(torrent.get("tags", ""), str) or not isinstance(torrent.get("name"), str):
-            raise AgentError("invalid_download_data", "Expected a torrent name and tags")
+            raise AgentError("invalid_download_data", msg("provider_torrent_tags"))
         files = self.files(torrent["hash"])
         if not isinstance(files, list):
-            raise AgentError("invalid_download_data", "Expected torrent files")
+            raise AgentError("invalid_download_data", msg("app_torrent_files"))
         entries = []
         reported_paths = {}
         for index, file in enumerate(files):
@@ -167,6 +168,8 @@ class QBittorrent:
             entries.append({"root": root, "path": path, "size": file["size"],
                             "index": file_index})
         if len({entry["index"] for entry in entries}) != len(entries):
-            raise AgentError("invalid_download_data", "Duplicate torrent file index")
+            raise AgentError("invalid_download_data", msg("provider_torrent_duplicate_index"))
+        if len({(entry["root"], entry["path"]) for entry in entries}) != len(entries):
+            raise AgentError("invalid_download_data", msg("provider_torrent_duplicate_path"))
         if any(Path(entry["path"]).suffix.lower() in VIDEO for entry in entries):
             return {**completion_snapshot(self.name, torrent, entries), "reported_paths": reported_paths}

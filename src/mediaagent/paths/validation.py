@@ -6,6 +6,7 @@ import re
 from pathlib import Path, PureWindowsPath
 
 from ..errors import AgentError
+from ..i18n import msg
 
 
 def reserved(part):
@@ -23,14 +24,14 @@ def relative(value, portable=True):
     such as ':' that Windows rejects; traversal, separators and control characters stay forbidden.
     """
     if not isinstance(value, str):
-        raise AgentError("invalid_path", "Path must be a string")
+        raise AgentError("invalid_path", msg("fs_path_type"))
     strict = portable or os.name == "nt"
     parts = value.split("/")
     if ((strict and PureWindowsPath(value).anchor) or value.startswith("/")
             or any(part in {"", ".", ".."} or "\\" in part or any(ord(c) < 32 for c in part)
                    or strict and (part.endswith((".", " ")) or any(c in part for c in ':*?"<>|') or reserved(part))
                    for part in parts)):
-        raise AgentError("invalid_path", "Invalid relative path")
+        raise AgentError("invalid_path", msg("fs_relative_path"))
     return Path(*parts)
 
 

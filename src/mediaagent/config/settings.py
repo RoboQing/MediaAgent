@@ -11,6 +11,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
+from ..i18n import msg
 from .libraries import library_layout, requires_legacy_routing, routing_rules
 from .web_hosts import parse_authority
 from .document import Document
@@ -38,7 +39,7 @@ def checked(location, parse, *args):
     except SettingError:
         raise
     except (AgentError, ValueError, TypeError) as exc:
-        message = str(exc) if isinstance(exc, AgentError) else "Invalid configuration value"
+        message = str(exc) if isinstance(exc, AgentError) else msg("config_invalid_value")
         error = AgentError("configuration", message)
         error.location = location
         raise error from exc
@@ -51,23 +52,23 @@ def invalid(message):
 def choice(settings, field, allowed, default=None):
     value = settings.get(field, default)
     if value is not None and value not in allowed:
-        raise invalid(f"Unknown {field}")
+        raise invalid(msg("config_unknown_choice", field=field))
     return value
 
 
 def strings(value, field, limit=64):
     if not isinstance(value, list) or len(value) > limit or not all(isinstance(item, str) for item in value):
-        raise invalid(f"{field} must be a list of at most {limit} strings")
+        raise invalid(msg("config_string_list", field=field, limit=limit))
     return tuple(value)
 
 
 def parse_uploads(settings):
     defaults = {"max_file_bytes": 64 * 1024**2, "max_total_bytes": 1024**3, "retention_days": 30}
     if not isinstance(settings, dict) or set(settings) - defaults.keys():
-        raise invalid("Unknown uploads option")
+        raise invalid(msg("config_uploads_option"))
     for field, value in settings.items():
         if type(value) is not int or value <= 0:
-            raise invalid(f"uploads.{field} must be a positive integer")
+            raise invalid(msg("config_positive_integer", field=f"uploads.{field}"))
     return {**defaults, **settings}
 
 
@@ -77,7 +78,7 @@ LOOPBACK = frozenset({"127.0.0.1", "::1"})
 def require_bearer_token(token, name):
     """Reject a configured bearer token that is short, non-ASCII or contains whitespace."""
     if len(token) < 32 or not token.isascii() or any(char.isspace() for char in token):
-        raise AgentError("configuration", f"Use an ASCII {name} bearer token of at least 32 characters")
+        raise AgentError("configuration", msg("config_bearer", name=name))
     return token
 
 
@@ -101,18 +102,18 @@ def listener(settings, default_port, name, *, allow_insecure_http=False):
     port = settings.get("port", default_port)
     cert, key = settings.get("tls_certificate"), settings.get("tls_key")
     if not isinstance(host, str) or not host.strip():
-        raise AgentError("configuration", "Listener bind must be a nonempty string")
+        raise AgentError("configuration", msg("config_listener_bind"))
     for field in ("allowed_hosts", "allowed_origins"):
         if field in settings:
             strings(settings[field], field)
     if host not in LOOPBACK and not (cert and key) and not allow_insecure_http:
-        raise AgentError("configuration", f"A non-loopback {name} listener requires TLS")
+        raise AgentError("configuration", msg("config_listener_tls", name=name))
     if any(value is not None and (not isinstance(value, str) or not value.strip()) for value in (cert, key)):
-        raise AgentError("configuration", "TLS certificate and key require nonempty paths")
+        raise AgentError("configuration", msg("config_tls_paths"))
     if bool(cert) != bool(key):
-        raise AgentError("configuration", "Configure both TLS certificate and key")
+        raise AgentError("configuration", msg("config_tls_pair"))
     if type(port) is not int or not 1 <= port <= 65535:
-        raise AgentError("configuration", "Listener port must be an integer in 1–65535")
+        raise AgentError("configuration", msg("config_listener_port"))
     return Listener(host, port, cert, key, settings.get("allowed_hosts", default_hosts(port)),
                     settings.get("allowed_origins", []))
 
@@ -123,13 +124,13 @@ DOWNLOAD_DEFAULTS = {"reserve_bytes": 0, "timeout_hours": 168}
 def validate_download_policy(settings):
     for key in ("max_bytes", "reserve_bytes", "timeout_hours"):
         if key in settings and not 0 <= settings[key] <= 2**63 - 1:
-            raise AgentError("configuration", f"download_policy.{key} must be between 0 and 2^63−1")
+            raise AgentError("configuration", msg("config_download_limit", field=f"download_policy.{key}"))
     if "save_path" in settings:
         checked("download_policy.save_path", absolute, settings["save_path"])
     if "qualities" in settings:
         strings(settings["qualities"], "download_policy.qualities")
     if "instance" in settings and not settings["instance"].strip():
-        raise AgentError("configuration", "download_policy.instance requires a downloader name")
+        raise AgentError("configuration", msg("config_downloader"))
 
 
 class WebSettings(TypedDict):
@@ -161,21 +162,21 @@ def valid_bind_host(host):
 
 def parse_web(settings) -> WebSettings:
     if not isinstance(settings, dict) or set(settings) - WebSettings.__annotations__.keys():
-        raise invalid("Unknown web option")
+        raise invalid(msg("config_web_option"))
     result: WebSettings = {"bind": "127.0.0.1", "port": 8080, "allow_insecure_http": False,
                            "https_reverse_proxy": False, **settings}
     for field in ("bind", "tls_certificate", "tls_key"):
         if field in result and (not isinstance(result[field], str) or not result[field].strip()):
-            raise invalid(f"web.{field} must be a nonempty string")
+            raise invalid(msg("config_web_string", field=f"web.{field}"))
     if not valid_bind_host(result["bind"]):
-        raise invalid("web.bind must be a hostname or IP address without a port")
+        raise invalid(msg("config_web_bind"))
     if ("tls_certificate" in result) != ("tls_key" in result):
-        raise invalid("Configure both web.tls_certificate and web.tls_key")
+        raise invalid(msg("config_web_tls"))
     if type(result["port"]) is not int or not 1 <= result["port"] <= 65535:
-        raise invalid("web.port must be an integer in 1–65535")
+        raise invalid(msg("config_web_port"))
     for field in ("allow_insecure_http", "https_reverse_proxy"):
         if type(result[field]) is not bool:
-            raise invalid(f"web.{field} must be true or false")
+            raise invalid(msg("config_boolean", field=f"web.{field}"))
     if "allowed_hosts" in result:
         hosts = strings(result["allowed_hosts"], "web.allowed_hosts")
         for host in hosts:
@@ -187,7 +188,7 @@ def parse_web(settings) -> WebSettings:
             if key in {"plex.sections*", "plex.sections.*"} or key_parts(key)[:2] == ("plex", "sections"):
                 key = "library.libraries"
             elif not lookup(key_parts(key)):
-                raise invalid("web.locked contains an unknown setting")
+                raise invalid(msg("config_web_locked"))
             if key not in locked:
                 locked.append(key)
         result["locked"] = locked
@@ -207,10 +208,10 @@ class Trigger:
     @classmethod
     def parse(cls, rule):
         if not isinstance(rule, dict) or set(rule) - {f.name for f in fields(cls)}:
-            raise invalid("Unknown trigger option")
+            raise invalid(msg("config_trigger_option"))
         for field in ("source", "instance", "category"):
             if field in rule and not isinstance(rule[field], str):
-                raise invalid("Invalid trigger matcher")
+                raise invalid(msg("config_trigger_filter"))
         return cls(event=choice(rule, "event", EVENTS) or "", source=rule.get("source"),
                    instance=rule.get("instance"), category=rule.get("category"),
                    tags=strings(rule.get("tags", []), "tags"), approval=choice(rule, "approval", APPROVALS),
@@ -233,7 +234,7 @@ class ScanSchedule:
         if (not isinstance(entry, dict) or set(entry) != {"source", "every_seconds"}
                 or not isinstance(entry["source"], str) or type(entry["every_seconds"]) is not int
                 or not 60 <= entry["every_seconds"] <= 366 * 86400):
-            raise invalid("A schedule needs a source and an interval between 60 seconds and 366 days")
+            raise invalid(msg("config_schedule"))
         return cls(entry["source"], entry["every_seconds"])
 
 
@@ -252,21 +253,21 @@ class Automation:
     def parse(cls, settings):
         """Validate automation settings; also used for partial setup proposals."""
         if not isinstance(settings, dict) or set(settings) - {f.name for f in fields(cls)}:
-            raise invalid("Unknown automation option")
+            raise invalid(msg("config_automation_option"))
         if type(settings.get("sync_downloads", True)) is not bool:
-            raise invalid("sync_downloads must be true or false")
+            raise invalid(msg("config_boolean", field="sync_downloads"))
         age = settings.get("scan_min_age", 60)
         if type(age) is not int or age < 0:
-            raise invalid("scan_min_age must be a nonnegative integer")
+            raise invalid(msg("config_scan_age"))
         rules = settings.get("triggers", [])
         if not isinstance(rules, list) or len(rules) > 64:
-            raise invalid("Expected at most 64 trigger rules")
+            raise invalid(msg("config_trigger_limit"))
         schedule_rows = settings.get("schedules", [])
         if not isinstance(schedule_rows, list) or len(schedule_rows) > 64:
-            raise invalid("Expected at most 64 schedules")
+            raise invalid(msg("config_schedule_limit"))
         schedules = tuple(ScanSchedule.parse(row) for row in schedule_rows)
         if len({row.source for row in schedules}) != len(schedules):
-            raise invalid("Only one schedule per source is supported")
+            raise invalid(msg("config_schedule_source"))
         return cls(mode=choice(settings, "mode", MODES, "plan"), approval=choice(settings, "approval", APPROVALS),
                    execution=choice(settings, "execution", EXECUTIONS),
                    sync_downloads=settings.get("sync_downloads", True),
@@ -287,19 +288,19 @@ class Automation:
 def parse_permissions(settings, allowed=PERMISSIONS):
     if not isinstance(settings, dict) or set(settings) - set(allowed) or any(
             type(value) is not bool for value in settings.values()):
-        raise invalid("Expected supported permissions with boolean values")
+        raise invalid(msg("config_permissions"))
     return dict(settings)
 
 
 def parse_destinations(rules):
     if not isinstance(rules, list) or len(rules) > 64:
-        raise invalid("Expected at most 64 destination rules")
+        raise invalid(msg("config_rule_limit"))
     for rule in rules:
         if (not isinstance(rule, dict) or set(rule) - {"path", "name", "source", "type", "tmdb_id"}
                 or rule.get("type", "tv") not in ("movie", "tv") or not isinstance(rule.get("name", ""), str)
                 or not isinstance(rule.get("source", ""), str)
                 or "tmdb_id" in rule and (type(rule["tmdb_id"]) is not int or rule["tmdb_id"] < 1)):
-            raise invalid("Invalid organization destination")
+            raise invalid(msg("config_destination"))
         relative(rule.get("path"))
     return tuple(dict(rule) for rule in rules)
 
@@ -319,7 +320,7 @@ def mapping_warnings(mappings):
         prefix = absolute(mapping["remote"])
         previous = first.setdefault(prefix, index)
         if previous != index:
-            warnings.append(f"第 {previous} 行和第 {index} 行的远程路径相同，请只保留一行。")
+            warnings.append(msg("duplicate_mapping", previous=previous, index=index))
     return warnings
 
 
@@ -334,16 +335,16 @@ def validate_public(kind, settings, section=None):
     if kind == "qbittorrent":
         mappings = settings.get("mappings", [])
         if not isinstance(mappings, list) or len(mappings) > 32:
-            raise SettingError("invalid_arguments", section + ".mappings", "Expected source mappings")
+            raise SettingError("invalid_arguments", section + ".mappings", msg("config_mappings"))
         for mapping in mappings:
             if (not isinstance(mapping, dict) or not {"remote", "source"} <= mapping.keys() <= {"remote", "source", "subfolder"}
                     or not isinstance(mapping["source"], str)):
-                raise SettingError("invalid_arguments", section + ".mappings", "Expected remote root and a source identifier")
+                raise SettingError("invalid_arguments", section + ".mappings", msg("config_mapping"))
             public_root(section + ".mappings", mapping["remote"])
             if "subfolder" in mapping:
                 relative(mapping["subfolder"], portable=False)
         if "category" in settings and not isinstance(settings["category"], str):
-            raise SettingError("invalid_arguments", section + ".category", "Expected a category name")
+            raise SettingError("invalid_arguments", section + ".category", msg("config_category"))
     if "visible_root" in settings:
         public_root(section + ".visible_root", settings["visible_root"])
 
@@ -372,7 +373,7 @@ class Config:
         if isinstance(marker, dict):
             raw = Path(marker["backup"]).read_bytes()
             if hashlib.sha256(raw).hexdigest() != marker["sha256"]:
-                raise AgentError("configuration_changed", "Migration backup checksum changed")
+                raise AgentError("configuration_changed", msg("config_checksum"))
         else:  # Earlier markers used a fixed backup path.
             raw = (self.state / "config.toml.v0.2.bak").read_bytes()
         return tomllib.loads(raw.decode())
@@ -437,7 +438,7 @@ class Config:
             configured_library = self.path_space.roots["library"].path
             if (self.roots and self.roots != configured
                     or self.library and self.library != configured_library):
-                raise AgentError("configuration", "Legacy roots conflict with the configured PathSpace")
+                raise AgentError("configuration", msg("config_pathspace_roots"))
             self.roots, self.library = configured, configured_library
             self.mount_markers = {**self.mount_markers, **{key: root.marker for key, root in self.path_space.roots.items()
                                                           if root.marker is not None}}
@@ -446,18 +447,22 @@ class Config:
             self.path_space = PathSpace(roots={key: LocalRoot(root, self.mount_markers.get(key))
                                                 for key, root in roots.items()})
         if {"library", "uploads"} & self.roots.keys():
-            raise AgentError("configuration", "The library and uploads identifiers are reserved")
+            raise AgentError("configuration", msg("config_reserved_names"))
         paths = [p.resolve() for p in [*self.roots.values(), self.library, self.state] if p is not None]
         for index, path in enumerate(paths):
             if any(path == other or path in other.parents or other in path.parents
                    for other in paths[:index]):
-                raise SettingError("configuration", "library.path", "下载目录、媒体库目录和状态目录不能相同或互相包含。")
+                raise SettingError("configuration", "library.path", msg("overlapping_storage"))
         self.uploads = checked("uploads", parse_uploads, data.get("uploads", {}))
+        ui = data.get("ui", {})
+        if not isinstance(ui, dict) or ui.get("language", "auto") not in ("auto", "zh", "en"):
+            raise SettingError("configuration", "ui.language", msg("invalid_language"))
+        self.ui_language = ui.get("language", "auto")
         self.web = checked("web", parse_web, data.get("web", {}))
         self.permissions = checked("permissions", parse_permissions, data.get("permissions", {}))
         self.automation = checked("automation", Automation.parse, data.get("automation", {}))
         if any(row.source not in self.roots for row in self.automation.schedules):
-            raise AgentError("configuration", "automation.schedules uses an unknown source")
+            raise AgentError("configuration", msg("config_unknown_source", field="automation.schedules"))
         legacy_rules = checked("destinations", parse_destinations, data.get("destinations", []))
         self.layout = library_layout(data)
         self.destinations = routing_rules(self.layout)
@@ -466,23 +471,23 @@ class Config:
         self.mode = self.automation.mode
         self.link_mode = self.data.get("library", {}).get("link_mode", "symlink")
         if self.link_mode not in {"symlink", "hardlink"}:
-            raise AgentError("configuration", "library.link_mode must be symlink or hardlink")
+            raise AgentError("configuration", msg("config_link_mode"))
         # One metadata language for the whole library. MediaAgent uses it for TMDB lookups and
         # target names, and checks that the scraper wrote metadata in the same language.
         self.language = (self.data.get("library", {}).get("language")
                          or self.data.get("tmdb", {}).get("language") or "en-US")
         if not isinstance(self.language, str) or not re.fullmatch(r"[a-z]{2}(?:-[A-Z]{2})?", self.language):
-            raise AgentError("configuration", "Library language must look like en-US or zh-CN")
+            raise AgentError("configuration", msg("config_library_language"))
         # How far filename rules are trusted before a proposal goes to the intelligence backend.
         self.verify_rules = self.data.get("recognition", {}).get("verify", "auto")
         if self.verify_rules not in {"auto", "always", "never"}:
-            raise AgentError("configuration", "recognition.verify must be auto, always or never")
+            raise AgentError("configuration", msg("config_verify"))
         storage = [sorted((key, str(path)) for key, path in self.roots.items()), str(self.library),
                    self.mount_markers]
         if "pathspace" in data:
             storage.append(data["pathspace"])
         self.storage_version = hashlib.sha256(json.dumps(storage, sort_keys=True).encode()).hexdigest()
-        snapshot = [self.mode, self.permissions, self.link_mode, storage,
+        snapshot = [self.mode, self.permissions, self.link_mode, self.seed_nfo, storage,
                     self.data.get("download_policy", {}), self.data.get("resource_source", {}),
                     self.data.get("qbittorrent", {}), self.data.get("automation", {}),
                     self.data.get("intelligence", {}).get("routing", {}),
@@ -511,18 +516,18 @@ class Config:
         data = self.data
         validate_catalog(data)
         for key, (spec, value) in entries(data):
-            if key == "anidb.local_port" and not 1 <= value <= 65535:
+            if key == "anidb.local_port" and not 1024 < value <= 65535:
                 raise SettingError("configuration", key, VALIDATION_MESSAGES["anidb_port"])
             if (key in {"tmm.request_timeout", "tmm.timeout", "tmm.pending_wait_minutes"} or spec.path == ("goals", "backends", "*", "timeout")) and value <= 0:
                 raise SettingError("configuration", key, VALIDATION_MESSAGES["positive_timeout"])
             if spec.path[:2] == ("pricing", "overrides"):
                 model_id = key_parts(key)[2]
                 if not all(model_id.partition("/")[::2]) or not 0 <= value <= 1e12:
-                    raise AgentError("configuration", f"{key} requires a provider/model and a nonnegative unit price")
+                    raise AgentError("configuration", msg("config_price", field=key))
             if spec.path[-1] in {"url", "mcp_url"}:
                 checked(key, HTTP, value)
             if spec.path[-1].endswith("_env") and (not value or "=" in value or "\x00" in value):
-                raise AgentError("configuration", f"{key} requires an environment variable name")
+                raise AgentError("configuration", msg("config_environment", field=key))
             if spec.path[:2] == ("intelligence", "fallback"):
                 checked(key, strings, value, key)
             if spec.credential and spec.path[-1].endswith("_file"):
@@ -541,7 +546,7 @@ class Config:
         web = section == "web"
         settings = self.web if web else self.data[section]
         if not settings:
-            raise AgentError("configuration", f"{section} requires listener settings")
+            raise AgentError("configuration", msg("config_listener", section=section))
         bound = listener(settings, 8080 if web else 8765, "WebUI" if web else "MCP",
                          allow_insecure_http=web and self.web["allow_insecure_http"])
         if section == "mcp":
@@ -552,9 +557,9 @@ class Config:
                 ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
                     bound.certificate, bound.key, password=lambda: b"")
             except (FileNotFoundError, PermissionError):
-                return {"status": "warning", "message": f"{section} TLS certificate or key not readable here"}
+                return {"status": "warning", "message": msg("tls_unreadable", section=section)}
             except (ValueError, OSError):
-                raise AgentError("configuration", f"{section}.tls_certificate cannot load TLS certificate and key") from None
+                raise AgentError("configuration", msg("config_tls_load", section=section)) from None
         return {"status": "ok"}
 
     def validate_models(self):
@@ -566,50 +571,51 @@ class Config:
         references = [*routes.values(), *fallback, *(name for group in fallback.values() for name in group)]
         references.extend(name for name in (default, reviewer) if name is not None)
         if any(name not in backends for name in references):
-            raise SettingError("configuration", "intelligence", "路由、备用或复核设置引用了未知后端。")
+            raise SettingError("configuration", "intelligence", msg("unknown_backend"))
         chat = backend_selection(settings, "chat")["name"]
         if chat is not None and backends[chat].get("type") != "model_api":
-            raise AgentError("configuration", "intelligence.routing.chat requires a model_api backend")
+            raise AgentError("configuration", msg("config_chat_backend"))
         planners = {backend_selection(settings, task)["name"] for task in ("recognition", "complex_collection")}
         if reviewer and (reviewer in planners or any(reviewer in fallback.get(n, []) for n in planners)):
-            raise AgentError("configuration", "intelligence.reviewer must differ from all planners")
+            raise AgentError("configuration", msg("config_reviewer"))
         # Model IDs are public usage dimensions and endpoints receive requests.
         # Neither indirect setting may consume a configured credential variable.
         public_env = {backend[key] for backend in backends.values() for key in ("model_env", "url_env") if key in backend}
         if public_env and any(spec.credential and spec.path[-1].endswith("_env") and value in public_env
                               for _, (spec, value) in entries(self.data)):
-            raise SettingError("configuration", "intelligence.backends", "模型或地址不能引用凭据环境变量。")
+            raise SettingError("configuration", "intelligence.backends", msg("credential_variable"))
         for name, backend in backends.items():
             location = display(("intelligence", "backends", name))
             if "preset" in backend:
                 preset = MODEL_PRESETS.get(backend["preset"])
                 if preset is None:
-                    raise SettingError("configuration", location + ".preset", "未知模型预设。")
+                    raise SettingError("configuration", location + ".preset", msg("unknown_preset"))
                 if not (preset.url or backend.get("url") or backend.get("url_env")):
-                    raise SettingError("configuration", location + ".url", "请填写模型服务地址。")
+                    raise SettingError("configuration", location + ".url", msg("model_url"))
             if backend.get("type") != "model_api" or backend.get("provider", "openai") not in MODEL_URLS:
-                raise AgentError("configuration", f"{location} requires a supported model API backend")
+                raise AgentError("configuration", msg("config_backend", field=location))
             if not (backend.get("model", "").strip() or backend.get("model_env")):
-                raise AgentError("configuration", f"{location} requires a model or model_env")
+                raise AgentError("configuration", msg("config_model", field=location))
             for field in MODEL_DEFAULTS.keys() - {"provider"}:
                 if field == "max_tool_calls" and backend.get(field) == 0:
                     continue
                 if field in backend and backend[field] <= 0:
-                    raise AgentError("configuration", f"{location}.{field} must be positive")
+                    raise AgentError("configuration", msg("config_positive", field=f"{location}.{field}"))
 
     def validate_references(self):
         self.validate_models()
         for name, settings in self.data.get("qbittorrent", {}).items():
             if any(row["source"] not in self.roots for row in settings.get("mappings", [])):
-                raise AgentError("configuration", f"{display(('qbittorrent', name, 'mappings'))} uses an unknown source")
+                field = display(("qbittorrent", name, "mappings"))
+                raise AgentError("configuration", msg("config_unknown_source", field=field))
         if any(source not in self.roots for source in self.automation.scan_sources):
-            raise AgentError("configuration", "automation.scan_sources uses an unknown source")
+            raise AgentError("configuration", msg("config_unknown_source", field="automation.scan_sources"))
         for rule in self.automation.triggers:
             if (rule.source is not None and rule.source not in self.roots or
                     rule.instance is not None and rule.instance not in self.data.get("qbittorrent", {})):
-                raise AgentError("configuration", "automation.triggers uses an unknown source or downloader")
+                raise AgentError("configuration", msg("config_trigger_source"))
         if any("source" in rule and rule["source"] not in self.roots for rule in self.destinations):
-            raise AgentError("configuration", "destinations uses an unknown source")
+            raise AgentError("configuration", msg("config_unknown_source", field="destinations"))
 
     def download_path_mode(self, instance):
         if self.path_space.has_view("qbit." + instance):
@@ -620,4 +626,5 @@ class Config:
 
     def require(self, permission):
         if self.mode == "consult" or self.permissions.get(permission) is not True:
-            raise AgentError("permission_denied", f"Permission required: {permission}")
+            raise AgentError("permission_denied", msg("config_permission", permission=permission),
+                             details={"reason": "permission", "permission": permission})

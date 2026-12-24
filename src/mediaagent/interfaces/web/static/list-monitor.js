@@ -4,13 +4,13 @@ import { t } from './strings.js';
 
 export const statusInterval = 1000;
 const Monitor = createContext(null);
-const jobTopics = ['jobs', 'plans', 'owners', 'settings'];
+const jobTopics = ['jobs', 'plans', 'settings'];
 const topics = {
   badge: ['pending', 'failed', 'settings', 'goals', 'decisions'],
-  home: ['jobs', 'plans', 'owners', 'settings', 'goals', 'decisions'],
+  home: ['jobs', 'plans', 'settings', 'goals', 'decisions'],
   downloads: jobTopics, downloadFiles: jobTopics, historyJobs: jobTopics, goals: ['goals', 'decisions', 'jobs'],
-  changes: ['settings'], setupProposals: ['settings'], audit: ['audit', 'plans', 'owners'],
-  failed: ['failed', 'plans', 'owners', 'settings'], jobs: ['pending', 'plans', 'owners', 'settings'], proposals: ['settings'], decisions: ['decisions', 'goals'],
+  changes: ['settings'], setupProposals: ['settings'], audit: ['audit', 'plans'],
+  failed: ['failed', 'plans', 'settings'], jobs: ['pending', 'plans', 'settings'], proposals: ['settings'], decisions: ['decisions', 'goals'],
 };
 function stamp(topic, versions) {
   return topics[topic].map(key => versions?.[key] || 0).join('/');

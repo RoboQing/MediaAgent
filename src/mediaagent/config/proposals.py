@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..intelligence import model_endpoint, test_connection
+from ..i18n import msg
 from ..errors import SettingError
 from ..integrations.http import HTTP, endpoint, secret, secret_directory
 from ..integrations.resources import resource_object
@@ -37,28 +38,28 @@ TMM_RETAINED = {"request_timeout", "pending_wait_minutes", "timeout", "executabl
 
 def validate_storage_root(path, value, *, existing_sources=()):
     if path == ("library", "path"):
-        reason = "Invalid library root"
+        reason = msg("config_library_root")
     else:
         key = path[1]
         # The loader accepts quoted TOML keys. Only new sources need a new identifier.
         if (not isinstance(key, str) or key in {"library", "uploads"}
                 or key not in existing_sources and not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", key)):
-            raise SettingError("invalid_arguments", "sources", "Invalid source name")
-        reason = "Invalid source root"
+            raise SettingError("invalid_arguments", "sources", msg("config_source_name"))
+        reason = msg("config_source_root")
     with setting_errors([display(path)], reason, "invalid_path"):
         absolute(value)
 
 
 def normalize(kind, name, settings, *, rotation=False, existing=None):
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", name) or not isinstance(settings, dict):
-        raise AgentError("invalid_arguments", "Provide an integration name and settings object")
+        raise AgentError("invalid_arguments", msg("config_service_input"))
     if kind == "libraries":
         if set(settings) != {"libraries", "defaults", "exceptions"}:
             raise SettingError("invalid_arguments", "library", LIBRARY_MESSAGES["requiredLayout"])
         return library_layout({"library": settings})
     if kind == "storage":
         if set(settings) != {"sources", "library"} or not isinstance(settings["sources"], dict):
-            raise SettingError("invalid_arguments", "sources, library.path", "Provide sources and library mount paths")
+            raise SettingError("invalid_arguments", "sources, library.path", msg("config_storage_input"))
         existing = existing or {}
         sources = existing.get("sources", {})
         for key, value in settings["sources"].items():
@@ -69,14 +70,14 @@ def normalize(kind, name, settings, *, rotation=False, existing=None):
         return settings
     if kind == "mounts":
         if set(settings) != {"mounts"}:
-            raise SettingError("invalid_arguments", "path_evidence.mounts", "Provide mount evidence rows")
-        with setting_errors(["path_evidence.mounts"], "Invalid mount evidence", "invalid_arguments"):
+            raise SettingError("invalid_arguments", "path_evidence.mounts", msg("config_mount_rows"))
+        with setting_errors(["path_evidence.mounts"], msg("config_mounts"), "invalid_arguments"):
             translate(Path.cwd(), settings["mounts"])
         return settings
     # Policy sections share the configuration file's validation.
     if kind in {"automation", "permissions"}:
         if kind == "permissions" and not settings:
-            raise SettingError("invalid_arguments", kind, "Expected at least one permission")
+            raise SettingError("invalid_arguments", kind, msg("config_permission_required"))
         for field, value in settings.items():
             try:
                 if kind == "permissions":
@@ -89,8 +90,8 @@ def normalize(kind, name, settings, *, rotation=False, existing=None):
         return settings
     if kind == "destinations":
         if set(settings) != {"rules"}:
-            raise SettingError("invalid_arguments", "destinations", "Expected organization destination rules")
-        with setting_errors(["destinations"], "Invalid organization destination rules", "invalid_arguments"):
+            raise SettingError("invalid_arguments", "destinations", msg("config_destination_rules"))
+        with setting_errors(["destinations"], msg("config_invalid_rules"), "invalid_arguments"):
             parse_destinations(settings["rules"])
         return settings
     allowed = {"url"} | PUBLIC_OPTIONS.get(kind, set())
@@ -99,21 +100,21 @@ def normalize(kind, name, settings, *, rotation=False, existing=None):
         if kind == "tmm":
             allowed.update(TMM_RETAINED)
     if kind not in PUBLIC_OPTIONS:
-        raise AgentError("invalid_arguments", "Expected a supported integration with public settings only")
+        raise AgentError("invalid_arguments", msg("config_public_settings"))
     section = display((kind, name)) if kind == "qbittorrent" else kind
     for field in settings:
         if field not in allowed:
             location = section + "." + display((field,)) if isinstance(field, str) else section
-            raise SettingError("invalid_arguments", location, "Expected a supported public setting")
+            raise SettingError("invalid_arguments", location, msg("config_public_field"))
     location = section + ".url"
     if "url" in settings:
         if not isinstance(settings["url"], str):
-            raise SettingError("invalid_arguments", location, "Expected an HTTP service URL")
-        with setting_errors([location], "Invalid service URL", "invalid_arguments"):
+            raise SettingError("invalid_arguments", location, msg("config_http_url"))
+        with setting_errors([location], msg("config_service_url"), "invalid_arguments"):
             endpoint_key(settings["url"])
             settings = {**settings, "url": HTTP(settings["url"]).url}
     elif kind != "tmdb" and not (rotation and isinstance(settings.get("url_env"), str) and settings["url_env"]):
-        raise SettingError("invalid_arguments", location, "Expected an HTTP service URL")
+        raise SettingError("invalid_arguments", location, msg("config_http_url"))
     validate_public(kind, settings, section)
     if kind == "qbittorrent" and "mappings" in settings and not rotation:
         require_unique_mappings(settings["mappings"], section + ".mappings")
@@ -195,7 +196,7 @@ def endpoint_key(url):
     parts = urlsplit(url)
     if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
             or parts.password is not None or parts.query or parts.fragment):
-        raise ValueError("Invalid service URL")
+        raise ValueError(msg("config_service_url"))
     port = parts.port
     if port is None:
         port = 443 if parts.scheme == "https" else 80
@@ -242,9 +243,9 @@ def proposal_paths(kind, integration, settings):
 
 def propose(store, config, effective, kind, name, settings, guard, *, assisted=False):
     if not isinstance(kind, str):
-        raise AgentError("invalid_arguments", "Invalid integration kind")
+        raise AgentError("invalid_arguments", msg("config_service_kind"))
     if kind in DEPLOYMENT:
-        raise AgentError("permission_denied", "Deployment configuration requires a manual edit and restart")
+        raise AgentError("permission_denied", msg("config_deployment"), details={"reason": "deployment"})
     settings = normalize(kind, name, settings, existing=effective)
     current = proposal_heads(store)
     integration = name if kind == "qbittorrent" else "default"
@@ -293,13 +294,13 @@ def propose(store, config, effective, kind, name, settings, guard, *, assisted=F
 
 def propose_rotation(store, config, kind, name, guard):
     if not isinstance(kind, str) or kind not in PUBLIC_OPTIONS or not isinstance(name, str):
-        raise AgentError("invalid_arguments", "Expected a qBittorrent, TMM, Plex or TMDB integration")
+        raise AgentError("invalid_arguments", msg("config_credential_kind"))
     integration = name if kind == "qbittorrent" else "default"
     previous = proposal_heads(store).get(f"{kind}:{integration}")
     effective = live_data(store, config)
     settings = integration_settings(effective, kind, integration)
     if not settings:
-        raise AgentError("not_found", "Unknown integration")
+        raise AgentError("not_found", msg("config_unknown_service"))
     credential_keys = {f"{field}_{source}" for field in CREDENTIALS[kind] for source in ("env", "file")}
     if kind == "tmdb":
         public = {key: settings[key] for key in ("url", "url_env") if key in settings}
@@ -391,7 +392,7 @@ def check_reference_ownership(current, change, *, owned=None, bindings=None):
                 owners = set(binding.get("owners", ()))
             if (ref != original or display(prefix) not in owners
                     or not reference_owners(flattened(current), path, ref) <= owners):
-                raise AgentError("permission_denied", "Credential reference belongs to a different integration")
+                raise AgentError("permission_denied", msg("config_credential_owner"))
 
 
 def downloader_uses_login(settings):
@@ -415,22 +416,22 @@ def verify(config, change, integrations, *, require_credentials=True, details=No
         if kind == "resource_source" and not (settings.get("token_file") or settings.get("token_env")):
             continue
         if require_credentials and not secret(settings, field):
-            raise AgentError("configuration", f"Private input required for {field}")
+            raise AgentError("configuration", msg("config_private_field", field=field))
     if kind == "tmdb":
         response = integrations.metadata(settings, config.language).get("/configuration")
         if not isinstance(response, dict) or not isinstance(response.get("images"), dict):
-            raise AgentError("verification_failed", "Invalid TMDB configuration response")
+            raise AgentError("verification_failed", msg("config_tmdb_response"))
         return "verified_configuration"
     if kind == "resource_source":
         response = integrations.resources(settings).search("", 1)
         if not isinstance(resource_object(response).get("items"), list):
-            raise AgentError("verification_failed", "Invalid resource catalog response")
+            raise AgentError("verification_failed", msg("config_catalog_response"))
         return "verified_resource_catalog"
     if kind == "qbittorrent":
         downloader = integrations.downloader(change["name"], settings, config.roots, config.path_space)
         version = downloader.api_version()  # untrusted: only a dotted number counts as access
         if not isinstance(version, str) or not re.fullmatch(r"\d+(?:\.\d+)+", version, re.ASCII):
-            raise AgentError("authentication", "Unable to verify qBittorrent API access")
+            raise AgentError("authentication", msg("config_qbit_access"))
         return "authenticated_api"
     if kind == "tmm":
         scraper = integrations.scraper(settings, config.path_space)
@@ -445,7 +446,8 @@ def verify(config, change, integrations, *, require_credentials=True, details=No
         retained = retained_sections or {}
         required = {section for name, section in choices.items() if retained.get(name) != section}
         if not plex_sections_include(sections, required):
-            raise AgentError("configuration", "Provided Plex libraries are unavailable")
+            raise AgentError("configuration", msg("config_plex_libraries"),
+                             details={"reason": "plex_not_found"})
         if details is not None:
             # A manual choice may use a section of another content type; match the number only.
             numbers = {key for _, key in sections}
@@ -467,10 +469,10 @@ def verify(config, change, integrations, *, require_credentials=True, details=No
 
 def get_proposal(store, identifier):
     if not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{32}", identifier):
-        raise AgentError("invalid_arguments", "Invalid setup proposal identifier")
+        raise AgentError("invalid_arguments", msg("config_proposal_id"))
     draft = store.recall(f"setup:draft:{identifier}")
     if not draft:
-        raise AgentError("not_found", "Unknown setup proposal")
+        raise AgentError("not_found", msg("config_unknown_proposal"))
     return {"id": identifier, **draft}
 
 
@@ -565,7 +567,7 @@ def pending_proposals(db, effective, limit=None, offset=0):
 def matching_proposals(store, effective, status=None):
     """Setup proposals, newest first, checked against the active IDs and configuration."""
     if status is not None and status not in PROPOSAL_STATES:
-        raise AgentError("invalid_arguments", "Unknown setup proposal status")
+        raise AgentError("invalid_arguments", msg("config_proposal_status"))
     heads = store.recall("settings:proposal_heads") or {}
     current = proposal_heads(store, heads)
     for scope, draft, created in store.recall_all("setup:draft:"):
@@ -758,7 +760,7 @@ def restore_proposal(store, draft, config, effective, target):
         # The migration backup postdates approval and cannot establish the original owners.
         undo["bindings"] = {}
     if not rollback_matches(target, draft, undo):
-        raise AgentError("configuration_changed", "The proposal subject differs from its approved state")
+        raise AgentError("configuration_changed", msg("config_changed_subject"))
     restore(target, undo)
     kind, name = subject.split(":", 1)
     if kind in CREDENTIALS:
@@ -789,17 +791,17 @@ def change(service, identifier, rollback=False):
         writer.check_writable()
         draft = get_proposal(store, identifier)
         if draft.get("discarded"):
-            raise AgentError("invalid_state", "Proposal was discarded")
+            raise AgentError("invalid_state", msg("config_discarded"))
         current = proposal_heads(store)
         subject = draft["key"]
         expected, replacement = ((draft["after"], draft["before"]) if rollback else (draft["before"], draft["after"]))
         if current.get(subject) != expected:
-            raise AgentError("configuration_changed", "Setup changed since this proposal was prepared")
+            raise AgentError("configuration_changed", msg("config_proposal_changed"))
         heads = store.recall("settings:proposal_heads") or {}
         if rollback:
             # Migrated v0.2 records carry only a value. Newer chains identify the approved draft.
             if not rollback_head(draft, current, heads):
-                raise AgentError("configuration_changed", "This proposal is no longer active")
+                raise AgentError("configuration_changed", msg("config_proposal_expired"))
             prior_head = store.recall("settings:prior:" + identifier)
             if prior_head:
                 heads[subject] = prior_head
@@ -809,7 +811,7 @@ def change(service, identifier, rollback=False):
                 heads.pop(subject, None)
         else:
             if heads.get(subject) == identifier:
-                raise AgentError("invalid_state", "Proposal was already applied")
+                raise AgentError("invalid_state", msg("config_proposal_applied"))
             heads[subject] = identifier
         if replacement is None:
             current.pop(subject, None)
@@ -830,7 +832,7 @@ def change(service, identifier, rollback=False):
                 restore_proposal(store, draft, parsed, parsed.base, target)
             else:
                 if "subject_hash" in draft and not subject_matches(parsed.base, subject, draft):
-                    raise AgentError("configuration_changed", "Setup changed since this proposal was prepared")
+                    raise AgentError("configuration_changed", msg("config_proposal_changed"))
                 applied = proposed_change(draft)
                 target.update(parsed.effective_data({subject: applied}))
                 before = explicit_layout(parsed.base) if applied["kind"] == "libraries" else parsed.base

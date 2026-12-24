@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import copy_context
 from xml.etree import ElementTree
 
+from ..i18n import msg
 from ..capabilities import capability
 from ..config.catalog import SETTINGS_CATALOG
 from ..config.proposals import CREDENTIALS, downloader_uses_login, verify
@@ -53,7 +54,7 @@ def configured_check(service, row, settings):
     try:
         if kind == "tmm" and settings.get("executable") and not (settings.get("url") or settings.get("url_env")):
             if not local_tmm_ready(settings):
-                return {**row, "status": "failed", "message": "找不到 TMM 程序，请检查安装位置和执行权限。"}
+                return {**row, "status": "failed", "message": msg("missing_tmm")}
         else:
             candidate = settings
             if kind == "tmm":
@@ -65,7 +66,7 @@ def configured_check(service, row, settings):
         if kind == "qbittorrent" and not downloader_uses_login(settings):
             row["needs_login"] = (getattr(exc, "http_status", None) in {401, 403}
                                   or getattr(exc, "code", None) == "authentication")
-        if kind == "plex" and isinstance(exc, AgentError) and str(exc) == "Provided Plex libraries are unavailable":
+        if kind == "plex" and isinstance(exc, AgentError) and (exc.details or {}).get("reason") == "plex_not_found":
             row["choose_libraries"] = True
         return {**row, "status": "failed", "message": verification_reason(exc, kind)}
     finally:

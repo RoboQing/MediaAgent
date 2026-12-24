@@ -125,7 +125,7 @@ function HistoryList({ tab, page, status, source, update, changed }) {
     ${(page || pageData?.more || loading && source === 'newer') ? html`<div class="review-actions">
       <button disabled=${!page || review.busy} onClick=${() => update(tab, page - 1, status, 'newer')}>${t(loading && source === 'newer' ? 'loading' : 'newer')}</button>
       <button disabled=${!pageData?.more || review.busy} onClick=${() => update(tab, page + 1, status, 'older')}>${t(loading && source === 'older' ? 'loading' : 'older')}</button></div>` : null}
-    ${(tab === 'jobs' && rows?.some(mentionsScrape) || tab === 'audit' && rows?.some(row => auditCaption(row.action).includes(label('step', 'scrape')))) && html`<small>${t('scrapeHint')}</small>`}
+    ${(tab === 'jobs' || tab === 'audit') && rows?.some(mentionsScrape) && html`<small>${t('scrapeHint')}</small>`}
     <${ReviewStatus} review=${review} focus=${!!source} />
     ${rows && html`<div class="history-results" tabindex="-1" ref=${source && !review.busy && !review.origin ? reveal : null}>
       ${tab === 'jobs' ? html`<${WorkList} jobs=${rows} caption=${t(tab)} review=${review} after=${jobActions} />`

@@ -7,6 +7,7 @@ from tempfile import TemporaryFile
 from collections import defaultdict
 from pathlib import Path
 
+from ..i18n import msg
 from ..errors import AgentError, SettingError
 from ..domain import MEDIA, LinkItem
 from ..paths.directories import open_directory
@@ -23,7 +24,7 @@ def readable_stat(path):
     with os.fdopen(os.open(path, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
-            raise AgentError("unsafe_path", "Expected a regular file")
+            raise AgentError("unsafe_path", msg("fs_regular_file"))
         return info
 
 
@@ -32,7 +33,7 @@ def reparse(info):
 
 
 def walk_error(error):
-    raise AgentError("storage_unavailable", f"Cannot read storage: {error.filename}") from error
+    raise AgentError("storage_unavailable", msg("fs_read_storage", path=error.filename)) from error
 
 
 def media_files(root, recursive=True):
@@ -50,13 +51,13 @@ DEFAULT_LIBRARY_MARKER = ".mediaagent-online"
 
 def library_write_error(exc):
     if exc.errno == errno.ENOSPC:
-        message = "磁盘空间已满，请释放空间后再试。"
+        message = msg("disk_full")
     elif exc.errno == getattr(errno, "EDQUOT", -1):
-        message = "已超出存储配额，请调整配额后再试。"
+        message = msg("quota_exceeded")
     elif exc.errno in {errno.EACCES, errno.EPERM, errno.EROFS}:
-        message = "无法写入媒体库，请将文件夹挂载为可写，并授予 MediaAgent 写入权限。"
+        message = msg("library_write")
     else:
-        message = "无法写入媒体库，请检查存储设备和挂载状态。"
+        message = msg("library_device")
     return SettingError("storage_unavailable", "library.path", message)
 
 
@@ -75,12 +76,12 @@ def stage_library_marker(library, marker_name, *, source=False):
                 marker = None  # The normal marker checks verify existing entries.
         except (FileNotFoundError, NotADirectoryError):
             if source:
-                raise AgentError("storage_unavailable", "找不到待整理文件夹，请重新挂载后重试。") from None
+                raise AgentError("storage_unavailable", msg("source_not_found")) from None
             raise SettingError("storage_unavailable", "library.path",
-                               "找不到媒体库文件夹，请确认目录已挂载，并选择实际文件夹。") from None
+                               msg("library_not_found")) from None
         except OSError as exc:
             if source:
-                raise AgentError("storage_unavailable", "无法检查文件夹标记，请检查挂载和权限。") from None
+                raise AgentError("storage_unavailable", msg("check_marker")) from None
             raise library_write_error(exc) from None
         if marker is None:
             yield
@@ -156,14 +157,14 @@ class Files:
         root = self.config.library if key == "library" else self.config.roots[key]
         location = "library.path" if key == "library" else f"sources.{key}"
         if root is None:
-            raise SettingError("configuration", location, "请选择媒体库文件夹。")
+            raise SettingError("configuration", location, msg("choose_library_folder"))
         try:
             for parent in [*reversed(root.parents), root]:
                 info = parent.lstat()
                 if reparse(info) or not stat.S_ISDIR(info.st_mode):
-                    raise SettingError("unsafe_path", location, "请选择实际文件夹，路径中不能包含符号链接。")
+                    raise SettingError("unsafe_path", location, msg("real_folder"))
         except OSError:
-            raise SettingError("storage_unavailable", location, "无法打开文件夹，请确认目录已挂载，并允许 MediaAgent 访问。") from None
+            raise SettingError("storage_unavailable", location, msg("folder_access")) from None
         marker = self.config.mount_markers.get(key)
         if marker:
             try:
@@ -171,9 +172,9 @@ class Files:
             except (AgentError, OSError) as exc:
                 if key == "library" and isinstance(exc, FileNotFoundError):
                     raise SettingError("storage_unavailable", "mount_markers.library",
-                                       "原媒体库的标记文件不见了，可能是硬盘或网络存储没有挂载。请重新挂载后再试。") from None
+                                       msg("library_marker_missing")) from None
                 code = exc.code if isinstance(exc, AgentError) else "storage_unavailable"
-                raise SettingError(code, f"mount_markers.{key}", "无法确认存储在线，请检查卷是否已挂载到原来的文件夹，并恢复原有标记文件。") from None
+                raise SettingError(code, f"mount_markers.{key}", msg("confirm_storage")) from None
         return root
 
     def verify_sources(self):
@@ -188,7 +189,7 @@ class Files:
             if not os.access(root, os.X_OK):
                 raise PermissionError
         except OSError:
-            raise SettingError("storage_unavailable", f"sources.{key}", "无法读取待整理文件夹，请检查挂载和读取权限。") from None
+            raise SettingError("storage_unavailable", f"sources.{key}", msg("read_source")) from None
 
     def verify_library(self):
         probe_library_write(self.root("library"))
@@ -215,22 +216,22 @@ class Files:
                 parent.mkdir(exist_ok=True)
                 info = parent.lstat()
             if reparse(info) or not stat.S_ISDIR(info.st_mode):
-                raise AgentError("unsafe_path", f"Unsafe parent: {parent}")
+                raise AgentError("unsafe_path", msg("fs_unsafe_parent", parent=parent))
         return parent / parts[-1]
 
     def file(self, root, value, create=False):
         path = self.path(root, value, create=create)
         if not stat.S_ISREG(path.lstat().st_mode) or reparse(path.lstat()):
-            raise AgentError("unsafe_path", f"Expected regular file: {path}")
+            raise AgentError("unsafe_path", msg("fs_regular_path", path=path))
         return path
 
     def source(self, item):
         path = self.file(self.root(item.root), item.source)
         if tuple(fingerprint(path.stat())) != item.fingerprint:
-            raise AgentError("source_changed", f"Source changed: {path}")
+            raise AgentError("source_changed", msg("fs_source_changed", path=path))
         with path.open("rb") as handle:
             if tuple(fingerprint(os.fstat(handle.fileno()))) != item.fingerprint:
-                raise AgentError("source_changed", f"Source changed: {path}")
+                raise AgentError("source_changed", msg("fs_source_changed", path=path))
         return path
 
     def organized_link_matches(self, library, item, source=None):
@@ -246,7 +247,7 @@ class Files:
                         and tuple(fingerprint(info)) == item.fingerprint)
             if item.mode == "symlink" and item.root in self.config.roots:
                 source = source or self.source(item)
-                return matches(source, path, item.mode, item.details.get("relative_link"))
+                return matches(source, path, item.mode, item.relative_link)
         except FileNotFoundError:
             return False
         except AgentError as exc:
@@ -254,13 +255,18 @@ class Files:
                 raise
         return False
 
-    def item(self, root_id, source, target, mode, **extra):
+    def item(self, root_id, source, target, mode, *, identity=None, link_type=None, library=None,
+             destination=None, existing_work=None, video_target=None, previous_mode=None, previous_link=None,
+             relative_link=None, links=None):
         root = self.root(root_id)
         path = self.file(root, source)
         relative(target)
         if path.suffix.lower() not in MEDIA or Path(target).suffix.lower() != path.suffix.lower():
-            raise AgentError("invalid_media", "Source and target must have the same supported extension")
-        return LinkItem(root_id, source, target, mode, tuple(fingerprint(path.stat())), extra)
+            raise AgentError("invalid_media", msg("fs_same_extension"))
+        return LinkItem(root_id, source, target, mode, tuple(fingerprint(path.stat())), identity=identity,
+                        link_type=link_type, library=library, destination=destination, existing_work=existing_work,
+                        video_target=video_target, previous_mode=previous_mode, previous_link=previous_link,
+                        relative_link=relative_link, links=links)
 
     def migration(self, limit, to="symlink", targets=None):
         library = self.root("library")
@@ -284,7 +290,7 @@ class Files:
             try:
                 if to == "hardlink":
                     if not path.is_symlink():
-                        raise AgentError("invalid_media", "Target is not a symbolic link")
+                        raise AgentError("invalid_media", msg("fs_not_symlink"))
                     source = path.resolve(strict=True)
                     sources = [(key, source) for key, root in roots.items() if source.is_relative_to(root)]
                     previous = "symlink"
@@ -303,19 +309,17 @@ class Files:
                     skipped.append({"target": target, "reason": "ambiguous_source" if sources else "no_source"})
                     continue
                 key, source = sources[0]
-                details = {"previous_mode": previous}
-                if old_link is not None:
-                    details["previous_link"] = old_link
-                else:
-                    details.update(links=info.st_nlink, relative_link=os.path.relpath(source, path.parent))
-                item = self.item(key, source.relative_to(roots[key]).as_posix(), target, to, **details)
+                item = self.item(key, source.relative_to(roots[key]).as_posix(), target, to,
+                                 previous_mode=previous, previous_link=old_link,
+                                 links=info.st_nlink if old_link is None else None,
+                                 relative_link=os.path.relpath(source, path.parent) if old_link is None else None)
                 self.source(item)
                 if not matches(source, path, previous, old_link):
-                    raise AgentError("source_changed", "Source or target changed during scan")
+                    raise AgentError("source_changed", msg("fs_changed_during_scan"))
                 with path.open("rb") as handle:
                     current = os.fstat(handle.fileno())
                 if tuple(fingerprint(current)) != item.fingerprint:
-                    raise AgentError("source_changed", "Source or target changed during scan")
+                    raise AgentError("source_changed", msg("fs_changed_during_scan"))
                 items.append(item)
             except (AgentError, OSError, RuntimeError, ValueError) as exc:
                 skipped.append({"target": target, "reason": getattr(exc, "code", "unreadable_or_incompatible")})

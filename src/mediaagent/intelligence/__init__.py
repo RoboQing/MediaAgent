@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
+from ..i18n import msg, CatalogSection
 from ..config.catalog import CHAT_DEFAULTS, MODEL_DEFAULTS, MODEL_PRESETS, MODEL_URLS, backend_selection, default_model_url, model_provider
 from ..integrations.http import HTTP, endpoint, secret
 from ..integrations.probe_http import ProbeHTTP
@@ -108,19 +109,11 @@ def parse_result(value):
         return DecisionResult(data["status"], mappings,
                               str(data.get("question", ""))[:500], data.get("session"))
     except (ValueError, TypeError, KeyError) as exc:
-        raise AgentError("invalid_decision", "Backend did not return a valid decision") from exc
+        raise AgentError("invalid_decision", msg("provider_invalid_decision")) from exc
 
 
 
-CONNECTION_MESSAGES = {
-    "ok": "连接成功，模型已调用测试工具。",
-    "auth_failed": "认证失败，请检查密钥和访问权限。",
-    "model_not_found": "找不到模型，请检查模型名称和服务地址。",
-    "no_tool_support": "模型服务拒绝了工具参数，请检查工具调用支持。",
-    "no_tool_call": "模型已回答，但未调用测试工具。模型可能选择了直接回答，请重试或更换模型。",
-    "unreachable": "无法连接模型服务，请检查地址和网络。",
-    "invalid_response": "模型服务返回了无效响应。",
-}
+CONNECTION_MESSAGES = CatalogSection("modelMessages")
 
 
 def model_endpoint(settings):
@@ -182,7 +175,7 @@ def parse_tool_reply(reply, anthropic):
 def auth_message(url, url_env=None):
     if url_env:
         return CONNECTION_MESSAGES["auth_failed"]
-    return f"模型服务 {urlsplit(url).hostname} 认证失败，请检查密钥和访问权限。"
+    return msg("model_host_auth", host=urlsplit(url).hostname)
 
 
 class ModelAuthenticationError(AgentError):
@@ -226,7 +219,7 @@ def test_connection(settings, key=None):
         status = getattr(exc, "http_status", None)
         if status in (401, 403):
             return {"code": "auth_failed", "message": auth_message(client.url, settings.get("url_env"))}
-        if exc.code == "configuration" and str(exc) == "Invalid HTTP header value":
+        if exc.code == "configuration" and (exc.details or {}).get("reason") == "invalid_header":
             return connection_result("auth_failed")
         if status == 404:
             return connection_result("model_not_found")
@@ -301,7 +294,7 @@ def list_models(settings, key=None):
     try:
         provider = listing_provider(settings)
         if provider == "zhipu":
-            return {"status": "not_supported", "models": [], "message": "智谱不提供模型列表，请手动输入模型名称。"}
+            return {"status": "not_supported", "models": [], "message": msg("zhipu_models")}
         client = model_client(settings)
         if key is None:
             key = "" if provider == "openrouter" else model_key(settings)
@@ -354,9 +347,9 @@ def list_models(settings, key=None):
     except AgentError as exc:
         if getattr(exc, "http_status", None) in (401, 403):
             raise AgentError("remote_error", auth_message(client.url, settings.get("url_env"))) from None
-        raise AgentError("remote_error", "无法获取模型列表，可以手动输入模型名称。") from None
+        raise AgentError("remote_error", msg("model_list")) from None
     except (KeyError, AttributeError, ValueError, TypeError, OverflowError, OSError, RecursionError):
-        raise AgentError("remote_error", "无法获取模型列表，可以手动输入模型名称。") from None
+        raise AgentError("remote_error", msg("model_list")) from None
 
 
 def usage_provider(interface, url):
@@ -396,7 +389,7 @@ class Native:
         self.provider = self.settings["provider"]
         self.model = secret(settings, "model") if "model_env" in settings else settings["model"]
         if self.provider not in MODEL_URLS:
-            raise AgentError("configuration", "Unknown model API provider")
+            raise AgentError("configuration", msg("provider_unknown_api"))
         self.http = HTTP(model_endpoint(settings), self.settings["request_timeout"])
         self.tools = list(tools)
 
@@ -434,7 +427,7 @@ class Native:
     def exchange(self, context, instructions, parse_response, *, before_request=None, redact=None):
         context = json.dumps(context, ensure_ascii=False)
         if len(context) > self.settings["context_chars"]:
-            raise AgentError("decision_budget", "Collection exceeds backend context budget")
+            raise AgentError("decision_budget", msg("provider_context_budget"))
         messages = [{"role": "user", "content": context}]
         anthropic = self.provider == "anthropic"
         headers = model_headers(self.provider, model_key(self.settings))
@@ -491,7 +484,7 @@ class Native:
                     messages.append(assistant)
                     for call_id, result in results:
                         messages.append({"role": "tool", "tool_call_id": call_id, "content": result})
-        raise AgentError("decision_budget", "Backend exhausted its tool, turn or time budget")
+        raise AgentError("decision_budget", msg("provider_decision_budget"))
 
 
 class Router:
@@ -513,7 +506,7 @@ class Router:
         primary = backend_selection(self.settings, task_type)["name"]
         planner_names = [primary, *self.settings.get("fallback", {}).get(primary, [])]
         if reviewer in planner_names:
-            raise AgentError("configuration", "The reviewer must differ from all configured planners")
+            raise AgentError("configuration", msg("provider_reviewer"))
         return self.solve(request, task_type, explicit_backend=reviewer, purpose="review")
 
     def solve(self, request, task_type, explicit_backend=None, *, purpose="recognition"):
@@ -524,12 +517,12 @@ class Router:
         for index, name in enumerate(names):
             settings = self.settings.get("backends", {}).get(name)
             if not settings:
-                raise AgentError("configuration", f"Missing backend configuration: {name}")
+                raise AgentError("configuration", msg("provider_missing_backend", name=name))
             kind = settings.get("type")
             if kind == "model_api":
                 backend = Native(settings, self.invoke, self.tools, name=name, purpose=purpose, record=self.record)
             else:
-                raise AgentError("configuration", "Recognition requires a model API backend. Use a Goal for an external harness")
+                raise AgentError("configuration", msg("provider_recognition"))
             try:
                 return backend.solve(request)
             except AgentError as exc:

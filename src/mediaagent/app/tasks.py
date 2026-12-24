@@ -1,16 +1,16 @@
 """Task policies, operator goals and chat, job status, and approval, cancel and resume of jobs.
 
-Relies on Service attributes: config and store, plus bounds() from ConfigurationService, refs(), _plan() and
-_skip_existing() from PlanningService, scan() and _download_current() from DownloadService and validate_plan(),
+Relies on Service attributes: config and store, plus bounds() from ConfigurationService, refs() and _plan() from PlanningService, scan() and _download_current() from DownloadService and validate_plan(),
 apply_plan() and _reset_scrape() from LibraryService. The worker round and the job tick live in worker.py.
 """
 
 from dataclasses import replace
 import hashlib
 from pathlib import Path
+from ..i18n import msg
 from ..capabilities import REFS, capability
-from .explanations import (PROBLEMS, SYMLINK_CAUSE, TASK_MESSAGES, explain, failure_explanation, file_title, job_problem,
-                           job_title, recognition_failed, review_notes, status_text, unresolved_question)
+from .explanations import (PROBLEMS, TASK_MESSAGES, display_job, explain, failure_explanation, file_title, job_problem,
+                           job_title, recognition_failed, review_notes, status_text)
 from .planning import source_revision
 from .library import explain_mount_warning
 from .secrets import public_diagnostic_path
@@ -19,9 +19,10 @@ from .chat_context import active_turn
 from ..config import APPROVALS, EXECUTIONS, PROPOSABLE_PERMISSIONS, AgentError
 from ..config.catalog import SETTINGS_CATALOG
 from ..config.file_service import CALL_AUDIENCE
-from ..domain import VIDEO, Job, JobStatus, JobStep, MediaIdentity, MediaRef, Placement, TaskPayload, TaskPolicy
-from ..jobs.job_steps import policy_changed, Transition, PLAN_ERRORS, PlanStep, advance_step, execution_status, failed_step, next_plan_step
+from ..domain import SUBTITLE, VIDEO, FileRecord, Job, JobStatus, JobStep, MediaRef, Placement, TaskPayload, TaskPolicy, reviewed_items
+from ..jobs.job_steps import policy_changed, Transition, PLAN_ERRORS, PlanStep, advance_step, execution_status, failed_step, next_plan_step, planned_step
 from ..store.store import encode
+from ..recognition.recognition import media_identity, subtitle_owner, video_candidates
 
 
 TASK_MATCHERS = ("category", "source", "instance", "tags")
@@ -42,7 +43,7 @@ class TaskService:
         """Explicit choice, then the first matching trigger rule, then the automation defaults."""
         for field, value, allowed in (("approval", approval, APPROVALS), ("execution", execution, EXECUTIONS)):
             if value is not None and value not in allowed:
-                raise AgentError("invalid_arguments", f"Unknown task {field}: {value}")
+                raise AgentError("invalid_arguments", msg("app_task_field", field=field, value=value))
         explicit = tuple(key for key, value in (("approval", approval), ("execution", execution)) if value is not None)
         rule = automation.rule(trigger, attributes or {})
         inherited_approval = (rule and rule.approval) or automation.default_approval
@@ -151,7 +152,7 @@ class TaskService:
             view["can_skip_scrape"] = True
         if policy.explicit and self._mode_relation(policy, job.task.download, source) == "override":
             view["mode_override"] = True
-        return {**row, "resolved_policy": policy.record(), **view}
+        return display_job({**row, "resolved_policy": policy.record(), **view})
 
     def _job_view(self, row, plan=None):
         """Plain-language title, status and explanation shown beside the job's codes."""
@@ -160,7 +161,7 @@ class TaskService:
                 plan = self.store.plan(row["plan"])
             except AgentError:
                 plan = None
-        decision = row["decision"] if "decision" in row else self.store.recall(f"decision:{row['id']}")
+        decision = row["decision"] if "decision" in row else self.store.decision(row["id"])
         view = {"title": job_title(row, plan, decision),
                 "status_text": status_text(row["status"], row.get("step"), row.get("error"))}
         details = row.get("error_details") or {}
@@ -170,8 +171,8 @@ class TaskService:
             row = {**row, "error_details": view["error_details"]}
         if problem := job_problem(row, plan, decision, self.config.link_mode):
             if details.get("owner_job_id"):
-                problem["detail"] = row["error"]
-            symlink = SYMLINK_CAUSE in problem["causes"]
+                problem["detail"] = TASK_MESSAGES["sourceOwned"].format(job=details["owner_job_id"])
+            symlink = problem.get("docs", {}).get("panel") == "storage_layout"
             if locations := details.get("library_locations"):
                 problem = explain("tmm_data_source", symlink=symlink)
                 problem["fix"] = TASK_MESSAGES["wideFailure"].format(local="、".join(locations["local"]))
@@ -200,40 +201,24 @@ class TaskService:
             view["explanation"] = problem
         return view
 
-    def _confirmable(self, job):
-        """Proposed identities of unresolved files, as the mappings an operator would resubmit unchanged."""
-        result = {}
-        for ref in job["work_rows"]:
-            if not ref["confirmable"]:
-                continue
-            index, candidate, revision = ref["index"], ref["candidate"], ref["source_revision"]
-            mapping = {"index": index, "source": {"root": ref["root"], "path": ref["path"]}, "source_revision": revision,
-                       "type": candidate["type"], "tmdb_id": candidate["tmdb_id"]}
-            if candidate["type"] == "tv":
-                mapping.update(season=candidate.get("season"), episodes=candidate.get("episodes"))
-            if candidate.get("edition"):
-                mapping["edition"] = candidate["edition"]
-            result[index] = mapping
-        return result
-
     @capability("mutate", indices={"items": {"type": "integer", "minimum": 0}, "minItems": 1, "maxItems": 2000})
     def confirm_recognition(self, job_id: str, expected_plan_id: str | None = None, indices: list[int] | None = None):
         """Accept proposed identities as they are. Records the same decision as resubmitting the unchanged mappings."""
         if not isinstance(expected_plan_id, str) or not expected_plan_id:
-            raise AgentError("invalid_arguments", "请提供核对过的版本（jobs show 输出中的 review_version）。")
-        job = self.get_job_status(job_id, review=True)
+            raise AgentError("invalid_arguments", msg("review_version"))
+        job = self.store.job(job_id)
+        _, proposed = self._review_details(job)
         if "review_version" not in job:
-            raise AgentError("invalid_state", "这个任务现在没有需要确认的识别结果。")
+            raise AgentError("invalid_state", msg("nothing_to_confirm"))
         if expected_plan_id != job["review_version"]:
-            raise AgentError("plan_changed", "文件清单已更新，请重新核对。")
-        proposed = self._confirmable(job)
+            raise AgentError("plan_changed", msg("files_updated"))
         if indices is not None:
             if not isinstance(indices, list) or any(type(index) is not int for index in indices) or \
                     any(index not in proposed for index in indices):
-                raise AgentError("invalid_mapping", "所选文件没有可以直接确认的识别结果，请重新核对。")
+                raise AgentError("invalid_mapping", msg("review_selected"))
             proposed = {index: proposed[index] for index in dict.fromkeys(indices)}
         if not proposed:
-            raise AgentError("invalid_state", "没有可以直接确认的识别结果。")
+            raise AgentError("invalid_state", msg("no_confirmable"))
         return self.resume_task(job_id, mappings=list(proposed.values()), expected_plan_id=expected_plan_id)
 
     def _goal_task_policy(self, trigger, approval, execution):
@@ -247,9 +232,9 @@ class TaskService:
     def submit_goal(self, goal: str, files: list[dict] | None = None,
                     approval: str | None = None, execution: str | None = None):
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
+            raise AgentError("permission_denied", msg("app_consult_job"), details={"reason": "consult_mode"})
         if not isinstance(goal, str) or not goal.strip() or len(goal) > 2000:
-            raise AgentError("invalid_arguments", "Provide a goal of 1–2000 characters")
+            raise AgentError("invalid_arguments", msg("app_goal_length"))
         refs = self.refs(files) if files else []
         policy = self._goal_task_policy("manual", approval, execution)
         return self.store.enqueue(goal, TaskPayload(tuple(map(MediaRef.from_record, refs)), policy))
@@ -290,26 +275,11 @@ class TaskService:
 
     def queue_chat_organization(self, goal, files, execution, key):
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
+            raise AgentError("permission_denied", msg("app_consult_job"), details={"reason": "consult_mode"})
         refs = sorted(self.refs(files), key=lambda ref: (ref["root"], ref["path"]))
         policy = self._chat_policy("manual", execution)
         digest = hashlib.sha256(encode(refs).encode()).hexdigest()
         return self.store.enqueue(goal, TaskPayload(tuple(map(MediaRef.from_record, refs)), policy), f"{key}:{digest}")
-
-    @staticmethod
-    def _plan_refs(refs, plan, *, include_missing=False):
-        """Recover the evidence of older plans whose job body has only paths."""
-        notes = plan.get("notes", {})
-        recorded = {(item["root"], item["source"]): item["fingerprint"]
-                    for item in [*plan["items"], *notes.get("skipped_items", [])]}
-        for item in [*notes.get("needs_review", []), *notes.get("skipped_sources", [])]:
-            recorded[item["root"], item["path"]] = item.get("fingerprint")
-        if not refs or include_missing:
-            refs = list(refs or [])
-            listed = {(r["root"], r["path"]) for r in refs}
-            refs.extend({"root": root, "path": path} for root, path in recorded if (root, path) not in listed)
-        return [{**ref, "fingerprint": recorded[ref["root"], ref["path"]] or ref.get("fingerprint")}
-                if (ref["root"], ref["path"]) in recorded else ref for ref in refs]
 
     def pending_plan_impact(self, db, current, candidate):
         """Return plans newly invalidated by the candidate, using this transaction's jobs."""
@@ -323,26 +293,31 @@ class TaskService:
                 continue
             if not self._recognition_plan(job, plan):
                 continue
-            refs = self._plan_refs(job["body"].get("files", []), plan)
+            refs = record.task.refs()
             unavailable = {}
             changed = self._refresh_plan_sources(refs, unavailable=unavailable)
             if not changed and not unavailable:
                 affected.add(identifier)
         return sorted(affected)
 
-    def _review_context(self, job, *, plan=None, refs=None):
-        if refs is None:
-            plan, refs = self._work_sources(job)
-            refs = refs or self.scan()
+    def _review_context(self, job, *, plan=None, refs, records):
         refs = list(refs)
         current = self._recognition_plan(job, plan)
         unavailable = {}
         changed = self._refresh_plan_sources(refs, unavailable=unavailable)
+        for index in unavailable:
+            refs[index] = {key: value for key, value in refs[index].items() if key != "fingerprint"}
+        # Explicit choices can change without changing a single target in the plan.
+        choices = any(r.video_index is not None or r.preferred_library for r in records)
+        if current and not choices:
+            version = current["id"]
+        else:
+            evidence = [job["id"], job["updated"], refs]
+            if unavailable:
+                evidence.append(unavailable)  # Stable error codes across languages.
+            version = hashlib.sha256(encode(evidence).encode()).hexdigest()
         for index, code in unavailable.items():
-            ref = dict(refs[index])
-            ref.pop("fingerprint", None)
-            refs[index] = {**ref, "explanation": explain(code)}
-        version = current["id"] if current else hashlib.sha256(encode([job["id"], job["updated"], refs]).encode()).hexdigest()
+            refs[index]["explanation"] = explain(code)
         return version, refs, changed
 
     @staticmethod
@@ -361,69 +336,40 @@ class TaskService:
             return None
         return plan
 
-    def _unverified_files(self, job, plan, refs, partial=None, decision=None):
-        videos = {(ref["root"], ref["path"]) for ref in refs if Path(ref["path"]).suffix.lower() in VIDEO}
-        if not plan:
-            if job["step"] != "plan" or job["status"] not in {"NEEDS_INPUT", "FAILED", "WAITING_EVENT"}:
-                return set()
-            if recognition_failed(job):
-                return videos
-            skips = {r["index"]: r.get("source_revision") for r in (decision or {}).get("verified_mappings", [])
-                     if r.get("ignore")}
-            for index, ref in enumerate(refs):
-                if ref.get("fingerprint"):
-                    choice = partial and partial.get(encode([ref["root"], ref["path"], ref["fingerprint"]]))
-                    if choice != "needs_review" and (choice or skips.get(index) == source_revision(ref)):
-                        videos.discard((ref["root"], ref["path"]))
-            return videos
-        if plan["kind"] != "organization":
+    @staticmethod
+    def _unverified(job, plan, records):
+        if plan and plan["kind"] != "organization":
             return set()
-        notes = plan.get("notes", {})
-        videos.update((ref["root"], ref["path"]) for ref in notes.get("needs_review", []))
-        videos.difference_update((i["root"], i["source"]) for i in [*plan["items"], *notes.get("skipped_items", [])])
-        videos.difference_update((i["root"], i["path"]) for i in notes.get("skipped_sources", []))
-        return videos
+        if not plan and (job["step"] != "plan" or job["status"] not in {"NEEDS_INPUT", "FAILED", "WAITING_EVENT"}):
+            return set()
+        return {(r.source.root, r.source.path) for r in records if Path(r.source.path).suffix.lower() in VIDEO
+                and (recognition_failed(job) or not r.identity and not r.skip_reason)}
 
-    def _file_placements(self, sources, job, plan, decision=None, evidence=None, partial=None):
+    @staticmethod
+    def _conflict_placements(plan, job, sources, placements):
+        for item in plan.get("notes", {}).get("skipped_items", []):
+            key = item["root"], item["source"]
+            if sources.get(key) == tuple(item["fingerprint"]):
+                placements.setdefault(key, Placement("skipped", job_id=job["id"], skip_reason="duplicate_media"))
+
+    def _placements(self, sources, job, records, evidence=None):
         results = (self.executor.placements(sources, with_times=True) if evidence is None else
                    {key: evidence[key] for key in sources if key in evidence})
-        if not job:
-            return results
-        skips, notes = {}, {}
-
-        def reviewed_skips(identifier, review):
-            for key, stamp in sources.items():
-                choice = review.get(encode([*key, stamp]))
-                if choice in ("ignore", "packaged_extra"):
-                    skips[key] = ("operator" if choice == "ignore" else choice), identifier
-
-        if plan:
-            notes = plan.get("notes", {})
-            for item in notes.get("skipped_items", []):
-                key = item["root"], item["source"]
-                if sources.get(key) == tuple(item["fingerprint"]):
-                    skips[key] = "duplicate_media", job["id"]
-        elif job["status"] == "COMPLETED":
-            notes = decision if decision is not None else self.store.recall(f"decision:{job['id']}") or {}
-        elif job["status"] == "CANCELLED":
-            reviewed_skips(job["id"], partial if partial is not None else self.store.recall(f"review:{job['id']}") or {})
-        for ref in notes.get("skipped_sources", []):
-            key = ref["root"], ref["path"]
-            if sources.get(key) and sources[key] == tuple(ref.get("fingerprint") or ()):
-                skips[key] = ref.get("reason", "operator"), job["id"]
-        if job["event_key"] and (snapshot := job["body"].get("download")):
-            for job_id, status, review in self.store.download_reviews(snapshot):
-                if status == "CANCELLED":
-                    reviewed_skips(job_id, review)
-                for ref in review.get("skipped_sources", []):
-                    key = ref["root"], ref["path"]
-                    if sources.get(key) and sources[key] == tuple(ref["fingerprint"]):
-                        skips[key] = ref["reason"], job_id
-        for key, (reason, owner) in skips.items():
-            results.setdefault(key, Placement("skipped", job_id=owner, skip_reason=reason))
+        if job:
+            if job["event_key"] and (snapshot := job["body"].get("download")):
+                records = [*self.store.download_reviews(snapshot), *records]
+            for row in records:
+                key = row.source.root, row.source.path
+                if row.skip_reason and row.source.fingerprint and row.source.fingerprint == sources.get(key):
+                    results.setdefault(key, Placement("skipped", job_id=row.job_id, skip_reason=row.skip_reason))
         return results
 
-    def _work_rows(self, job, plan, observed, placements, storage=None):
+    def _placed_row(self, key, placement, job_id, position):
+        root, path = key
+        row, = self._work_rows(None, None, [{"root": root, "path": path}], {key: placement})
+        return {**row, "id": encode([job_id, root, path]), "job_id": job_id, "index": position}
+
+    def _work_rows(self, job, plan, observed, placements, storage=None, *, records=(), proposed=None):
         """Join the ordered work list to this job's decisions and the executor's current evidence."""
         # A downloader can report files before any organization job exists.
         job = job or {"id": None, "status": None, "step": None, "updated": None, "body": {}}
@@ -431,14 +377,7 @@ class TaskService:
         downloads = SETTINGS_CATALOG["downloadFiles"]
         statuses = {**labels["status"], **downloads["placement"]}
         reasons = {**labels["reasons"], **downloads["skipReasons"], **downloads["reasons"]}
-        notes = (plan or {}).get("notes", {})
-        items = {(i["root"], i["source"]): i for i in (plan or {}).get("items", [])}
-        skipped = {(i["root"], i["source"]): i for i in notes.get("skipped_items", [])}
-        deferred = {(r["root"], r["path"]): r.get("reason") for r in notes.get("needs_review", [])}
-        partial = {(r["root"], r["path"]): r for r in job.get("reviewed_files", [])}
-        decision = job.get("decision", {})
-        mappings = {m["index"]: m for m in decision.get("verified_mappings", [])}
-        hints = decision.get("rule_hints") or {}
+        targets = {key: (part, item) for part, _, key, item in reviewed_items(plan) if part in {"link", "conflict"}} if plan else {}
         status = job["status"]
         conflicts = job.get("validation", {}).get("conflicts", {})
         approval_changed = status == "NEEDS_APPROVAL" and self._approval_changed(Job.from_record(job), plan)
@@ -446,6 +385,10 @@ class TaskService:
                     and not approval_changed and (not plan or plan["status"] == "ready"))
         rows = []
         work_count = len(job["body"].get("files") or observed)
+        videos = video_candidates((r.source.root, r.source.path, r.position) for r in records)
+        counts = {}
+        for (root, folder, _), matches in videos.items():
+            counts[root, folder] = counts.get((root, folder), 0) + len(matches)
         for index, ref in enumerate(job.get("review_files", observed)):
             if not job["id"] or index >= work_count:
                 index = None  # Only the original work list has recognition indices.
@@ -454,23 +397,18 @@ class TaskService:
             revision = ref.get("source_revision") if index is not None else None
             video = Path(path).suffix.lower() in VIDEO
             changed = ref.get("source_changed")
-            item = items.get(key) if not changed else None
-            choice = partial.get(key, {}) if not item else {}
-            mapping = mappings.get(index, {}) if revision else {}
-            hint = hints.get(str(index), {})
-            if not revision or hint.get("source_revision") != revision:
-                hint = {}
+            row = records[index] if index is not None and index < len(records) else FileRecord(MediaRef.from_record(ref))
+            part, target_item = targets.get(key, (None, None)) if not changed else (None, None)
+            item = target_item if part == "link" else None
+            choice = row.identity.record() if row.identity and not changed else None
+            mapping = row.candidate or {} if revision and not changed else {}
+            hint = row.rule_hint or {} if revision and not changed else {}
             guess = hint.get("rule_guess") or {}
             if (guess.get("tmdb_id") and guess["tmdb_id"] == mapping.get("tmdb_id")
                     and guess.get("type") == mapping.get("type")):
                 mapping = {**guess, **mapping}
             skip = placement.skip_reason
-            if not skip and not item:
-                if choice.get("identity") == "ignore":
-                    skip = choice.get("reason", "operator")
-                elif not choice and mapping.get("ignore"):
-                    skip = mapping.get("reason", "operator")
-            candidate = item or choice.get("identity") or mapping or guess or None
+            candidate = item or choice or mapping or guess or None
             problem = ref.get("explanation")
             action, reason = "view", None
             if status == "DRY_RUN" and item and placement.state == "placed" and placement.job_id != job["id"]:
@@ -486,8 +424,8 @@ class TaskService:
                     problem = explain(reason)
             elif skip:
                 state, reason = "skipped", skip
-                item = candidate = skipped.get(key)
-                if video and revision and (can_edit or status == "COMPLETED" and not plan and decision.get("skipped_sources")):
+                item = candidate = target_item if part == "conflict" else None
+                if video and revision and (can_edit or status == "COMPLETED" and not plan and row.skip_reason):
                     action = "restore"
             elif storage:
                 problem = storage
@@ -502,9 +440,9 @@ class TaskService:
                 reason = "failed"
             elif status == "NEEDS_APPROVAL" and (job.get("plan_staleness") or job.get("mode_changed")):
                 state, action, reason = "review", "replan", job.get("plan_staleness", "policy_changed")
-            elif changed or (video and not item and not choice and (ref.get("unverified") or key in deferred or can_edit)):
+            elif changed or (video and not item and not choice and (ref.get("unverified") or row.review_reason or can_edit)):
                 state = "review" if candidate and candidate.get("tmdb_id") else "unrecognized"
-                reason = "source_changed" if changed else deferred.get(key)
+                reason = "source_changed" if changed else row.review_reason
                 if changed and plan:
                     action = "replan"
                 elif revision:
@@ -527,8 +465,18 @@ class TaskService:
             text = note or reasons.get(reason) or (PROBLEMS[reason][0] if reason in PROBLEMS else reasons.get(state))
             if reason == "placed_elsewhere":
                 text = labels["placedElsewhere"].format(target=placement.target)
-            editable = bool(video and revision and not storage and placement.state not in {"placed", "uncertain"}
+            pairing = Path(path).suffix.lower() in SUBTITLE and (
+                row.video_index is not None or counts.get((root, Path(path).parent), 0) > 1
+                or bool(counts.get((root, Path(path).parent))) and subtitle_owner(root, Path(path), videos)[0] is None)
+            editable = bool((video or pairing) and revision and not storage and placement.state not in {"placed", "uncertain"}
                             and (can_edit or ref.get("unverified") and not approval_changed))
+            confirmable = bool(editable and state == "review" and action == "correct"
+                               and candidate.get("type") in {"movie", "tv"})
+            if confirmable and proposed is not None:
+                proposed[index] = {"index": index, "source": {"root": root, "path": path}, "source_revision": revision,
+                                   **media_identity(candidate)}
+                if candidate.get("edition"):
+                    proposed[index]["edition"] = candidate["edition"]
             rows.append({
                 "id": encode([job["id"], root, path]), "job_id": job["id"], "index": index, "video": video,
                 "root": root, "path": path, "title": file_title(candidate, path),
@@ -541,9 +489,10 @@ class TaskService:
                 "action": action, "action_text": labels["actions"][action], "explanation": problem,
                 "candidate": candidate, "source_revision": revision, "editable": editable,
                 "unverified": bool(ref.get("unverified") and editable),
-                "can_skip": editable and can_edit,
-                "confirmable": bool(editable and state == "review" and action == "correct"
-                                    and candidate.get("type") in {"movie", "tv"}),
+                "can_skip": video and editable and can_edit,
+                **({"preferred_library": row.preferred_library} if editable and row.preferred_library else {}),
+                **({"video_index": row.video_index} if editable and row.video_index is not None else {}),
+                "confirmable": confirmable,
             })
         return rows
 
@@ -552,46 +501,56 @@ class TaskService:
         job = self.store.job(job_id)
         if review:
             job["worker_busy"] = self.worker_busy()
-        if review and job["status"] not in {"COMPLETED", "CANCELLED"}:
+        if warnings := self.store.recall(f"warnings:{job_id}"):
+            job["warnings"] = warnings
+        plan = None
+        if review:
+            plan, _ = self._review_details(job)
+        elif decision := self.store.decision(job_id):
+            job["decision"] = decision
+        return self._resolved_job(job, plan)
+
+    def _review_details(self, job):
+        if job["status"] not in {"COMPLETED", "CANCELLED"}:
             record = Job.from_record(job)
             job["mode_changed"] = self._job_mode_changed(record)
             job["can_formalize"] = self._can_formalize(record)
             if self._download_authorization_changed(record):
                 job["plan_staleness"] = "policy_changed"
-        if warnings := self.store.recall(f"warnings:{job_id}"):
-            job["warnings"] = warnings
-        plan = None
-        if review:
-            plan, sources = self._work_sources(job)
-            self._review_job(job, plan, sources)
-        elif decision := self.store.recall(f"decision:{job_id}"):
-            job["decision"] = decision
-        return self._resolved_job(job, plan)
+        plan, records = self._job_records(job)
+        return plan, self._review_job(job, plan, records)
 
-    def _work_sources(self, job):
+    def _job_records(self, job):
         plan = self.store.plan(job["plan"]) if job["plan"] else None
-        sources = job["body"].get("files") or []
+        records = self.store.records(job["id"])
         if plan:
-            sources = self._plan_refs(sources, plan, include_missing=True)
-        return plan, sources
+            # A standalone plan can also be attached to a task without a submitted file list.
+            from ..store.file_records import reviewed_record
+            selected = {(r.source.root, r.source.path) for r in records}
+            for part, _, key, item in reviewed_items(plan):
+                if key not in selected:
+                    source = MediaRef(*key, tuple(item["fingerprint"]) if item.get("fingerprint") else None)
+                    records.append(reviewed_record(FileRecord(source, job["id"]), part, item))
+                    selected.add(key)
+        return plan, records
 
-    def _review_job(self, job, plan, sources, evidence=None, *, check_targets=False):
+    def _review_job(self, job, plan, records, evidence=None, *, check_targets=False):
         job_id = job["id"]
-        decision = self.store.recall(f"decision:{job_id}") or {}
+        sources = [r.source.record() for r in records]
         cancelled = job["status"] == "CANCELLED"
-        partial = {}
-        if cancelled or job["step"] == "plan" and job["status"] in {"NEEDS_INPUT", "FAILED", "WAITING_EVENT"}:
-            partial = self.store.recall(f"review:{job_id}") or {}
         journal = plan and (plan["operations"] or plan.get("blocking_plan") or plan["status"] == "applied")
         awaiting_review = job["status"] in {"NEEDS_APPROVAL", "NEEDS_INPUT"} and job["step"] in {"plan", "apply"}
         if not sources and evidence is None and (awaiting_review or recognition_failed(job)):
             try:
                 sources = self.scan()
+                records = self._source_records(job_id, sources)
             except (AgentError, OSError) as exc:
                 job["review_error"] = str(exc)
-        version, observed, changed = self._review_context(job, plan=plan, refs=sources)
+        version, observed, changed = self._review_context(job, plan=plan, refs=sources, records=records)
         keys = {(ref["root"], ref["path"]): tuple(ref.get("fingerprint") or ()) for ref in observed}
-        placements = self._file_placements(keys, job, plan, decision, evidence, partial)
+        placements = self._placements(keys, job, records, evidence)
+        if plan:
+            self._conflict_placements(plan, job, keys, placements)
         skipped_only = not plan and any(p.state == "skipped" for p in placements.values())
         if evidence is None and plan and plan["kind"] == "organization":
             job["placed_items"] = [i for i, item in enumerate(plan["items"])
@@ -602,7 +561,7 @@ class TaskService:
             if plan["kind"] == "organization" and plan["status"] == "ready" and policy_changed(plan, self.config):
                 job["plan_staleness"] = "policy_changed"
         plan = self._recognition_plan(job, plan)
-        unverified = self._unverified_files(job, plan, observed, partial, decision)
+        unverified = self._unverified(job, plan, records)
         placed = journal and any(p.target for p in placements.values())
         if cancelled and not job.get("can_replan_cancelled"):
             if plan:
@@ -642,27 +601,15 @@ class TaskService:
                 job["review_error"] = str(exc)
                 if getattr(exc, "code", None) == "storage_unavailable":
                     storage = explain(exc.code)
-        restored = set()
-        if partial or job["status"] == "NEEDS_INPUT" and job["step"] == "plan":
-            job["reviewed_files"] = []
-            for index, ref in enumerate(observed):
-                if not ref.get("fingerprint"):
-                    continue
-                identity = partial.get(encode([ref["root"], ref["path"], ref["fingerprint"]]))
-                if identity == "needs_review":
-                    restored.add(index)
-                elif identity:
-                    job["reviewed_files"].append({
-                        **{k: ref[k] for k in ("root", "path", "fingerprint")},
-                        "identity": "ignore" if identity == "packaged_extra" else identity,
-                        **({"reason": identity} if identity == "packaged_extra" else {})})
+        active = [r for i, r in enumerate(records) if i not in changed and observed[i].get("fingerprint")]
+        decision = self.store.decision(job_id, active)
+        if not plan and (cancelled or job["step"] == "plan" and job["status"] in {"NEEDS_INPUT", "FAILED", "WAITING_EVENT"}):
+            job["reviewed_files"] = [
+                {"root": r.source.root, "path": r.source.path, "fingerprint": list(r.source.fingerprint),
+                 "identity": r.identity.record() if r.identity else "ignore",
+                 **({"reason": "packaged_extra"} if r.skip_reason == "packaged_extra" else {})}
+                for r in active if r.review in {"confirmed", "ignore"} or r.skip_reason == "packaged_extra"]
         if decision:
-            if "review_files" in job and "verified_mappings" in decision:
-                tokens = {i: ref.get("source_revision") for i, ref in enumerate(job["review_files"])}
-                decision["verified_mappings"] = [item for item in decision["verified_mappings"]
-                                                 if item.get("source_revision") and
-                                                 item["source_revision"] == tokens.get(item["index"]) and
-                                                 not (item.get("ignore") and item["index"] in restored)]
             job["decision"] = decision
         if "review_version" in job:
             for ref in job["review_files"]:
@@ -679,16 +626,15 @@ class TaskService:
                     ref["explanation"] = explain("placement_uncertain")
         if decision and (notes := review_notes(decision)):
             job["review_notes"] = notes
-        job["work_rows"] = self._work_rows(job, plan, observed, placements, storage)
-        if evidence is None and "review_version" in job and job["status"] in {"NEEDS_INPUT", "NEEDS_APPROVAL"}:
-            job["confirmable"] = sorted(self._confirmable(job))
+        proposed = {} if evidence is None else None
+        job["work_rows"] = self._work_rows(job, plan, observed, placements, storage, records=records, proposed=proposed)
+        if proposed is not None and "review_version" in job and job["status"] in {"NEEDS_INPUT", "NEEDS_APPROVAL"}:
+            job["confirmable"] = sorted(proposed)
+        return proposed
 
     def _job_page(self, jobs, check=None):
-        records = [(job, *self._work_sources(job)) for job in jobs]
-        return self._job_views(records, check)
-
-    def _job_views(self, records, check, *, check_targets=False):
-        sources = {(r["root"], r["path"]) for _, _, refs in records for r in refs}
+        records = [(job, *self._job_records(job)) for job in jobs]
+        sources = {(r.source.root, r.source.path) for _, _, refs in records for r in refs}
         evidence = self.executor.placements(sources, with_times=True, check=check)
         rows = []
         for job, plan, refs in records:
@@ -698,7 +644,7 @@ class TaskService:
                 job.update(plan_status=plan["status"], executing_job=plan["executing_job"])
             if refs:
                 review = dict(job)
-                self._review_job(review, plan, refs, evidence, check_targets=check_targets)
+                self._review_job(review, plan, refs, evidence)
                 job.update(work_rows=review["work_rows"], decision=review.get("decision"))
             view = self._resolved_job(job, plan)
             view.pop("decision", None)
@@ -742,27 +688,27 @@ class TaskService:
             plan = self._verified_job_organization(job)
             if plan.get("executing_job") not in (None, job.id) or self._job_mode_changed(job):
                 raise AgentError("policy_changed", TASK_MESSAGES["skipStale"])
-            move = advance_step(job, JobStep.REFRESH, TASK_MESSAGES["unscraped"])
+            move = advance_step(job, JobStep.REFRESH, {"code": "unscraped"})
             move.save(self.store, job.id, audit_event="skip_scrape")
-        return self.store.job(job_id)
+        return display_job(self.store.job(job_id))
 
     @capability('mutate', audiences=('mcp',))
     def cancel_task(self, job_id: str):
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot cancel jobs")
+            raise AgentError("permission_denied", msg("app_consult_cancel"), details={"reason": "consult_mode"})
         with self.store.lock("worker"):
             job = Job.from_record(self.store.job(job_id))
             if job.status in {JobStatus.COMPLETED, JobStatus.DRY_RUN}:
-                raise AgentError("invalid_state", "Completed job cannot be cancelled")
+                raise AgentError("invalid_state", msg("app_completed_cancel"))
             self.store.job_update(job_id, JobStatus.CANCELLED, job.step, job.plan_id)
-        return self.store.job(job_id)
+        return display_job(self.store.job(job_id))
 
     @capability("mutate")
     def replan_job(self, job_id: str, expected_plan_id: str | None = None, restore_index: int | None = None,
                    expected_source: str | None = None, current_settings: bool = False,
                    formal: bool = False):
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "咨询模式不能重新生成整理方案。")
+            raise AgentError("permission_denied", msg("consult_replan"), details={"reason": "consult_mode"})
         with self.store.lock("worker"), self.store.lock("execution"):
             self.executor.check_configuration()
             row = self.store.job(job_id)
@@ -771,11 +717,11 @@ class TaskService:
                 self._restore_skipped_job(job, row, restore_index, expected_plan_id, expected_source)
                 return self.get_job_status(job_id)
             if expected_plan_id != job.plan_id and (expected_plan_id is not None or CALL_AUDIENCE.get() == "web"):
-                raise AgentError("plan_changed", "整理方案已更新，请重新核对。")
+                raise AgentError("plan_changed", msg("plan_updated"))
             policy = self._regenerated_policy(job, job.task.files, current_settings=current_settings or formal)
             if formal:
                 if not self._can_formalize(job):
-                    raise AgentError("invalid_state", "此任务当前无法重新生成整理方案。")
+                    raise AgentError("invalid_state", msg("replan_unavailable"))
                 policy = replace(policy, approval="manual", execution="apply", explicit=("approval", "execution"),
                                  settings_mode=policy.mode)
             if not job.plan_id:
@@ -786,7 +732,7 @@ class TaskService:
                                     and self._download_authorization_changed(job))
                 if not (pending_mode_change or pending_download or formal
                         or current_settings and (self._can_formalize(job) or self._can_replan_cancelled(row, None))):
-                    raise AgentError("invalid_state", "此任务当前无法重新生成整理方案。")
+                    raise AgentError("invalid_state", msg("replan_unavailable"))
                 step = JobStep.PLAN if job.step in {JobStep.APPLY, JobStep.DONE} else job.step
                 task = replace(job.task, policy=policy)
                 if task.request and step in {JobStep.DOWNLOAD, JobStep.DOWNLOAD_WAIT}:
@@ -809,19 +755,18 @@ class TaskService:
             shared_applied = old["status"] == "applied" and old["executing_job"] != job.id
             if old["kind"] != "organization" or not (shared_applied or old["status"] in {
                     "ready", "stale", "rolled_back", "applying", "rolling_back"}):
-                raise AgentError("invalid_state", "只能重新生成尚未执行的整理方案。")
+                raise AgentError("invalid_state", msg("replan_started"))
             recovery = next_plan_step(self, job, old, regenerate=True, blocked=row["error"])
             if (recovery.status, recovery.step) != (JobStatus.READY, JobStep.PLAN):
-                raise AgentError("invalid_state", recovery.error or "只能重新生成尚未执行的整理方案。")
+                raise AgentError("invalid_state", recovery.error or msg("replan_started"))
             if not (job.status == JobStatus.DRY_RUN or current_settings and self._can_replan_cancelled(row, old) or
                     job.step in {JobStep.PLAN, JobStep.APPLY} and job.status in
                     {JobStatus.NEEDS_APPROVAL, JobStatus.NEEDS_INPUT, JobStatus.READY, JobStatus.RUNNING,
                      JobStatus.FAILED, JobStatus.WAITING_EVENT}):
-                raise AgentError("invalid_state", "此任务当前无法重新生成整理方案。")
+                raise AgentError("invalid_state", msg("replan_unavailable"))
             refs = job.task.refs() or (job.task.download or {}).get("files")
-            refs = self._plan_refs(refs, old)
             if not refs:
-                raise AgentError("empty_collection", "原整理方案没有可重新核对的源文件。")
+                raise AgentError("empty_collection", msg("replan_empty"))
             files = tuple(map(MediaRef.from_record, refs))
             task = replace(job.task, files=files, policy=policy)
             with self.store.planning_sources(row, refs):
@@ -836,116 +781,86 @@ class TaskService:
         return self.get_job_status(job_id)
 
     def _restore_skipped_job(self, job, row, index, expected_version, expected_source):
-        skipped = (self.store.recall(f"decision:{job.id}") or {}).get("skipped_sources", [])
-        if job.status != JobStatus.COMPLETED or job.plan_id or not job.task.files or not skipped:
-            raise AgentError("invalid_state", "只有全部跳过的任务可以重新打开。")
-        version, refs, _ = self._review_context(row)
+        records = self.store.records(job.id)
+        if job.status != JobStatus.COMPLETED or job.plan_id or not any(r.skip_reason for r in records):
+            raise AgentError("invalid_state", msg("reopen_skipped"))
+        if type(index) is not int or not 0 <= index < len(records) or not records[index].skip_reason:
+            raise AgentError("invalid_mapping", msg("select_skipped"))
+        refs = job.task.refs()
+        version, _, _ = self._review_context(row, refs=refs, records=records)
         if expected_version != version:
-            raise AgentError("plan_changed", "文件清单已更新，请重新核对。")
-        by_source = {(item["root"], item["path"]): item for item in skipped}
-        mappings = []
-        for position, ref in enumerate(refs):
-            item = by_source.get((ref["root"], ref["path"]))
-            if item:
-                refs[position] = {**ref, "fingerprint": item.get("fingerprint")}
-                mapping = {"index": position, "ignore": position != index}
-                if position == index and (expected_source is not None or CALL_AUDIENCE.get() == "web"):
-                    mapping["source_revision"] = expected_source
-                mappings.append(mapping)
-        if not any(m["index"] == index for m in mappings):
-            raise AgentError("invalid_mapping", "请选择已跳过的视频。")
+            raise AgentError("plan_changed", msg("files_updated"))
+        edit = {"index": index, "ignore": False}
+        if expected_source is not None or CALL_AUDIENCE.get() == "web":
+            edit["source_revision"] = expected_source
         with self.store.planning_sources(row, refs):
-            self._revise_plan(replace(job, status=JobStatus.NEEDS_INPUT, step=JobStep.PLAN), mappings, refs)
+            self._revise_plan(replace(job, status=JobStatus.NEEDS_INPUT, step=JobStep.PLAN), [edit], refs)
 
     @capability("read")
     def preview_recognition(self, job_id: str, expected_plan_id: str, mapping: dict):
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot resume jobs")
+            raise AgentError("permission_denied", msg("app_consult_resume"), details={"reason": "consult_mode"})
         if (not isinstance(mapping, dict) or mapping.get("ignore") is True
                 or not {"source", "source_revision", "tmdb_id"} <= mapping.keys()):
-            raise AgentError("invalid_mapping", "请选择一个视频，提交核对过的来源和文件版本。")
+            raise AgentError("invalid_mapping", msg("submit_source"))
+        return self._preview(job_id, expected_plan_id, [mapping], "single")
+
+    @capability("read", mappings={"minItems": 1, "maxItems": 2000})
+    def preview_review(self, job_id: str, expected_plan_id: str, mappings: list[dict]):
+        """Recompute every target using this job's decisions and the operator's edits, without writing."""
+        return self._preview(job_id, expected_plan_id, mappings, "batch")
+
+    def _preview(self, job_id, expected_plan_id, mappings, mode):
+        if self.config.mode == "consult":
+            raise AgentError("permission_denied", msg("app_consult_resume"), details={"reason": "consult_mode"})
         row = self.store.job(job_id)
-        job, refs, edits, confirmed = self._recognition_edit(row, Job.from_record(row), [mapping], expected_plan_id, preview=True)
+        job, refs = self._review_edits(row, mappings, expected_plan_id, require_version=True)
         with self.store.planning_sources(row, refs, preview=True):
             self._check_recognition_edit(job)
-            return self._plan(refs, edits, job.goal, job.id, confirmed=confirmed, preview=True)
+            return self._job_plan(job, refs, mappings, preview=mode)
 
-    def _recognition_edit(self, row, job, mappings, expected_plan_id, *, preview=False):
-        plan, refs = self._work_sources(row)
+    def _review_edits(self, row, mappings, expected_plan_id, *, require_version=False):
+        job = Job.from_record(row)
+        plan, records = self._job_records(row)
         if job.status == JobStatus.NEEDS_APPROVAL:
             self._check_approval_mode(job, plan)
         if plan and self.executor.has_placement(plan):
             raise AgentError("invalid_state", TASK_MESSAGES["placementLocked"])
-        refs = refs[:len(job.task.files)] if job.task.files else refs or self.scan()
-        version, observed, _ = self._review_context(row, plan=plan, refs=refs)
-        if preview or expected_plan_id is not None or CALL_AUDIENCE.get() == "web":
+        refs = job.task.refs() or [r.source.record() for r in records] or self.scan()
+        version, observed, _ = self._review_context(row, plan=plan, refs=refs, records=records)
+        if require_version or expected_plan_id is not None or CALL_AUDIENCE.get() == "web":
             if expected_plan_id != version:
-                raise AgentError("plan_changed", "文件清单已更新，请重新核对。")
+                raise AgentError("plan_changed", msg("files_updated"))
         if not isinstance(mappings, list):
-            raise AgentError("invalid_mapping", "请用列表提交识别结果。")
+            raise AgentError("invalid_mapping", msg("mapping_list"))
         current = self._recognition_plan(row, plan)
-        partial, decision = {}, {}
-        if not current:
-            partial = self.store.recall(f"review:{job.id}") or {}
-            decision = self.store.recall(f"decision:{job.id}") or {}
-        pending = self._unverified_files(row, current, observed, partial, decision)
-        proposals = {m["index"]: m for m in decision.get("verified_mappings", [])}
-        confirmed = self._reviewed_mappings(current)
-        edits = []
+        pending = self._unverified(row, current, records)
         recovery = bool(mappings) and job.status != JobStatus.CANCELLED
-        for mapping in mappings:
-            index = mapping.get("index") if isinstance(mapping, dict) else None
-            if type(index) is not int or not 0 <= index < len(refs) or Path(refs[index]["path"]).suffix.lower() not in VIDEO:
-                raise AgentError("invalid_mapping", "请核对文件清单中的视频序号。")
-            ref = observed[index]
-            key = ref["root"], ref["path"]
-            recovery = recovery and key in pending and bool(ref.get("fingerprint"))
-            if mapping.get("type") == "movie" and "edition" not in mapping and ref.get("fingerprint"):
-                scope = encode([*key, ref["fingerprint"]])
-                prior = confirmed.get(scope) or partial.get(scope)
-                proposal = proposals.get(index)
-                if not isinstance(prior, dict) and proposal and proposal.get("source_revision") == source_revision(ref):
-                    prior = proposal
-                if isinstance(prior, dict) and prior.get("edition") and prior["tmdb_id"] == mapping.get("tmdb_id"):
-                    mapping = {**mapping, "edition": prior["edition"]}
-            edits.append(mapping)
+        for edit in mappings:
+            i = edit.get("index") if isinstance(edit, dict) else None
+            if type(i) is not int or not 0 <= i < len(refs) or require_version and not {"source", "source_revision"} <= edit.keys():
+                raise AgentError("invalid_mapping", msg("check_file"))
+            ref = observed[i]
+            recovery = recovery and (ref["root"], ref["path"]) in pending and bool(ref.get("fingerprint"))
         if recovery:
-            job = replace(job, status=JobStatus.NEEDS_INPUT, step=JobStep.PLAN,
-                          plan_id=job.plan_id if current else None)
-        return job, observed if preview else refs, edits, confirmed
-
-    @staticmethod
-    def _reviewed_mappings(plan):
-        """Use the plan's fingerprint-bound decisions, including the evidence for automatic skips."""
-        if not plan:
-            return {}
-        notes = plan.get("notes", {})
-        confirmed = {encode([item["root"], item["source"], item["fingerprint"]]): item
-                     for item in [*plan["items"], *notes.get("skipped_items", [])] if item.get("tmdb_id")}
-        for ref in notes.get("skipped_sources", []):
-            if ref.get("fingerprint"):
-                scope = encode([ref["root"], ref["path"], ref["fingerprint"]])
-                if ref["reason"] == "operator":
-                    confirmed[scope] = "ignore"
-                elif ref["reason"] == "packaged_extra":
-                    confirmed[scope] = "packaged_extra"
-                else:
-                    confirmed[scope] = {k: ref[k] for k in ("reason", "retained_index", "type", "tmdb_id", "season", "episodes")
-                                        if k in ref}
-        return confirmed
+            job = replace(job, status=JobStatus.NEEDS_INPUT, step=JobStep.PLAN, plan_id=job.plan_id if current else None)
+        return job, refs
 
     @capability('mutate')
     def resume_task(self, job_id: str, mappings: list[dict] | None = None, approve: bool = False,
-                    expected_plan_id: str | None = None, expected_execution: str | None = None):
+                    expected_plan_id: str | None = None, expected_execution: str | None = None,
+                    review_token: str | None = None):
         return self._resume(job_id, mappings, approve, expected_plan_id=expected_plan_id,
-                            expected_execution=expected_execution)
+                            expected_execution=expected_execution, review_token=review_token)
 
     def _resume(self, job_id, mappings=None, approve=False, pending_only=False, expected_plan_id=None,
-                expected_execution=None):
+                expected_execution=None, review_token=None):
         """pending_only refuses jobs that left NEEDS_APPROVAL, checked under the same lock as the approval.
         resume_task keeps its v0.1.0 behaviour of retrying failed or waiting jobs."""
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot resume jobs")
+            raise AgentError("permission_denied", msg("app_consult_resume"), details={"reason": "consult_mode"})
+        if review_token is not None and (not mappings or not review_token):
+            raise AgentError("invalid_arguments", msg("draft_revision"))
         with self.store.lock("worker"):
             row = self.store.job(job_id)
             job = Job.from_record(row)
@@ -954,18 +869,27 @@ class TaskService:
                 check_mode = expected_execution is not None or CALL_AUDIENCE.get() == "web"
                 if (not expected_plan_id or job.plan_id != expected_plan_id
                         or check_mode and expected_execution != self._job_policy(job).execution):
-                    raise AgentError("plan_changed", f"整理方案或执行方式已变化，请重新核对当前整理方案 {job.plan_id}。")
+                    raise AgentError("plan_changed", msg("review_plan", plan=job.plan_id))
                 pending_only = True
             if pending_only and job.status != JobStatus.NEEDS_APPROVAL:
-                raise AgentError("invalid_state", "Job is not waiting for approval")
+                raise AgentError("invalid_state", msg("app_job_approval"))
             if mappings is not None:
                 with self.store.lock("execution"):
-                    job, refs, edits, confirmed = self._recognition_edit(row, job, mappings, expected_plan_id)
+                    job, refs = self._review_edits(row, mappings, expected_plan_id, require_version=bool(review_token))
+                    execute = approve is True and bool(review_token)
+                    if execute and (expected_execution != "apply" or self._job_policy(job).execution != expected_execution
+                                    or self._job_mode_changed(job)):
+                        raise AgentError("plan_changed", msg("mode_changed"))
                     with self.store.planning_sources(row, refs):
-                        self._revise_plan(job, edits, refs, confirmed)
-                return self.store.job(job_id)
+                        self._revise_plan(job, mappings, refs, review_token, approve=execute)
+                    if execute:
+                        job = Job.from_record(self.store.job(job_id))
+                        if job.status != JobStatus.NEEDS_APPROVAL or job.step != JobStep.APPLY:
+                            raise AgentError("plan_changed", msg("plan_unavailable"))
+                        self._approve_organization(job, self.store.plan(job.plan_id), locked=True)
+                return display_job(self.store.job(job_id))
             if job.status in {JobStatus.COMPLETED, JobStatus.CANCELLED, JobStatus.DRY_RUN}:
-                raise AgentError("invalid_state", "Job is terminal")
+                raise AgentError("invalid_state", msg("app_task_closed"))
             if (job.status in {JobStatus.NEEDS_INPUT, JobStatus.NEEDS_APPROVAL} and
                     job.plan_id and job.step in {JobStep.PLAN, JobStep.APPLY, JobStep.ROLLBACK}):
                 plan = self.store.plan(job.plan_id)
@@ -981,19 +905,7 @@ class TaskService:
                 if move.failure_code:
                     self.queue_health(self.health_signals(move.failure_code, job=job))
                 if approving and move.status == JobStatus.NEEDS_APPROVAL:
-                    try:
-                        if self._job_policy(job).execution == "dry_run":
-                            self.validate_plan(job.plan_id)
-                            self.store.job_update(job.id, JobStatus.DRY_RUN, JobStep.DONE, job.plan_id)
-                        else:
-                            self._download_current(job)
-                            self.executor.apply(job.plan_id, job_id=job.id)
-                            self.store.job_update(job.id, JobStatus.READY, JobStep.SCRAPE, job.plan_id)
-                    except (AgentError, OSError) as exc:
-                        self.queue_health(self.job_health_signals(job, exc))
-                        if plan["status"] != "applying" and getattr(exc, "code", None) not in PLAN_ERRORS:
-                            raise
-                        failed_step(job, exc, self).save(self.store, job.id)
+                    self._approve_organization(job, plan)
                 elif (move.status, move.step, move.error) != (job.status, job.step, row["error"]):
                     move.save(self.store, job.id)
             elif (job.status == JobStatus.NEEDS_APPROVAL and approve is True and job.plan_id
@@ -1004,30 +916,43 @@ class TaskService:
                         raise AgentError("policy_changed", TASK_MESSAGES["modeChanged"])
                     plan = self._verified_job_organization(job)
                     if plan["executing_job"] != job.id:
-                        raise AgentError("plan_changed", "已放置文件的整理方案已变化，请重新核对。")
+                        raise AgentError("plan_changed", msg("placement_changed"))
                     self.store.job_update(job.id, JobStatus.READY, job.step, job.plan_id)
             elif job.status != JobStatus.NEEDS_APPROVAL:
                 if job.step == JobStep.SCRAPE and job.plan_id:
                     self._reset_scrape(job.plan_id)
                 self.store.job_update(job.id, JobStatus.READY, job.step, job.plan_id)
-        return self.store.job(job_id)
+        return display_job(self.store.job(job_id))
+
+    def _approve_organization(self, job, plan, *, locked=False):
+        try:
+            if self._job_policy(job).execution == "dry_run":
+                self.validate_plan(job.plan_id)
+                self.store.job_update(job.id, JobStatus.DRY_RUN, JobStep.DONE, job.plan_id)
+            else:
+                self._download_current(job)
+                apply = self.executor.apply_locked if locked else self.executor.apply
+                apply(job.plan_id, job_id=job.id)
+                self.store.job_update(job.id, JobStatus.READY, JobStep.SCRAPE, job.plan_id)
+        except (AgentError, OSError) as exc:
+            self.queue_health(self.job_health_signals(job, exc))
+            if plan["status"] != "applying" and getattr(exc, "code", None) not in PLAN_ERRORS:
+                raise
+            failed_step(job, exc, self).save(self.store, job.id)
 
     def _check_recognition_edit(self, job):
         if (job.status, job.step) not in {(JobStatus.NEEDS_INPUT, JobStep.PLAN),
                                           (JobStatus.NEEDS_APPROVAL, JobStep.APPLY)}:
-            raise AgentError("invalid_state", "Only jobs waiting for mappings or plan approval can be edited")
+            raise AgentError("invalid_state", msg("app_job_edit"))
         self.executor.check_configuration()
         self._download_current(job, reviewing=True)
 
-    def _revise_plan(self, job, edits, refs, confirmed=None):
+    def _revise_plan(self, job, edits, refs, review_token=None, *, approve=False):
         self._check_recognition_edit(job)
         old = None
         if job.plan_id:
             old = self.get_plan(job.plan_id)
-            refs = self._plan_refs(refs, old)
-            if "task_policy" not in old:
-                self._restore_plan_review(job.id, old)
-        plan = self._job_plan(job, refs, edits, confirmed=confirmed)
+        plan = self._job_plan(job, refs, edits, review_token=review_token, approve=approve)
         if (old and old["status"] in {"applying", "rolling_back"} and old["executing_job"] == job.id
                 and plan.get("id") != old["id"]):
             # The caller ruled out placement under the execution lock. Retire the empty journal
@@ -1036,29 +961,7 @@ class TaskService:
             if plan.get("blocking_plan") == old["id"]:
                 plan.pop("blocking_plan")
                 plan.pop("blocking_job", None)
-        task = replace(job.task, files=tuple(map(MediaRef.from_record, refs)))
-        if "id" in plan or plan["status"] == "ignored":
-            partial = self.store.recall(f"review:{job.id}") or {}
-            items = [*plan.get("items", []), *plan.get("notes", {}).get("skipped_items", [])]
-            identities = {(item["root"], item["source"]): MediaIdentity.from_record(item).record()
-                          for item in items if item.get("tmdb_id")}
-            for edit in edits:
-                ref = refs[edit["index"]]
-                scope = encode([ref["root"], ref["path"], ref["fingerprint"]])
-                if edit.get("ignore") is True:
-                    partial[scope] = "ignore"
-                elif identity := identities.get((ref["root"], ref["path"])):
-                    partial[scope] = identity
-            self.store.remember(f"review:{job.id}", partial)
-        if plan["status"] == "ignored":
-            self.store.job_update(job.id, JobStatus.COMPLETED, JobStep.DONE, None, body=task)
-        elif plan["status"] == "needs_input":
-            self.store.job_update(job.id, JobStatus.NEEDS_INPUT, JobStep.PLAN, plan.get("id"),
-                                  plan.get("question") or unresolved_question(refs, plan["unresolved"]),
-                                  body=task)
-        else:
-            move = next_plan_step(self, replace(job, status=JobStatus.READY), plan)
-            self._save_manual_plan(job, replace(move, body=task))
+        self._save_manual_plan(job, planned_step(self, job, plan, refs, edited=True))
 
     @capability('mutate', job_ids={"minItems": 1})
     def approve_jobs(self, job_ids: list[str], expected_plan_ids: dict[str, str] | None = None,
@@ -1067,12 +970,13 @@ class TaskService:
         results = []
         if expected_plan_ids is not None and (set(expected_plan_ids) != set(job_ids) or
                 not all(isinstance(plan, str) and plan for plan in expected_plan_ids.values())):
-            raise AgentError("invalid_arguments", "Provide one reviewed plan ID for every selected job")
+            raise AgentError("invalid_arguments", msg("app_job_plans"))
         for job_id in job_ids:
             try:
-                results.append(self._resume(job_id, approve=True, pending_only=True,
-                                            expected_plan_id=(expected_plan_ids or {}).get(job_id),
-                                            expected_execution=(expected_executions or {}).get(job_id)))
+                with self.work_unit():
+                    results.append(self._resume(job_id, approve=True, pending_only=True,
+                                                expected_plan_id=(expected_plan_ids or {}).get(job_id),
+                                                expected_execution=(expected_executions or {}).get(job_id)))
             except (AgentError, OSError) as exc:
                 error = {"code": getattr(exc, "code", "io_error"), "message": str(exc)}
                 if isinstance(exc, AgentError):

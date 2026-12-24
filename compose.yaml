@@ -35,23 +35,8 @@ x-mediaagent: &mediaagent
       target: /run/mediaagent-secrets
       bind: {create_host_path: false}
     - type: bind
-      source: /srv/storage/nas1
-      target: /srv/storage/nas1
-      read_only: true
-      bind: {create_host_path: false}
-    - type: bind
-      source: /srv/storage/nas2
-      target: /srv/storage/nas2
-      read_only: true
-      bind: {create_host_path: false}
-    - type: bind
-      source: /srv/storage/archive
-      target: /srv/storage/archive
-      read_only: true
-      bind: {create_host_path: false}
-    - type: bind
-      source: /srv/storage/library
-      target: /srv/storage/library
+      source: "${MEDIAAGENT_STORAGE:-./data}"
+      target: /data
       bind: {create_host_path: false}
 
 x-harness-runner: &harness-runner
@@ -84,7 +69,6 @@ services:
 
   web:
     <<: *mediaagent
-    profiles: [web]
     command: ["web"]
     # 仅供 NAS 本机访问时，改为 "127.0.0.1:8080:8080"。
     ports: ["8080:8080"]

@@ -9,6 +9,7 @@ import json
 import os
 from dataclasses import asdict
 from pathlib import Path
+from ..i18n import msg, CatalogSection
 from ..intelligence import CONNECTION_MESSAGES, keyless_model, model_endpoint, usage_provider
 from ..integrations.http import HTTP, secret
 from ..integrations.scrapers.tmm import local_tmm_ready, tmm_language
@@ -26,7 +27,7 @@ from .chat import resolve_chat_backend
 from .chat_context import CHAT_TURN
 from .explanations import web_change_note
 from .settings import (credential_status, display_change, download_sources, named_change, verification_stamp, verified_key,
-                       tmm_path_stamp, tmm_source_mapping, TMM_VIEW_MESSAGE)
+                       tmm_path_stamp, tmm_source_mapping)
 from ..config.proposals import (CREDENTIALS, integration_path, integration_settings, PUBLIC_OPTIONS, PROPOSAL_STATES,
                                 can_rollback, downloader_uses_login, change, file_references, get_proposal, list_proposals,
                                 matching_proposals, reviewed_status, proposal_comparison, propose, propose_rotation, live_data, proposal_heads, resolved_endpoint)
@@ -81,7 +82,7 @@ def with_credentials(proposal, in_use):
         if reference in in_use or reference not in proposal.get("inherited", ())]}
 
 
-REVIEW = SETTINGS_CATALOG["proposalReview"]
+REVIEW = CatalogSection("proposalReview")
 
 
 def proposal_review(draft, comparison, effective):
@@ -149,7 +150,7 @@ class ConfigurationService:
     @capability('read', audiences=('mcp', 'chat'))
     def setup_status(self, guide: bool = False, scrape_test: bool = False):
         if guide and CALL_AUDIENCE.get() not in {"operator", "web"}:
-            raise AgentError("permission_denied", "Administrator access required")
+            raise AgentError("permission_denied", msg("app_admin_required"), details={"reason": "administrator"})
         _, chat_error = resolve_chat_backend(self.config.data.get("intelligence", {}))
         ai_configured = chat_error is None or any(self.router.available(task) for task in ("recognition", "complex_collection"))
         result = {"revision": self.config.fingerprint[2], "file": self.settings_file.state(), **self.settings_file.private_status(),
@@ -193,7 +194,7 @@ class ConfigurationService:
                     if self.config.library:
                         readiness["library_path"] = str(self.config.library)
                     if self.config.path_space.has_view("tmm"):
-                        readiness["path_managed"] = TMM_VIEW_MESSAGE
+                        readiness["path_managed"] = msg("tmm_view")
                     readiness["path_confirmed"] = self.tmm_path_confirmed()
                     mark = self.store.recall("settings:tmm-path") or {}
                     if mark.get("stamp") == tmm_path_stamp(self.config):
@@ -294,7 +295,7 @@ class ConfigurationService:
         if guide:
             status = guide_status or self.setup_status(guide=True)
             if not status["chat_ready"]:
-                raise AgentError("configuration", "请先在首次设置的「模型」步骤选择对话模型，点击「测试并使用」并确认测试通过。")
+                raise AgentError("configuration", msg("setup_chat_model"))
             step = status["guide_step"]
             context.update(guide_ready=status["guide_ready"], guide_step=step)
             if not step:
@@ -330,7 +331,7 @@ class ConfigurationService:
             except (AgentError, OSError, ValueError) as exc:
                 report = {"complete": False, "reason": "timeout" if isinstance(exc, TimeoutError) else "unavailable"}
             if report.get("complete") is False or report.get("truncated") or report.get("partial_counts"):
-                context["retry"] = "检查未完成，请核对连接或挂载后重试。"
+                context["retry"] = msg("check_incomplete")
             return report
 
         if not guide:
@@ -385,7 +386,7 @@ class ConfigurationService:
             add("roots", {**project(roots, "recommended_library", "truncated", "needs_writable_mount", "reason"),
                           "folders": sample(roots.get("folders", []))})
             if guide:
-                add("missing", status.get("library_error") or "请确认媒体库目录并保存检查。")
+                add("missing", status.get("library_error") or msg("check_library_folder"))
         if library:
             scan = inspect(self.inspect_library_folders, library)
             defaults = scan.get("defaults", {})
@@ -448,7 +449,7 @@ class ConfigurationService:
             prefix = display(integration_path(kind, name))
             service = project(row, "kind", "name", "configured", "status", "message", "candidates", "complete", "needs_login", "download_path")
             if row["status"] == "failed" or not row.get("complete", True):
-                service["retry"] = "请核对服务设置后重新检测。"
+                service["retry"] = msg("check_service_settings")
             if page in {"automation", "overview"}:
                 add(prefix, service)
                 continue
@@ -516,30 +517,30 @@ class ConfigurationService:
         else:
             allowed = {"storage": storage, "automation": automation}.get(topic, services.intersection(SETTINGS_SECTIONS[topic]))
         if kind not in allowed and not (topic == "media" and kind == "permissions" and set(settings) == {"refresh_plex"}):
-            raise AgentError("permission_denied", "Change outside this topic")
+            raise AgentError("permission_denied", msg("app_unrelated_topic"))
         if settings is None:  # rotation
             return
         if not settings.keys() <= SETUP_SETTINGS["properties"].keys() or kind == "permissions" and len(settings) != 1:
-            raise AgentError("invalid_arguments", "Choose one supported change")
+            raise AgentError("invalid_arguments", msg("app_single_change"))
         if kind in automation:
             return settings
         if kind == "storage":
             sources = settings.get("sources", {})
             if not isinstance(sources, dict):
-                raise AgentError("invalid_arguments", "Expected named download folders")
+                raise AgentError("invalid_arguments", msg("app_named_folders"))
             existing = data.get("sources", {})
             for source, path in sources.items():
                 if source in existing and existing[source] != path:
-                    raise AgentError("invalid_arguments", "Choose an unused source name")
+                    raise AgentError("invalid_arguments", msg("app_unused_source"))
                 if not self.browse_storage(path)["readable"]:
-                    raise AgentError("invalid_path", "Choose a readable download folder")
+                    raise AgentError("invalid_path", msg("app_readable_source"))
             if "library" in settings and not self.browse_storage(settings["library"])["writable"]:
-                raise AgentError("invalid_path", "Choose a writable library folder")
+                raise AgentError("invalid_path", msg("app_writable_library"))
             return {"library": data.get("library", {}).get("path"), **settings,
                     "sources": {**existing, **sources}}
         if kind == "libraries":
             if not self.config.library:
-                raise AgentError("configuration", "请先选择并保存媒体库根目录。")
+                raise AgentError("configuration", msg("save_library_first"))
             layout = self.config.layout
             return {**layout, **settings, "defaults": {**layout["defaults"], **settings.get("defaults", {})}}
         current = integration_settings(data, kind, name)
@@ -622,7 +623,7 @@ class ConfigurationService:
                 path = key_parts(key)
                 if path != focus and not (path[:-1] == focus[:-1] and lookup(path).credential
                                           and (lookup(focus).credential or focus[-1] == "url")):
-                    raise AgentError("permission_denied", "Change outside the selected setting")
+                    raise AgentError("permission_denied", msg("app_unrelated_setting"))
 
     def proposal_snapshot(self):
         # Inspect the file even when an editor preserved its size and timestamps.
@@ -637,7 +638,7 @@ class ConfigurationService:
         journal = self.store.recall(PRIVATE_PENDING)
         if journal:
             if not self.settings_file.matches_volume(journal):
-                raise AgentError("configuration", "Recover credentials on the original private volume")
+                raise AgentError("configuration", msg("app_recover_credentials"))
             self.settings_file.recover_locked(Document.read(self.settings_file.path))
 
     def replace_private_credential(self, reference, value):
@@ -654,11 +655,11 @@ class ConfigurationService:
                     if isinstance(reference, str) and secrets.PRIVATE_REFERENCE.fullmatch(reference) else None)
         if identity is None:
             if not owners:
-                raise AgentError("not_found", "Unknown pending credential")
+                raise AgentError("not_found", msg("app_missing_pending_credential"))
             return owners[0], None
         marker = self.store.recall(f"setup:staged:{reference}") or {}
         if marker.get("proposal") not in owners or marker.get("file") != identity:
-            raise AgentError("invalid_state", "Credential file already exists. Propose a credential change.")
+            raise AgentError("invalid_state", msg("app_credential_conflict"))
         return marker["proposal"], identity
 
     def provide_credential(self, reference, value):
@@ -669,9 +670,9 @@ class ConfigurationService:
             try:
                 effective = live_data(self.store, self.config)
             except INVALID:
-                raise AgentError("configuration", "Fix the configuration file before providing credentials") from None
+                raise AgentError("configuration", msg("app_repair_config")) from None
             if reference in file_references(effective):
-                raise AgentError("invalid_state", "Credential is in use. Propose a credential change instead.")
+                raise AgentError("invalid_state", msg("app_credential_in_use"))
             pending = matching_proposals(self.store, effective, "NEEDS_APPROVAL")
             owners = [proposal["id"] for proposal in pending if reference not in proposal.get("inherited", ())
                       and any(ref == reference for _, ref in credential_fields(proposal))]
@@ -711,7 +712,7 @@ class ConfigurationService:
             current = proposal_heads(self.store, heads)
             state = reviewed_status(self.store, proposal_id, draft, current, live_data(self.store, self.config), heads)
             if not can_discard(state, heads.get(draft["key"]) == proposal_id):
-                raise AgentError("invalid_state", "Only waiting setup proposals can be discarded")
+                raise AgentError("invalid_state", msg("app_discard_pending"))
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 markers = db.execute("""DELETE FROM memory WHERE scope GLOB 'setup:staged:*'
@@ -773,12 +774,12 @@ class ConfigurationService:
     @staticmethod
     def bounds(limit, offset=0, maximum=1000):
         if type(limit) is not int or type(offset) is not int or not 1 <= limit <= maximum or offset < 0:
-            raise AgentError("invalid_arguments", f"Expected 1 <= limit <= {maximum} and nonnegative offset")
+            raise AgentError("invalid_arguments", msg("app_page_bounds", maximum=maximum))
 
     def settings(self, key):
         value = self.config.data.get(key)
         if not value:
-            raise AgentError("configuration", f"Configure {key} to use this capability")
+            raise AgentError("configuration", msg("app_required_config", key=key))
         return value
 
     def tmdb(self, required=True):
@@ -786,11 +787,11 @@ class ConfigurationService:
         if settings:
             return self.integrations.metadata(settings, self.config.language)
         if required:
-            raise AgentError("configuration", "Configure tmdb to use this capability")
+            raise AgentError("configuration", msg("app_required_tmdb"))
         return None
 
     def qbit(self, name):
         settings = self.config.data.get("qbittorrent", {}).get(name)
         if not settings:
-            raise AgentError("not_found", "Unknown qBittorrent instance")
+            raise AgentError("not_found", msg("app_unknown_downloader"))
         return self.integrations.downloader(name, settings, self.config.roots, self.config.path_space)

@@ -1,8 +1,25 @@
 import { confirmDialog } from './confirm.js';
-import { label, t, taskError } from './strings.js';
+import { plain, setLanguage, t, taskError } from './strings.js';
 
 let csrf = '';
 const tokenPaths = new Set(['/api/auth/state', '/api/auth/login', '/api/auth/setup']);
+let requestNumber = 0;
+let lastLanguageRequest = 0;
+
+function syncLanguage(headers, number) {
+  const language = headers.get('Content-Language');
+  const preference = headers.get('X-UI-Language');
+  if (!['en', 'zh-CN'].includes(language) || !['auto', 'en', 'zh'].includes(preference)) return;
+  // A slow response from before a settings change must not undo a more recent one.
+  if (number < lastLanguageRequest) return;
+  lastLanguageRequest = number;
+  const root = document.documentElement;
+  if (root.lang === language && root.dataset.language === preference) return;
+  setLanguage(language);
+  root.lang = language;
+  root.dataset.language = preference;
+  window.dispatchEvent(new Event('language-changed'));
+}
 
 export async function request(path, body, signal) {
   const options = { credentials: 'same-origin', signal, headers: { Accept: 'application/json' } };
@@ -17,6 +34,7 @@ export async function request(path, body, signal) {
 }
 
 async function send(path, options, canConfirm) {
+  const number = ++requestNumber;
   const { signal } = options;
   let response;
   try {
@@ -27,6 +45,9 @@ async function send(path, options, canConfirm) {
   }
   const data = await response.json().catch(() => undefined);
   signal?.throwIfAborted();
+  if (data !== undefined && (response.ok || typeof data?.error?.code === 'string')) {
+    syncLanguage(response.headers, number);
+  }
   if (!response.ok) {
     const code = typeof data?.error?.code === 'string' ? data.error.code : 'request_failed';
     const message = typeof data?.error?.message === 'string' ? data.error.message : t('invalidResponse');
@@ -46,7 +67,8 @@ async function send(path, options, canConfirm) {
     if (response.status === 401 && !tokenPaths.has(path)) {
       window.dispatchEvent(new CustomEvent('signin-required', { detail: message }));
     }
-    throw { code, message, redirect: data?.error?.redirect, explanation: data?.error?.explanation };
+    throw { code, message, field: data?.error?.field, reason: data?.error?.reason,
+      redirect: data?.error?.redirect, explanation: data?.error?.explanation };
   }
   if (data === undefined) throw { code: 'invalid_response', message: t('invalidResponse') };
   if (tokenPaths.has(path)) csrf = response.headers.get('X-CSRF-Token') || '';
@@ -59,12 +81,11 @@ async function send(path, options, canConfirm) {
 
 export function errorText(error) {
   if (error.code === 'busy') return t('workerBusy');
-  if (error.code === 'tmm_busy') return label('message', error.code);
-  if (error.message?.startsWith('tmm.visible_root: ')) {
-    const reason = error.message.slice('tmm.visible_root: '.length);
-    return /[㐀-鿿]/.test(reason) ? reason : taskError(error.code);
+  if (error.code === 'tmm_busy') return t('tmmBusy');
+  if (error.field === 'tmm.visible_root') {
+    return typeof error.reason === 'string' && error.reason || taskError(error.code);
   }
-  return error.code === 'rate_limited' ? t('rateLimited') : label('message', error.message);
+  return plain(error.message);
 }
 
 export const invoke = (name, args, signal) => request('/api/capabilities/' + name, args, signal);

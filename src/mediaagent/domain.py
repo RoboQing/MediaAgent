@@ -1,7 +1,7 @@
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypedDict
 
 VIDEO = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".webm", ".mpg", ".wmv", ".m2ts"}
 SUBTITLE = {".ass", ".ssa", ".srt", ".vtt", ".sub", ".idx", ".sup"}
@@ -39,6 +39,20 @@ class MediaRef:
         if self.index is not None:
             value["index"] = self.index
         return value
+
+
+# This order also defines how a path-only or missing job list is supplemented.
+PLAN_NOTES = {"conflict": "skipped_items", "review": "needs_review", "skip": "skipped_sources"}
+
+
+def reviewed_items(plan):
+    """Yield each reviewed item with its part, ordinal and original source key."""
+    notes = plan.get("notes") or {}
+    parts = {"link": plan["items"], **{part: notes.get(key) or () for part, key in PLAN_NOTES.items()}}
+    for part, items in parts.items():
+        path = "source" if part in ("link", "conflict") else "path"
+        for ordinal, item in enumerate(items):
+            yield part, ordinal, (item["root"], item[path]), item
 
 
 class Placement(NamedTuple):
@@ -124,26 +138,49 @@ class DownloadRequest:
 
 
 @dataclass(frozen=True)
+class BatchDecision:
+    planner_status: str | None = None
+    question: str | None = None
+    question_code: str | None = None
+    backend_indices: list[int] | None = None
+    review_status: str | None = None
+    unexpected_indices: list[int | None] | None = None
+    correction: dict[str, list[int]] | None = None
+
+    @classmethod
+    def from_record(cls, value):
+        return cls(**{f.name: value[f.name] for f in fields(cls) if f.name in value})
+
+    def record(self):
+        return {key: value for key, value in vars(self).items() if value is not None}
+
+
+@dataclass(frozen=True)
 class TaskPayload:
     files: tuple[MediaRef, ...] = ()
     policy: TaskPolicy | None = None
     download: dict[str, Any] | None = None
     added: dict[str, Any] | None = None
     request: DownloadRequest | None = None
-    step_notes: dict[str, str] | None = None
+    step_notes: dict[str, str | dict] | None = None
+    review_required: bool = False
 
     @classmethod
-    def from_record(cls, value):
+    def from_record(cls, value, *, files=None):
         policy = value.get("task_policy")
-        return cls(tuple(MediaRef.from_record(file) for file in value.get("files", ())),
-                   TaskPolicy.from_record(policy) if policy else None, value.get("download"),
-                   value.get("added"), DownloadRequest.from_record(value), value.get("step_notes"))
+        if files is None:
+            files = map(MediaRef.from_record, value.get("files", ()))
+        return cls(tuple(files), TaskPolicy.from_record(policy) if policy else None, value.get("download"),
+                   value.get("added"), DownloadRequest.from_record(value), value.get("step_notes"), value.get("review_required", False))
 
     def refs(self):
         return [item.record() for item in self.files]
 
     def record(self):
-        value = {"files": self.refs()}
+        return {"files": self.refs(), **self.stored_record()}
+
+    def stored_record(self):
+        value = {}
         if self.policy is not None:
             value["task_policy"] = self.policy.stored_record()
         if self.download is not None:
@@ -154,6 +191,8 @@ class TaskPayload:
             value.update(self.request.record())
         if self.step_notes:
             value["step_notes"] = self.step_notes
+        if self.review_required:
+            value["review_required"] = True
         return value
 
 
@@ -168,14 +207,36 @@ class Job:
     attempts: int
     created: float
     scrape_wait_since: float | None = None
+    event_key: str | None = None
+    updated: float | None = None
+    next_run: float | None = None
+    error: str | None = None
+    error_details: dict[str, Any] | None = None
 
     @classmethod
-    def from_record(cls, value):
+    def from_record(cls, value, *, files=None):
         started = (value.get("error_details") or {}).get("scrape_wait_since")
         if started is None and value["step"] == JobStep.SCRAPE and value["status"] == JobStatus.WAITING_EVENT:
             started = value.get("updated") or value["created"]
-        return cls(value["id"], value["goal"], TaskPayload.from_record(value["body"]), JobStatus(value["status"]),
-                   JobStep(value["step"]), value["plan"], value["attempts"], value["created"], started)
+        return cls(value["id"], value["goal"], TaskPayload.from_record(value["body"], files=files),
+                   JobStatus(value["status"]), JobStep(value["step"]), value["plan"], value["attempts"],
+                   value["created"], started, value.get("event_key"), value.get("updated"), value.get("next_run"),
+                   value.get("error"), value.get("error_details"))
+
+    def record(self):
+        return {**self._columns(), "body": self.task.record()}
+
+    def stored_record(self):
+        return {**self._columns(), "body": self.task.stored_record()}
+
+    def _columns(self):
+        details = self.error_details
+        if self.scrape_wait_since is not None:
+            details = {**(details or {}), "scrape_wait_since": self.scrape_wait_since}
+        return {"id": self.id, "goal": self.goal, "status": self.status.value,
+                "step": self.step.value, "plan": self.plan_id, "attempts": self.attempts, "created": self.created,
+                "event_key": self.event_key, "updated": self.updated, "next_run": self.next_run, "error": self.error,
+                **({"error_details": details} if details is not None else {})}
 
 
 @dataclass(frozen=True)
@@ -206,6 +267,30 @@ class MediaIdentity:
 
 
 @dataclass(frozen=True)
+class FileRecord:
+    """A job source and its mutable recognition and review evidence."""
+    source: MediaRef
+    job_id: str | None = None
+    position: int | None = None
+    id: int | None = None
+    identity: MediaIdentity | None = None
+    origin: str | None = None
+    review: str | None = None
+    candidate: dict[str, Any] | None = None
+    proposal: dict[str, Any] | None = None
+    rule_hint: dict[str, Any] | None = None
+    issue: dict[str, Any] | str | None = None
+    skip_reason: str | None = None
+    skip_evidence: dict[str, Any] | None = None
+    review_reason: str | None = None
+    review_detail: str | None = None
+    confirmed_identity: MediaIdentity | None = None
+    confirmed_at: float | None = None
+    preferred_library: str | None = None
+    video_index: int | None = None
+
+
+@dataclass(frozen=True)
 class ExcludedWork:
     kind: str
     tmdb_id: int
@@ -218,17 +303,39 @@ class LinkItem:
     target: str
     mode: str
     fingerprint: tuple[int, ...]
-    details: dict[str, Any]
+    identity: MediaIdentity | None = None
+    library: str | None = None
+    video_target: str | None = None
+    destination: str | None = None
+    existing_work: str | None = None
+    link_type: str | None = None
+    previous_mode: str | None = None
+    previous_link: str | None = None
+    relative_link: str | None = None
+    links: int | None = None
 
     @classmethod
     def from_record(cls, value):
+        identity = MediaIdentity.from_record(value) if "tmdb_id" in value else None
         return cls(value["root"], value["source"], value["target"], value["mode"], tuple(value["fingerprint"]),
-                   {key: item for key, item in value.items()
-                    if key not in ("root", "source", "target", "mode", "fingerprint")})
+                   identity=identity, link_type=None if identity else value.get("type"),
+                   library=value.get("library"), destination=value.get("destination"),
+                   existing_work=value.get("existing_work"), video_target=value.get("video_target"),
+                   previous_mode=value.get("previous_mode"), previous_link=value.get("previous_link"),
+                   relative_link=value.get("relative_link"), links=value.get("links"))
 
     def record(self):
-        return {"root": self.root, "source": self.source, "target": self.target, "mode": self.mode,
-                "fingerprint": list(self.fingerprint), **self.details}
+        value = {"root": self.root, "source": self.source, "target": self.target, "mode": self.mode,
+                 "fingerprint": list(self.fingerprint)}
+        if self.identity:
+            value.update(self.identity.record())
+        elif self.link_type is not None:
+            value["type"] = self.link_type
+        for key in ("library", "destination", "existing_work", "video_target", "previous_mode", "previous_link",
+                    "relative_link", "links"):
+            if (item := getattr(self, key)) is not None:
+                value[key] = item
+        return value
 
 
 JOURNAL_STATES = {
@@ -249,19 +356,148 @@ def valid_journal(status, size, operations):
 
 
 @dataclass(frozen=True)
+class OrganizationBody:
+    policy: str
+    storage: str | None
+    task_policy: TaskPolicy | None = None
+    ambiguous_existing_works: list[str] | None = None
+    has_storage: bool = True
+    empty_notes: bool = False
+
+    @classmethod
+    def from_record(cls, value):
+        policy = value.get("task_policy")
+        return cls(value["policy"], value.get("storage"), TaskPolicy.from_record(policy) if policy else None,
+                   value.get("notes", {}).get("ambiguous_existing_works"),
+                   has_storage="storage" in value, empty_notes=value.get("notes") == {})
+
+    def stored_record(self):
+        value = {"policy": self.policy}
+        if self.has_storage:
+            value["storage"] = self.storage
+        if self.task_policy:
+            value["task_policy"] = {"approval": self.task_policy.approval, "execution": self.task_policy.execution}
+        if self.ambiguous_existing_works is not None:
+            value["notes"] = {"ambiguous_existing_works": self.ambiguous_existing_works}
+        elif self.empty_notes:
+            value["notes"] = {}
+        return value
+
+    def record(self, items, *, skipped=None, skipped_items=None, skipped_sources=None, needs_review=None):
+        value = self.stored_record()
+        value["items"] = [item.record() for item in items]
+        if skipped is not None:
+            value["skipped"] = skipped
+        if skipped_items is not None:
+            value.setdefault("notes", {})["skipped_items"] = [item.record() for item in skipped_items]
+        if skipped_sources is not None:
+            value.setdefault("notes", {})["skipped_sources"] = skipped_sources
+        if needs_review is not None:
+            value.setdefault("notes", {})["needs_review"] = needs_review
+        return value
+
+
+class ConversionSkip(TypedDict):
+    target: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ConversionBody:
+    policy: str
+    storage: str | None
+    approval_required: bool | None
+    skipped: list[ConversionSkip] | None
+    omitted: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_record(cls, value):
+        omitted = frozenset(("storage", "approval_required", "skipped")).difference(value)
+        return cls(value["policy"], value.get("storage"), value.get("approval_required", True),
+                   value.get("skipped"), omitted)
+
+    def stored_record(self):
+        value = {"policy": self.policy, "storage": self.storage, "approval_required": self.approval_required,
+                 "skipped": self.skipped}
+        return {k: v for k, v in value.items() if k not in self.omitted}
+
+    def record(self, items):
+        return {**self.stored_record(), "items": [item.record() for item in items]}
+
+
+@dataclass(frozen=True)
 class LinkPlan:
     id: str
     kind: str
     status: str
-    policy: str
-    storage: str | None
+    body: OrganizationBody | ConversionBody
     items: tuple[LinkItem, ...]
     operations: dict[int, str]
-    ignored_sources: tuple[MediaRef, ...] = ()
+    executing_job: str | None = None
+    conflicts: dict[str, list[str]] | None = None
+    skipped_items: tuple[LinkItem, ...] | None = None
+    skipped_sources: list[dict] | None = None
+    needs_review: list[dict] | None = None
+
+    @property
+    def ignored_sources(self):
+        return tuple(MediaRef.from_record(ref) for ref in self.skipped_sources or ()
+                     if ref.get("reason") in {"operator", "packaged_extra"})
 
     @classmethod
     def from_record(cls, value):
-        return cls(value["id"], value["kind"], value["status"], value["policy"], value.get("storage"),
-                   tuple(map(LinkItem.from_record, value["items"])), value["operations"],
-                   tuple(MediaRef.from_record(ref) for ref in value.get("notes", {}).get("skipped_sources", [])
-                         if ref.get("reason") in {"operator", "packaged_extra"}))
+        conversion = value["kind"] == "migration"
+        body = ConversionBody if conversion else OrganizationBody
+        notes = value.get("notes", {})
+        return cls(value["id"], value["kind"], value["status"], body.from_record(value),
+                   tuple(map(LinkItem.from_record, value["items"])), value["operations"], value.get("executing_job"),
+                   None if conversion else value.get("skipped"),
+                   tuple(map(LinkItem.from_record, notes["skipped_items"])) if "skipped_items" in notes else None,
+                   notes.get("skipped_sources"), notes.get("needs_review"))
+
+    def record(self):
+        """Reviewed content only. Execution metadata never enters the plan hash."""
+        if isinstance(self.body, ConversionBody):
+            return self.body.record(self.items)
+        return self.body.record(self.items, skipped=self.conflicts, skipped_items=self.skipped_items,
+                                skipped_sources=self.skipped_sources, needs_review=self.needs_review)
+
+
+@dataclass(frozen=True)
+class SubtitleCopyItem:
+    input: int
+    member: str
+    video: str
+    language: str
+    target: str
+    source_fingerprint: list[int]
+    video_fingerprint: list[int]
+    sha256: str
+    extension: str
+
+    def record(self):
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class SubtitleCopyBody:
+    policy: str
+    files: tuple[MediaRef, ...]
+    items: tuple[SubtitleCopyItem, ...]
+    goal_id: str | None = None
+    legacy: bool = False
+
+    @classmethod
+    def from_record(cls, value):
+        return cls(value["policy"], tuple(map(MediaRef.from_record, value["files"])),
+                   tuple(SubtitleCopyItem(**item) for item in value["items"]), value.get("goal_id"),
+                   legacy="goal_id" not in value)
+
+    def record(self):
+        value = {"policy": self.policy, "files": [ref.record() for ref in self.files],
+                 "items": [item.record() for item in self.items]}
+        if not self.legacy:
+            value["goal_id"] = self.goal_id
+        return value
+
+    stored_record = record

@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from dataclasses import replace
 from xml.etree.ElementTree import ParseError
 
+from ..i18n import msg
+from .explanations import display_job
 from ..capabilities import capability
 from ..config import AgentError
 from ..domain import Job, JobStatus, JobStep
@@ -98,7 +100,7 @@ class WorkerService:
         Transition(JobStatus.RUNNING, job.step, job.plan_id, attempts=job.attempts, error_details=details).save(self.store, job.id)
         handler = STEPS.get(job.step)
         if handler is None:
-            raise AgentError(ErrorCode.INVALID_STATE, f"Job step cannot be run: {job.step}")
+            raise AgentError(ErrorCode.INVALID_STATE, msg("app_task_step", step=job.step))
         move = handler.run(self, job)
         move.save(self.store, job.id)
         return move
@@ -133,9 +135,9 @@ class WorkerService:
                     # Apply recovery may replace the original code with a human-readable message.
                     signals.update(self.job_health_signals(job, exc))
                     failed_step(job, exc, self).save(self.store, job.id)
-                    results.append(self.store.job(job_id))
+                    results.append(display_job(self.store.job(job_id)))
                     continue
-                results.append(self.store.job(job_id))
+                results.append(display_job(self.store.job(job_id)))
         with collect_busy(errors, event="scrape_test"):
             self.run_queued_scrape_tests()
         return results

@@ -107,7 +107,7 @@ function stepName(event, state) {
 
 function stepNote(event, state) {
   if (state === 'empty' || state === 'incomplete') return t(stepMarks[state][1]);
-  if (state === 'refused') return t('stepNeedsPermission') + '：' + refusalNote(event.reason, event.permission);
+  if (state === 'refused') return t('stepNeedsPermission') + t('colon') + refusalNote(event.reason, event.permission);
   const { id, status } = event.result || {};
   const caption = status && label('proposalStatus', status, goalStatus(status));
   if (event.tool === 'inspect_movie' && id) return html`<${TmdbLink} kind="movie" id=${id} />`;
@@ -213,7 +213,7 @@ function Turn({ turn, session, retry, retryDisabled, active, refreshOverview, on
         const headers = { Accept: 'text/event-stream' };
         if (cursor) headers['Last-Event-ID'] = String(cursor);
         const response = await fetch(path, { headers, signal: stream.signal });
-        if (!response.ok) throw new Error('Stream unavailable');
+        if (!response.ok) throw new Error(t('networkError'));
         setReconnecting(false);
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
         let buffer = '';

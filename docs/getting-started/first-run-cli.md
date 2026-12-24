@@ -1,5 +1,7 @@
 # 第一次整理（命令行）
 
+[English](first-run-cli.en.md) · [用户手册](../README.md)
+
 建议按“只看计划 → 预演任务 → 小范围实际执行”的顺序完成第一次整理。前两步会保存计划和任务记录，媒体库保持原样。首次启动常驻服务前，在 `[automation]` 中设置 `sync_downloads = false`，这样可以自己挑选试点文件。
 
 准备源目录、媒体库、可写的状态目录和 TMDB 读取令牌，先检查配置：
@@ -8,6 +10,8 @@
 mediaagent storage          # 所有根目录 online: true
 mediaagent call setup_status
 ```
+
+默认按 `LC_ALL`、`LC_MESSAGES`、`LANG` 中首个非空值选择命令行语言。在容器内运行时以容器环境为准。`mediaagent config set ui.language zh` 可将网页和命令行都切换为中文，`mediaagent config unset ui.language` 恢复自动选择。这不会更改影片资料语言。[语言设置](../reference/configuration.md#ui)
 
 普通设置在下一次调用时生效。修改部署段后请重启使用该文件的服务。
 
@@ -102,7 +106,7 @@ mediaagent show PLAN_ID
 
 合集只核实了一部分时，计划可以继续整理已核实的视频。请同时查看 `notes.needs_review` 中留待复核的文件和 `skipped` 中因冲突跳过的条目。
 
-任务停在 `NEEDS_INPUT` 时，`jobs status` 中的 `error` 或 `decision.question` 说明需要你确认什么。准备好映射后用 `mediaagent jobs resume JOB_ID --mappings mappings.json` 继续。有可整理的视频且冲突检查通过后，任务按保存的执行方式继续，本例会进入 `DRY_RUN`。请先核对计划及 `body.task_policy.execution` 是否为预期的 `dry_run`。通过本地 `jobs resume --mappings` 确认的映射会被记住，相同文件以后规划时直接采用。
+任务停在 `NEEDS_INPUT` 时，`jobs status` 中的 `error` 或 `decision.question` 说明需要你确认什么。用 `mediaagent jobs show JOB_ID` 找到需要核对的文件，可以先[预览整批修改再保存](../guides/automation-and-approval.md#命令行与高级设置)。有可整理的视频且冲突检查通过后，任务按保存的执行方式继续，本例会进入 `DRY_RUN`。请先核对计划及 `body.task_policy.execution` 是否为预期的 `dry_run`。通过本地 `jobs resume --mappings` 确认的映射会被记住，相同文件以后规划时直接采用。
 
 普通 `goal` 使用自然语言（例如 `整理这部电影`）时会跳过文件名规则，需要配置识别模型、提供人工映射或已有该文件的确认映射。没有映射也没有模型时，任务进入 `NEEDS_INPUT`。
 
@@ -120,7 +124,7 @@ mediaagent apply PLAN_ID
 
 ### 完成刮削和入库
 
-有文件要整理的实跑任务在建链后依次执行 `scrape → refresh → verify`。只开启 `create_links` 就批准任务，链接会保留，但任务在 `scrape` 以 `permission_denied` 失败。要完成整个任务，请配置能访问该媒体库的 TMM 和 Plex（含对应分区），在 `config/config.toml` 中开启三项权限：
+有文件要整理的实跑任务在建链后依次执行 `scrape → refresh → verify`。已经连接 TMM 或 Plex 时，先核对对应权限。服务已配置但缺少权限，任务会在创建链接后停下。两项服务都需要时，在 `config/config.toml` 中开启以下三项权限。
 
 ```toml
 [permissions]
@@ -129,7 +133,7 @@ scrape_metadata = true
 refresh_plex = true
 ```
 
-对同一份非空清单创建一个独立的实跑任务。记下新的任务 ID，等到 `NEEDS_APPROVAL` 后，查看该任务的计划并批准：
+挑一份还没有实际整理过的清单创建任务。记下任务 ID，等到 `NEEDS_APPROVAL` 后查看计划并批准。需要改片名或字幕时，可以用[整批预览和确认](../guides/automation-and-approval.md#命令行与高级设置)在一次提交里完成。
 
 ```sh
 mediaagent goal organize_and_scrape --files /config/state/files.json --approval manual --execution apply

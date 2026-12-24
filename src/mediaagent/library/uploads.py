@@ -5,6 +5,7 @@ import re
 from zipfile import BadZipFile, ZipFile
 
 from ..errors import AgentError
+from ..i18n import msg
 from .subtitles import seven_zip_rows
 
 
@@ -39,10 +40,10 @@ class ZipListingReader(io.BufferedReader):
     def read(self, size=-1):
         limit = 2 * 1024**2
         if size > limit:
-            raise AgentError("invalid_archive", "ZIP listing exceeds the metadata limit")
+            raise AgentError("invalid_archive", msg("fs_zip_listing"))
         data = super().read(limit + 1 if size < 0 else size)
         if len(data) > limit:
-            raise AgentError("invalid_archive", "ZIP listing exceeds the metadata limit")
+            raise AgentError("invalid_archive", msg("fs_zip_listing"))
         return data
 
 
@@ -52,10 +53,10 @@ def archive_members(path, sample):
             with ZipListingReader(path.open("rb", buffering=0)) as stream, ZipFile(stream) as archive:
                 infos = archive.infolist()
                 if len(infos) > 1000:
-                    raise AgentError("invalid_archive", "Archive contains too many entries")
+                    raise AgentError("invalid_archive", msg("fs_archive_entries"))
                 return [{"member": item.filename, "size": item.file_size} for item in infos]
         except (BadZipFile, ValueError) as exc:
-            raise AgentError("invalid_archive", "Invalid ZIP archive") from exc
+            raise AgentError("invalid_archive", msg("fs_invalid_zip")) from exc
     return [{"member": row["Path"], "size": int(row["Size"])} for row in seven_zip_rows(path)
             if "Path" in row and re.fullmatch("[0-9]{1,20}", row.get("Size", ""))]
 

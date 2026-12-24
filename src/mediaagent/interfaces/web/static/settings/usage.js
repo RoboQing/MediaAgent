@@ -1,14 +1,12 @@
-import { fieldLabels, settingsCopy, settingsPages } from '../strings.js';
+import { locale, t, fieldLabels, settingsCopy, settingsPages } from '../strings.js';
 import { html, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
 import { Notice } from '../ui.js';
 import { Field, Feedback, segment, useAction, useLoad } from './fields.js';
 
 const components = ['input', 'output', 'cache_read', 'cache_write'];
-const origins = { override: settingsCopy.override, local: '本地', catalog: 'OpenRouter' };
-const purposes = { chat: '对话', recognition: '识别', review: '复核' };
 export function cost(row, currency = 'USD') {
-  return new Intl.NumberFormat('zh-CN', { style: 'currency', currency, currencyDisplay: 'narrowSymbol',
+  return new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol',
     minimumFractionDigits: 2, maximumFractionDigits: 8 }).format(row.estimated_cost);
 }
 
@@ -20,7 +18,7 @@ export function CostPanel({ report, editPrice }) {
   if (!report) return html`<p role="status">${settingsCopy.readingCost}</p>`;
   return html`<section class="panel cost-panel"><h3>${settingsCopy.costTitle} <small>${report.currency === 'USD' || !report.currency ? settingsCopy.usd : report.currency}</small></h3><dl class="cost-grid">
     ${[[settingsCopy.costTotal, report.total], [settingsCopy.costMonth, report.month], [settingsCopy.costToday, report.today]].map(([title, row]) =>
-      html`<div><dt>${title}</dt><dd>${cost(row, report.currency)}</dd><small>${row.calls} ${settingsCopy.costCalls}${row.unknown_tokens ? ' · ' + settingsCopy.partialUsage : ''}</small></div>`)}
+      html`<div><dt>${title}</dt><dd>${cost(row, report.currency)}</dd><small>${t('costCalls')(row.calls)}${row.unknown_tokens ? ' · ' + settingsCopy.partialUsage : ''}</small></div>`)}
     </dl>${report.rows.filter(r => r.unknown_price && !r.catalog_pending).map(r => html`<p class="price-warning">${r.model} ${settingsCopy.unpriced}
       <button type="button" onClick=${() => editPrice(r.provider + '/' + r.model)}>${settingsCopy.enterPrice}</button></p>`)}</section>`;
 }
@@ -39,6 +37,8 @@ export function priceFields(settings, models) {
 }
 
 export function Usage({ data, refresh, version, priceModels, editPrice }) {
+  const origins = { override: settingsCopy.override, local: t('localPrice'), catalog: 'OpenRouter' };
+  const purposes = { chat: t('chat'), recognition: t('matching'), review: t('reviewPurpose') };
   const [by, setBy] = useState('day');
   const result = useLoad(signal => invoke('usage_summary', { group_by: by }, signal), [by, version]);
   const action = useAction();
@@ -47,17 +47,17 @@ export function Usage({ data, refresh, version, priceModels, editPrice }) {
   return html`<${Notice} message=${result.error} />
     <label class="field">${settingsCopy.pricingGroup}<select aria-label=${settingsCopy.pricingGroup} value=${by} onChange=${e => setBy(e.target.value)}>
       <option value="day">${settingsCopy.byDay}</option><option value="model">${settingsCopy.byModel}</option><option value="purpose">${settingsCopy.byPurpose}</option></select></label>
-    ${report && html`<p>${report.since} 至 ${report.until} · ${settingsCopy.usd}</p>
-      ${report.rows.length ? html`<div class="table-scroll"><table><thead><tr><th>分组</th><th>调用</th><th>输入 / 输出 token</th><th>估算费用</th></tr></thead>
+    ${report && html`<p>${report.since} ${t('toDate')} ${report.until} · ${settingsCopy.usd}</p>
+      ${report.rows.length ? html`<div class="table-scroll"><table><thead><tr><th>${t('group')}</th><th>${t('calls')}</th><th>${t('tokens')}</th><th>${t('estimatedCost')}</th></tr></thead>
         <tbody>${report.rows.map(r => html`<tr><th>${r.day || (r.model ? r.provider + ' / ' + r.model : purposes[r.purpose] || r.purpose)}
           ${r.model && html`<details><summary>${settingsCopy.priceSource}</summary>${components.map(k => html`<p>${fieldLabels[k]} ·
             ${r.unit_prices[k] == null ? settingsCopy.unknownPrice : r.unit_prices[k] + ' (' + origins[r.price_sources[k]] + ')'}</p>`)}
-            <button onClick=${() => editPrice(r.provider + '/' + r.model)}>修改单价</button></details>`}</th>
-          <td>${r.calls}</td><td>${r.input_tokens} / ${r.output_tokens}</td><td>${cost(r)}</td></tr>`)}</tbody></table></div>` : html`<p>此期间暂无模型调用。</p>`}`}
+            <button onClick=${() => editPrice(r.provider + '/' + r.model)}>${t('editPrice')}</button></details>`}</th>
+          <td>${r.calls}</td><td>${r.input_tokens} / ${r.output_tokens}</td><td>${cost(r)}</td></tr>`)}</tbody></table></div>` : html`<p>${t('noCalls')}</p>`}`}
     <h3>${settingsCopy.modelPrice}</h3><${Field} path="pricing.fetch" row=${data.settings['pricing.fetch']} file=${data.file} save=${data.save} batch=${data.batch} />
     <button disabled=${action.busy || !data.settings['pricing.fetch']?.value} onClick=${() => action.run(async signal => {
       const prices = await invoke('refresh_model_prices', {}, signal); refresh();
-      return ({ ok: '价格已更新', refreshing: '正在更新价格', disabled: '已关闭价格拉取' })[prices.status] || '暂时无法获取价格';
+      return ({ ok: t('pricesRefreshed'), refreshing: t('pricesRefreshing'), disabled: t('pricesDisabled') })[prices.status] || t('pricesUnavailable');
     })}>${settingsCopy.refreshPrice}</button> <${Feedback} action=${action} />
     <h3 tabindex="-1" id="unit-prices">${settingsCopy.unitPrice}</h3><form onSubmit=${apply}><label class="field">${settingsCopy.providerModel}<input name="model" required placeholder=${settingsCopy.example('deepseek/deepseek-chat')} /></label>
       <button disabled=${!data.file.writable}>${settingsCopy.savePrice}</button></form>

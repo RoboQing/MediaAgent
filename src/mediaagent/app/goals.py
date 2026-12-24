@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 
+from ..i18n import msg
 from ..capabilities import OFFSET, PAGE_100, REFS, SUBTITLE_MAPPINGS, capability
 from .chat_context import active_turn
 from ..domain import MediaRef, TaskPayload, TaskPolicy
@@ -35,17 +36,17 @@ class GoalService:
         name = backend or settings.get("default")
         worker = settings.get("backends", {}).get(name)
         if not worker:
-            raise AgentError("configuration", "Configure a Goal harness backend")
+            raise AgentError("configuration", msg("app_goal_backend"))
         mcp_url = settings.get("mcp_url", "")
         endpoint = urlsplit(mcp_url)
         if (endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username
                 or endpoint.password or endpoint.query or endpoint.fragment):
-            raise AgentError("configuration", "Configure a Goal MCP URL without credentials")
+            raise AgentError("configuration", msg("app_goal_address"))
         if endpoint.scheme == "http" and endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}:
-            raise AgentError("configuration", "The Goal MCP URL requires HTTPS outside loopback")
+            raise AgentError("configuration", msg("app_goal_https"))
         timeout = worker.get("timeout", 420)
         if type(timeout) is not int or not 1 <= timeout <= 1800:
-            raise AgentError("configuration", "The Goal launcher timeout must be between 1 and 1800 seconds")
+            raise AgentError("configuration", msg("app_launcher_timeout"))
         return name, worker, mcp_url, timeout
 
     @capability("propose", audiences=("mcp",), files=REFS,
@@ -66,9 +67,9 @@ class GoalService:
 
     def _create_harness_goal(self, objective, backend, files, policy, identity=None):
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot enqueue goals")
+            raise AgentError("permission_denied", msg("app_consult_goal"), details={"reason": "consult_mode"})
         if not isinstance(objective, str) or not objective.strip() or len(objective) > 2000:
-            raise AgentError("invalid_arguments", "Provide an objective of 1–2000 characters")
+            raise AgentError("invalid_arguments", msg("app_objective_length"))
         backend, _, _, _ = self._goal_backend(backend)
         refs = self.refs(files, allow_uploads=True) if files is not None else []
         identifier = self.goals.create(objective.strip(), backend, policy, refs, identity)
@@ -130,7 +131,7 @@ class GoalService:
         selected = goal_id or self.goals.queued()
         with self.work_unit():
             if self.config.mode == "consult":
-                raise AgentError("permission_denied", "Consult mode cannot dispatch goals")
+                raise AgentError("permission_denied", msg("app_consult_dispatch"), details={"reason": "consult_mode"})
             return self._dispatch_goal(selected) if selected is not None else None
 
     def _dispatch_goal(self, selected):
@@ -148,7 +149,7 @@ class GoalService:
                                               "mcp_token": token, "timeout": timeout},
                                  headers={"Authorization": f"Bearer {runner_key}"})
             if not isinstance(result, dict):
-                raise AgentError("invalid_decision", "Harness runner returned an invalid response")
+                raise AgentError("invalid_decision", msg("app_invalid_runner_reply"))
             ok = result.get("ok") is True
             if ok:
                 detail = str(result.get("summary", "")).replace(token, "[redacted]").replace(runner_key, "[redacted]")[:2000]
@@ -164,7 +165,7 @@ class GoalService:
     def _scoped_goal(self):
         claim = GOAL_CONTEXT.get()
         if claim is None or self.goals.active(claim[1]) != claim[0]:
-            raise AgentError("permission_denied", "An active goal session is required")
+            raise AgentError("permission_denied", msg("app_goal_session"))
         return self.goals.get(claim[0])
 
     @capability("read", audiences=("goal",), web=False)
@@ -179,7 +180,7 @@ class GoalService:
         goal = self._scoped_goal()
         refs = sorted(self.refs(files), key=lambda item: (item["root"], item["path"]))
         if goal["files"] and any(item not in goal["files"] for item in refs):
-            raise AgentError("permission_denied", "Organization files must belong to the active goal")
+            raise AgentError("permission_denied", msg("app_goal_files"))
         key = hashlib.sha256(encode(refs).encode()).hexdigest()
         if existing := self.goals.proposed_job(goal["id"], key):
             return existing
@@ -224,12 +225,12 @@ class GoalService:
     def approve_goal_proposal(self, goal_id: str, proposal_id: str, expected_digest: str | None = None):
         """Approve one specific subtitle, download, or link-conversion proposal."""
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot approve goals")
+            raise AgentError("permission_denied", msg("app_consult_approve"), details={"reason": "consult_mode"})
         with self.store.lock("goal-proposal"):
             goal = self.goals.get(goal_id)
             entry = next((row for row in self.goals.proposals(goal_id) if row["id"] == proposal_id), None)
             if entry is None:
-                raise AgentError("not_found", "Unknown goal proposal")
+                raise AgentError("not_found", msg("app_goal_proposal"))
             if entry["state"] != "NEEDS_APPROVAL":
                 return self.get_harness_goal(goal_id)
             kind, payload = entry["kind"], entry["payload"]
@@ -258,5 +259,5 @@ class GoalService:
                 job = self._queue_download(payload["resource_id"], TaskPolicy.from_record(goal["policy"]))
                 self.goals.update_proposal(proposal_id, "SUBMITTED", job["id"])
             else:
-                raise AgentError("invalid_state", "Unknown proposal operation")
+                raise AgentError("invalid_state", msg("app_proposal_action"))
         return self.get_harness_goal(goal_id)

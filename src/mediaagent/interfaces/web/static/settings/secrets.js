@@ -1,5 +1,5 @@
 import { useDraftBase } from './draft-base.js';
-import { settingsCopy } from '../strings.js';
+import { locale, t, settingsCopy } from '../strings.js';
 import { html, useRef } from '../vendor/htm-preact.module.js';
 import { useContribution } from './page-draft.js';
 import { request } from '../api.js';
@@ -48,15 +48,15 @@ export function CredentialEditor({ integration, disabled, save, batch }) {
       return settingsCopy.credentialsSaved;
     });
   }
-  const states = { set: '已设置', from_env: settingsCopy.installedCredential, missing: settingsCopy.unset, not_required: '无需凭据' };
+  const states = { set: t('alreadySet'), from_env: settingsCopy.installedCredential, missing: settingsCopy.unset, not_required: t('noCredentials') };
   return html`<dl class="facts">${Object.entries(integration.credentials).map(([field, row]) => html`<div key=${field}>
     <dt>${label('credentialField', field)}</dt><dd>${states[row.status]}
-    ${row.updated && ' · ' + new Date(row.updated * 1000).toLocaleString('zh-CN')}</dd></div>`)}</dl>
+    ${row.updated && ' · ' + new Date(row.updated * 1000).toLocaleString(locale)}</dd></div>`)}</dl>
     <details><summary>${integration.kind === 'model' ? settingsCopy.replaceKey : settingsCopy.replace}</summary><form ref=${element} ...${draft.props}
       onInput=${e => Object.keys(values(e.currentTarget)).length ? draft.props.onInput() : draft.saved()}
       onChange=${e => Object.keys(values(e.currentTarget)).length ? draft.props.onChange() : draft.saved()}
       onSubmit=${batch ? e => { e.preventDefault(); if (batch.dirty) batch.submit(null); } : submit}><fieldset disabled=${Boolean(disabled || action.busy)}>
-      <legend>填写需要更换的凭据</legend>
+      <legend>${t('enterNewCredentials')}</legend>
       ${integration.settings.key_env && html`<p>${settingsCopy.replaceInstalledKey}</p>`}
       <${SecretInputs} fields=${privateFields[integration.kind]} required=${false} />
       ${!batch && html`<button type="submit">${settingsCopy.verifiedSave}</button>`}</fieldset>${disabled && html`<p>🔒 ${disabled}</p>`}

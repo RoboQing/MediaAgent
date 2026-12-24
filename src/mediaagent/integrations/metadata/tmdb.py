@@ -1,6 +1,7 @@
 """TMDB metadata client."""
 
 from ...errors import AgentError
+from ...i18n import msg
 from ..http import HTTP, endpoint, secret
 
 
@@ -14,7 +15,7 @@ class TMDB:
         self.language = language or settings.get("language", "en-US")
         self.include_adult = settings.get("include_adult", False)
         if type(self.include_adult) is not bool:
-            raise AgentError("configuration", "tmdb.include_adult must be true or false")
+            raise AgentError("configuration", msg("provider_adult_setting"))
         self.responses = {}
 
     def get(self, path, **query):
@@ -28,7 +29,7 @@ class TMDB:
 
     def search(self, title, kind="movie", year=None):
         if kind not in {"movie", "tv"}:
-            raise AgentError("invalid_media", "Expected movie or tv")
+            raise AgentError("invalid_media", msg("provider_tmdb_type"))
         filters = {"query": title, "include_adult": "true" if self.include_adult else "false"}
         if year:
             filters["year" if kind == "movie" else "first_air_date_year"] = year

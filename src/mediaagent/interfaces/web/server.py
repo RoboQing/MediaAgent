@@ -21,7 +21,8 @@ from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from starlette.requests import ClientDisconnect
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -30,7 +31,8 @@ from ...app.configuration import lan_host, parse_authority
 from ...app.uploads import stage_upload
 from ...app.web_auth import REMEMBER_SECONDS, WebAuth
 from ...app.service import confirm_plan_impact
-from ...errors import AgentError, PlanImpact, RedirectConfirmation
+from ...errors import AgentError, PlanImpact, RedirectConfirmation, SettingError
+from ...i18n import msg, language, use_language, web_language
 from ..http_security import listener
 
 
@@ -108,7 +110,7 @@ def html_navigation(request):
 
 def refused_host(request, authority):
     if not html_navigation(request):
-        return error(403, "host", "Host is not allowed")
+        return error(403, "host", msg("web_bad_host"))
     title = HOST_ACCESS["invalidTitle"]
     command = ""
     if parse_authority(authority) is not None:
@@ -116,7 +118,7 @@ def refused_host(request, authority):
         command = (f'<p>{HOST_ACCESS["command"]}</p>'
                    f'<pre><code>docker compose exec web mediaagent web allow-host {html.escape(authority)}</code></pre>')
     return HTMLResponse(
-        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+        f'<!doctype html><html lang="{html_language()}"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{html.escape(title)}</title><main><h1>{html.escape(title)}</h1>'
         f'<p>{HOST_ACCESS["reason"]}</p><p>{html.escape(HOST_ACCESS["fix"])}</p>{command}</main></html>',
@@ -126,35 +128,56 @@ def refused_host(request, authority):
 
 class BrowserSecurity(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        try:
-            response = await self.checked_response(request, call_next)
-        except PlanImpact as exc:
-            response = error(409, exc.code, str(exc), **exc.details)
-        except RedirectConfirmation as exc:
-            response = error(403, exc.code, str(exc), redirect=exc.acknowledgement)
-        except AgentError as exc:
-            response = error(STATUS.get(exc.code, 400), exc.code, str(exc), **failure_explanation(exc))
-        except Exception:
-            log_request_failure(request)
-            response = error(500, "internal_error", "Internal server error")
-        response.headers.update(SECURITY_HEADERS)
-        if request.scope["path"].startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
-
-    async def checked_response(self, request, call_next):
+        service = request.app.state.service
+        path = request.scope["path"]
         hosts = request.headers.getlist("host")
         authority = hosts[0] if len(hosts) == 1 else ""
         request_host = parse_authority(authority)
-        if request_host is None:
-            return refused_host(request, authority)
+        local = request_host and lan_host(request_host.host)
+        accept = ",".join(request.headers.getlist("accept-language"))
+        # If settings fail to reload, report the error in the last working language.
+        request.state.preference = service.config.ui_language
+        with use_language(web_language(request.state.preference, accept)):
+            try:
+                if request_host and (not local or request.method != "GET" or path in {"/", "/api/auth/state"}):
+                    await to_thread.run_sync(service.reload_setup)
+                request.state.preference = service.config.ui_language
+                with use_language(web_language(request.state.preference, accept)):
+                    response = await self.respond(request, call_next, authority, request_host, local)
+                    response.headers["Content-Language"] = html_language()
+            except ClientDisconnect:
+                return Response(status_code=499)
+            except AgentError as exc:
+                response = error(STATUS.get(exc.code, 400), exc.code, str(exc), **failure_explanation(exc))
+            except Exception:
+                log_request_failure(request)
+                response = error(500, "internal_error", msg("web_internal_error"))
+            response.headers.setdefault("Content-Language", html_language())
+        response.headers.update(SECURITY_HEADERS)
+        if path == "/" or path.startswith("/api/"):
+            response.headers["X-UI-Language"] = request.state.preference
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Vary"] = "Accept-Language"
+        return response
 
+    async def respond(self, request, call_next, authority, request_host, local_host):
+        try:
+            if request_host is None:
+                return refused_host(request, authority)
+            return await self.checked_response(request, call_next, authority, request_host, local_host)
+        except PlanImpact as exc:
+            return error(409, exc.code, str(exc), **exc.details)
+        except RedirectConfirmation as exc:
+            return error(403, exc.code, str(exc), redirect=exc.acknowledgement)
+        except SettingError as exc:
+            return error(STATUS.get(exc.code, 400), exc.code, str(exc), field=exc.location,
+                         reason=exc.reason, **failure_explanation(exc))
+        except AgentError as exc:
+            return error(STATUS.get(exc.code, 400), exc.code, str(exc), **failure_explanation(exc))
+
+    async def checked_response(self, request, call_next, authority, request_host, local_host):
         path = request.scope["path"]
         service = request.app.state.service
-        local_host = lan_host(request_host.host)
-        if not local_host or request.method != "GET" or path == "/api/auth/state":
-            # Load access settings once for Host, Origin and cookies on this request.
-            await to_thread.run_sync(service.reload_setup)
         web = service.config.web
         listed = {entry.lower() for entry in web.get("allowed_hosts", [])}
         listed_host = authority.lower() in listed
@@ -166,7 +189,7 @@ class BrowserSecurity(BaseHTTPMiddleware):
         auth = request.app.state.auth
         username = await to_thread.run_sync(auth.identity, token) if token else None
         if path not in PUBLIC and not path.startswith("/static/") and username is None:
-            return error(401, "authentication", "Sign in to continue")
+            return error(401, "authentication", msg("web_session"))
         request.state.username = username
         if request.method != "GET":
             origins = request.headers.getlist("origin")
@@ -176,12 +199,12 @@ class BrowserSecurity(BaseHTTPMiddleware):
             default_port = 443 if origin_scheme == "https" else 80
             if (scheme.lower() != origin_scheme or origin is None or origin.host != request_host.host
                     or (origin.port or default_port) != (request_host.port or default_port)):
-                return error(403, "origin", "Origin is not allowed")
+                return error(403, "origin", msg("web_bad_origin"))
             supplied = request.headers.getlist(CSRF_HEADER)
             expected = session_csrf(token) if username else csrf_cookie(request)
             if (not expected or len(supplied) != 1 or not supplied[0].isascii() or not expected.isascii()
                     or not hmac.compare_digest(supplied[0], expected)):
-                return error(403, "csrf", "Invalid CSRF token")
+                return error(403, "csrf", msg("web_bad_csrf"))
 
         if path == "/api/uploads" and request.method == "POST":
             return await call_next(request)
@@ -190,13 +213,13 @@ class BrowserSecurity(BaseHTTPMiddleware):
         if length is not None:
             try:
                 if int(length) > BODY_LIMIT:
-                    return error(413, "body_too_large", "Request body exceeds 1 MiB")
+                    return error(413, "body_too_large", msg("web_body_limit"))
             except ValueError:
-                return error(400, "invalid_arguments", "Invalid Content-Length")
+                return error(400, "invalid_arguments", msg("web_bad_length"))
         body = bytearray()
         async for chunk in request.stream():
             if len(body) + len(chunk) > BODY_LIMIT:
-                return error(413, "body_too_large", "Request body exceeds 1 MiB")
+                return error(413, "body_too_large", msg("web_body_limit"))
             body.extend(chunk)
         request.state.body = body
         acknowledgements = request.headers.getlist("X-Plan-Impact")
@@ -211,18 +234,18 @@ def arguments(request):
         # Reject unpaired surrogates and non-finite numbers before they reach the application.
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
     except (ValueError, RecursionError) as exc:
-        raise AgentError("invalid_arguments", "Expected valid UTF-8 JSON") from exc
+        raise AgentError("invalid_arguments", msg("web_json_encoding")) from exc
     if not isinstance(value, dict):
-        raise AgentError("invalid_arguments", "Expected a JSON object")
+        raise AgentError("invalid_arguments", msg("web_json_object"))
     return value
 
 
 def auth_fields(request, required, **optional):
     values = {**optional, **arguments(request)}
     if values.keys() != set(required).union(optional):
-        raise AgentError("invalid_arguments", "Missing or unexpected authentication fields")
+        raise AgentError("invalid_arguments", msg("web_auth_fields"))
     if any(type(value) is not type(optional.get(key, "")) for key, value in values.items()):
-        raise AgentError("invalid_arguments", "Invalid authentication field type")
+        raise AgentError("invalid_arguments", msg("web_auth_type"))
     return values
 
 
@@ -247,8 +270,14 @@ def signed_out(request):
     return response
 
 
+def html_language():
+    return "en" if language() == "en" else "zh-CN"
+
+
 async def home(request):
-    return FileResponse(STATIC / "index.html", media_type="text/html")
+    template = (STATIC / "index.html").read_text(encoding="utf-8")
+    preference = request.state.preference
+    return HTMLResponse(template.replace('lang="zh-CN"', f'lang="{html_language()}" data-language="{preference}"'))
 
 
 async def health(request):
@@ -326,11 +355,11 @@ def credentials(request):
     values = arguments(request)
     if kind == "model" and "settings" in values:
         if "expected_revision" not in values or values.keys() - {"settings", "key", "expected_revision", "confirm_redirect"}:
-            raise AgentError("invalid_arguments", "请检查模型设置字段。")
+            raise AgentError("invalid_arguments", msg("model_fields"))
         result = service.use_chat_backend(name, **values)
     elif kind == "model":
         if set(values) != {"key", "expected_revision"} or not isinstance(values["expected_revision"], str):
-            raise AgentError("invalid_arguments", "请重新加载模型设置后再更换密钥。")
+            raise AgentError("invalid_arguments", msg("reload_key"))
         result = service.change_credentials(kind, name, {"key": values["key"]}, expected_revision=values["expected_revision"])
     else:
         revision = values.pop("expected_revision", None)
@@ -341,7 +370,7 @@ def credentials(request):
 def services_add(request):
     body = arguments(request)
     if set(body) != {"kind", "name", "settings", "values"} or not isinstance(body["kind"], str):
-        raise AgentError("invalid_arguments", "请检查服务设置字段。")
+        raise AgentError("invalid_arguments", msg("service_fields"))
     return JSONResponse(request.app.state.service.add_service(**body))
 
 
@@ -357,7 +386,7 @@ def services_save(request):
     body = arguments(request)
     required = {"kind", "name", "settings", "values", "expected_revision"}
     if not required <= body.keys() <= required | {"confirm_redirect"}:
-        raise AgentError("invalid_arguments", "请检查服务设置字段。")
+        raise AgentError("invalid_arguments", msg("service_fields"))
     return JSONResponse(request.app.state.service.save_service_card(**body))
 
 
@@ -369,21 +398,21 @@ def plex_sections_preview(request):
 def models_preview(request):
     values = arguments(request)
     if values.keys() - {"preset", "provider", "url", "key", "name", "expected_revision", "confirm_redirect"}:
-        raise AgentError("invalid_arguments", "未知模型字段。")
+        raise AgentError("invalid_arguments", msg("model_field"))
     return JSONResponse(request.app.state.service.preview_backend_models(**values))
 
 
 def models_test(request):
     body = arguments(request)
     if "model" not in body or body.keys() - {"model", "preset", "url", "key"}:
-        raise AgentError("invalid_arguments", "请检查模型设置字段。")
+        raise AgentError("invalid_arguments", msg("model_fields"))
     return JSONResponse(request.app.state.service.preview_backend_test(**body))
 
 
 def models_add(request):
     values = arguments(request)
     if "model" not in values or values.keys() - {"model", "preset", "provider", "url", "key", "limits", "expected_revision", "use_for_chat"}:
-        raise AgentError("invalid_arguments", "请检查模型设置字段。")
+        raise AgentError("invalid_arguments", msg("model_fields"))
     return JSONResponse(request.app.state.service.add_backend(request.path_params["name"], **values))
 
 
@@ -395,11 +424,11 @@ async def chat_events(request):
     # A reconnect can carry the original query string and a more recent event ID.
     cursor = request.headers.get("last-event-id", request.query_params.get("after", "0"))
     if not re.fullmatch(r"[0-9]+", cursor):
-        raise AgentError("invalid_arguments", "Expected a nonnegative event sequence number")
+        raise AgentError("invalid_arguments", msg("web_event_number"))
     try:
         after = int(cursor)
     except ValueError as exc:
-        raise AgentError("invalid_arguments", "Invalid event sequence number") from exc
+        raise AgentError("invalid_arguments", msg("web_bad_event")) from exc
 
     async def poll(after):
         args = {**request.path_params, "after": after}
@@ -437,10 +466,10 @@ async def invoke(request):
         result = await to_thread.run_sync(request.app.state.service.invoke, name, payload, "web", "web")
         return JSONResponse(result)
     except (TypeError, ValueError, KeyError):
-        return error(400, "invalid_data", "Invalid capability data")
+        return error(400, "invalid_data", msg("web_invalid_data"))
     except OSError:
         log_request_failure(request)
-        return error(500, "io_error", "Capability I/O failed")
+        return error(500, "io_error", msg("web_io_error"))
 
 
 async def http_error(request, exc):

@@ -3,6 +3,9 @@
 # 旧版目标目录规则仅供迁移。新部署在下方媒体库段中配置。
 # destinations = [{ name = "Movies", type = "movie", path = "Movies" }] # 将电影整理到库内的 Movies 目录。
 
+# [ui]
+# language = "auto" # 界面和命令行语言，可选 auto、zh、en。不会更改片名语言。
+
 [web]
 bind = "0.0.0.0" # 在容器网络上接收 Compose 转发的连接。
 allow_insecure_http = true # 允许容器内的 HTTP 监听。
@@ -17,14 +20,14 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # path = "state" # 保存数据库、历史、锁和暂存附件的目录。
 
 # [sources]
-# nas1 = "/srv/storage/nas1/downloads" # 下载源在本容器内的路径，名称自定。
+# downloads = "/data/downloads" # 下载源在本容器内的路径，名称自定。
 
 # [library]
 # libraries = [{ name = "电影", folder = "Movies", type = "movie" }, { name = "电视剧", folder = "TV", type = "tv", plex_section = 2 }]
 # defaults.movie = "电影"
 # defaults.tv = "电视剧"
 # exceptions = []
-# path = "/srv/storage/library" # 媒体库在本容器内的路径。
+# path = "/data/media" # 媒体库在本容器内的路径。
 # language = "zh-CN" # 查询元数据和命名时使用的语言。
 # link_mode = "symlink" # 建库方式，可选 symlink 或 hardlink。
 # seed_nfo = true # 在需要时补写含已核实 TMDB ID 的 NFO。

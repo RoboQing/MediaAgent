@@ -5,6 +5,7 @@ import os
 import stat
 from pathlib import Path
 
+from ..i18n import msg
 from .nfo import seed_nfo
 from ..config.file_service import SNAPSHOT
 from ..errors import AgentError, HardlinkCrossMount
@@ -77,18 +78,18 @@ class Executor:
     def authorize(self, plan, rollback=False):
         self.check_configuration()
         if plan.kind not in {"migration", "organization"}:
-            raise AgentError("invalid_state", "Expected a link plan")
+            raise AgentError("invalid_state", msg("fs_link_plan"))
         self.config.require("migrate_links" if plan.kind == "migration" else "create_links")
-        if rollback and plan.storage != self.config.storage_version:
-            raise AgentError("storage_changed", "Restore the plan's storage configuration before rollback")
-        if not rollback and plan.policy != self.config.policy_version:
-            raise AgentError("policy_changed", "Generate a plan with the current configuration")
+        if rollback and plan.body.storage != self.config.storage_version:
+            raise AgentError("storage_changed", msg("fs_restore_storage"))
+        if not rollback and plan.body.policy != self.config.policy_version:
+            raise AgentError("policy_changed", msg("fs_current_config"))
 
     def check_configuration(self):
         observed = self.store.recall(SNAPSHOT) or {}
         if (self.config.fingerprint and observed.get("path") == str(self.config.filename)
                 and observed.get("execution") != self.config.observed_execution):
-            raise AgentError("configuration_changed", "Reload configuration before executing")
+            raise AgentError("configuration_changed", msg("fs_reload_config"))
 
     def subtitle_preview(self, plan):
         library = self.files.root("library")
@@ -122,13 +123,13 @@ class Executor:
     def check_subtitle_preview(self, plan, expected_digest):
         preview = self.subtitle_preview(plan)
         if expected_digest is not None and expected_digest != preview["digest"]:
-            raise AgentError("target_changed", "Subtitle destinations changed since review")
+            raise AgentError("target_changed", msg("fs_subtitle_destinations"))
         return preview["destinations"]
 
     def copy_subtitles(self, entries, *, plan=None, expected_digest=None):
         self.config.require("copy_subtitles")
         if not isinstance(entries, list) or not 1 <= len(entries) <= 500:
-            raise AgentError("invalid_arguments", "Supply between one and 500 subtitle files")
+            raise AgentError("invalid_arguments", msg("fs_subtitle_count"))
         with self.store.lock():
             self.check_configuration()
             library = self.files.root("library")
@@ -141,21 +142,21 @@ class Executor:
                 extension = entry.get("extension", ".ass")
                 if (not isinstance(content, bytes) or not 1 <= len(content) <= 512 * 1024
                         or extension not in TEXT):
-                    raise AgentError("invalid_arguments", "Invalid subtitle content or language")
+                    raise AgentError("invalid_arguments", msg("fs_subtitle_input"))
                 video = self.files.path(library, entry["video"])
                 if video.suffix.lower() not in VIDEO or not video.is_file():
-                    raise AgentError("invalid_media", f"Video is unavailable: {video}")
+                    raise AgentError("invalid_media", msg("fs_video_unavailable", video=video))
                 if "video_fingerprint" in entry:
                     if fingerprint(video.stat()) != entry["video_fingerprint"]:
-                        raise AgentError("target_changed", f"Subtitle target video changed: {video}")
+                        raise AgentError("target_changed", msg("fs_video_changed", video=video))
                 target = video.with_suffix(f".{language}{extension}")
                 key = str(target).casefold()
                 if key in checked:
-                    raise AgentError("target_conflict", f"Duplicate subtitle target: {target}")
+                    raise AgentError("target_conflict", msg("fs_subtitle_duplicate", target=target))
                 checked[key] = (video, target, content)
                 reviewed = destinations.get(entry.get("target"))
                 if reviewed == "conflict":
-                    raise AgentError("target_conflict", f"Subtitle already exists: {target}")
+                    raise AgentError("target_conflict", msg("fs_subtitle_exists", target=target))
                 if reviewed == "already_present":
                     checked[key] = (video, target, None)
                     counts["already_present"] += 1
@@ -163,7 +164,7 @@ class Executor:
                     relative = target.relative_to(library).as_posix()
                     existing = self.files.file(library, relative)
                     if existing.stat().st_size != len(content) or existing.read_bytes() != content:
-                        raise AgentError("target_conflict", f"Subtitle already exists: {target}")
+                        raise AgentError("target_conflict", msg("fs_subtitle_exists", target=target))
                     checked[key] = (video, target, None)
                     counts["already_present"] += 1
             for video, target, content in checked.values():
@@ -183,21 +184,20 @@ class Executor:
         if isinstance(value, LinkPlan):
             return value
         if value["kind"] not in {"migration", "organization"}:
-            raise AgentError("invalid_state", "Expected a link plan")
+            raise AgentError("invalid_state", msg("fs_link_plan"))
         return LinkPlan.from_record(value)
 
     def operation(self, plan, ordinal, item, create=False):
         try:
             source = self.files.source(item)
         except FileNotFoundError as exc:
-            raise AgentError("source_changed", f"下载目录中找不到原方案的源文件：{item.source}") from exc
+            raise AgentError("source_changed", msg("missing_source", source=item.source)) from exc
         library = self.files.root("library")
         target = self.files.path(library, item.target, create=create)
         desired = Link(source, target, item.mode, source_root=self.config.roots[item.root], library=library)
         if plan.kind == "organization":
             return desired
-        original_mode = item.details.get("previous_mode", "hardlink")
-        original = replace(desired, mode=original_mode, text=item.details.get("previous_link"))
+        original = replace(desired, mode=item.previous_mode or "hardlink", text=item.previous_link)
         return ConvertLink(original, desired, f"{plan.id}-{ordinal}")
 
     def inspect(self, plan, ordinal, item):
@@ -209,7 +209,7 @@ class Executor:
             operation.validate()
         desired = operation.verify()
         if state == "applied" and not desired:
-            raise AgentError("target_changed", f"Applied link changed: {item.target}")
+            raise AgentError("target_changed", msg("fs_applied_changed", target=item.target))
         return operation, desired
 
     @staticmethod
@@ -231,7 +231,7 @@ class Executor:
             return record
         plan = self.link_plan(record)
         mounts = topology.local_mounts()
-        if not mounts or (plan.storage and plan.storage != self.config.storage_version):
+        if not mounts or (plan.body.storage and plan.body.storage != self.config.storage_version):
             return record
         for ordinal, item in enumerate(plan.items):
             if item.mode != "hardlink" or item.root not in self.config.roots or plan.operations.get(ordinal) == "applied":
@@ -249,10 +249,10 @@ class Executor:
     def validate(self, plan, preview=False, full_scan=False, *, listing=None):
         plan = self.link_plan(plan)
         if plan.status in {"rolling_back", "rolled_back"}:
-            raise AgentError("invalid_state", "Plan is already being rolled back")
+            raise AgentError("invalid_state", msg("fs_rolling_back"))
         library = self.files.root("library") if plan.items else None
         if not valid_journal(plan.status, len(plan.items), plan.operations):
-            raise AgentError("target_changed", "Inconsistent link journal")
+            raise AgentError("target_changed", msg("fs_link_journal"))
         for ref in plan.ignored_sources:
             try:
                 path = self.files.file(self.files.root(ref.root), ref.path)
@@ -260,9 +260,9 @@ class Executor:
             except (AgentError, FileNotFoundError) as exc:
                 if isinstance(exc, AgentError) and exc.code != "unsafe_path":
                     raise
-                raise AgentError("source_changed", f"Manually ignored source unavailable: {ref.path}") from exc
+                raise AgentError("source_changed", msg("fs_ignored_missing", path=ref.path)) from exc
             if observed != ref.fingerprint:
-                raise AgentError("source_changed", f"Manually ignored source changed: {ref.path}")
+                raise AgentError("source_changed", msg("fs_ignored_changed", path=ref.path))
         keys = set()
         videos, additions = [], []
         conflicts = {}
@@ -273,7 +273,7 @@ class Executor:
         for ordinal, item in enumerate(plan.items):
             key = item.target.casefold()
             if key in keys:
-                raise AgentError("target_conflict", f"多个文件对应同一个目标，请核对识别结果：{item.target}")
+                raise AgentError("target_conflict", msg("duplicate_target", target=item.target))
             keys.add(key)
             try:
                 operation, desired = self.inspect(plan, ordinal, item)
@@ -285,10 +285,10 @@ class Executor:
                 continue
             if plan.kind == "organization":
                 if plan.operations.get(ordinal) == "preexisting" and not desired:
-                    raise AgentError("target_changed", f"Recorded link changed: {item.target}")
+                    raise AgentError("target_changed", msg("fs_recorded_link", target=item.target))
                 if not desired and (placement := prior.get((item.root, item.source))):
                     if placement.state == "uncertain" and not preview:
-                        raise AgentError("target_changed", f"Cannot verify prior placement: {placement.target}")
+                        raise AgentError("target_changed", msg("fs_verify_placement", target=placement.target))
                     conflicts[item.target] = [placement.target]
                     continue
             try:
@@ -304,52 +304,55 @@ class Executor:
         for key in keys:
             parts = key.split("/")
             if any("/".join(parts[:index]) in keys for index in range(1, len(parts))):
-                raise AgentError("target_conflict", "One target is another target's parent")
+                raise AgentError("target_conflict", msg("fs_nested_targets"))
         for target, paths in validate_additions(library, videos, additions, self.store, full_scan, listing).items():
             conflicts[target.relative_to(library).as_posix()] = sorted(path.relative_to(library).as_posix() for path in paths)
         if conflicts and not preview:
             target, paths = next(iter(conflicts.items()))
-            raise AgentError("duplicate_media", f"{target} conflicts with {', '.join(paths)}")
+            raise AgentError("duplicate_media", msg("fs_conflict", target=target, conflicts=", ".join(paths)))
         return {"id": plan.id, "valid": not conflicts and mount_warning is None, "items": len(keys),
                 "conflicts": conflicts, **({"mount_warning": mount_warning} if mount_warning else {})}
 
     def apply(self, plan_id, automatic=False, *, job_id=None):
         with self.store.lock():
-            record = self.store.plan(plan_id)
-            if record.get("task_policy", {}).get("execution") == "dry_run":
-                raise AgentError("permission_denied", "这是演练整理方案，无法执行建链。")
-            if record.get("blocking_plan"):
-                raise AgentError("plan_changed", "其他整理方案正在处理这些文件，请在原整理方案执行或撤回后重试。")
-            plan = self.link_plan(record)
-            owner = record["executing_job"]
-            if job_id and not (plan.status == "ready" and owner is None or
-                               plan.status == "applying" and owner == job_id):
-                raise AgentError("plan_changed", "整理方案的执行状态已变化，请重新核对。")
-            self.authorize(plan)
-            if automatic and (self.config.mode not in {"managed", "autonomous"}
-                              or plan.kind == "migration"):
-                raise AgentError("permission_denied", "Explicit apply is required")
-            self.validate(plan)
-            self.store.mark(plan_id, "applying", executing_job=job_id)
-            for ordinal, item in enumerate(plan.items):
-                operation, desired = self.inspect(plan, ordinal, item)
-                state = plan.operations.get(ordinal)
-                if desired:
-                    created = state == "applied" or state == "applying" and isinstance(operation, ConvertLink)
-                    self.store.mark(plan_id, "applied" if created else "preexisting", ordinal)
-                    continue
-                if automatic and operation.safety != Safety.CREATE:
-                    raise AgentError("permission_denied", "Explicit apply is required")
-                self.store.mark(plan_id, "applying", ordinal)
-                if isinstance(operation, Link):
-                    operation = self.operation(plan, ordinal, item, create=True)
-                operation.apply()
-                self.files.source(item)
-                if not operation.verify():
-                    raise AgentError("verification_failed", f"Link failed verification: {item.target}")
-                self.store.mark(plan_id, "applied", ordinal)
-            self.seed_identity(record)
-            self.store.mark(plan_id, "applied")
+            return self.apply_locked(plan_id, automatic, job_id=job_id)
+
+    def apply_locked(self, plan_id, automatic=False, *, job_id=None):
+        record = self.store.plan(plan_id)
+        if record.get("task_policy", {}).get("execution") == "dry_run":
+            raise AgentError("permission_denied", msg("dry_plan"))
+        if record.get("blocking_plan"):
+            raise AgentError("plan_changed", msg("other_plan"))
+        plan = self.link_plan(record)
+        owner = plan.executing_job
+        if job_id and not (plan.status == "ready" and owner is None or
+                           plan.status == "applying" and owner == job_id):
+            raise AgentError("plan_changed", msg("execution_changed"))
+        self.authorize(plan)
+        if automatic and (self.config.mode not in {"managed", "autonomous"}
+                          or plan.kind == "migration"):
+            raise AgentError("permission_denied", msg("fs_explicit_apply"))
+        self.validate(plan)
+        self.store.mark(plan_id, "applying", executing_job=job_id)
+        for ordinal, item in enumerate(plan.items):
+            operation, desired = self.inspect(plan, ordinal, item)
+            state = plan.operations.get(ordinal)
+            if desired:
+                created = state == "applied" or state == "applying" and isinstance(operation, ConvertLink)
+                self.store.mark(plan_id, "applied" if created else "preexisting", ordinal)
+                continue
+            if automatic and operation.safety != Safety.CREATE:
+                raise AgentError("permission_denied", msg("fs_explicit_apply"))
+            self.store.mark(plan_id, "applying", ordinal)
+            if isinstance(operation, Link):
+                operation = self.operation(plan, ordinal, item, create=True)
+            operation.apply()
+            self.files.source(item)
+            if not operation.verify():
+                raise AgentError("verification_failed", msg("fs_link_verification", target=item.target))
+            self.store.mark(plan_id, "applied", ordinal)
+        self.seed_identity(record)
+        self.store.mark(plan_id, "applied")
         return self.store.plan(plan_id)
 
     def item_placement(self, item, state, storage):
@@ -419,14 +422,14 @@ class Executor:
         if not entry and state is not None:
             original = operation.original.verify() if conversion else not os.path.lexists(desired.target)
             if not original or state not in {"applying", "reverting"}:
-                raise AgentError("target_changed", f"Cannot roll back changed target: {desired.target}")
+                raise AgentError("target_changed", msg("fs_rollback_target", target=desired.target))
         if conversion:
             recovery = operation.reverse.recovery if entry else operation.recovery
             temporary = self._rollback_entry(library, recovery, "recovery")
             if temporary:
                 entries.append(temporary)
             elif os.path.lexists(recovery.target):
-                raise AgentError("temporary_conflict", f"Unexpected recovery file: {recovery.target}")
+                raise AgentError("temporary_conflict", msg("fs_unexpected_recovery", target=recovery.target))
         return entries
 
     def _rollback_work(self, record, plan, superseded):
@@ -473,11 +476,11 @@ class Executor:
             record = self.store.plan(plan_id)
             plan = self.link_plan(record)
             self.authorize(plan, rollback=True)
-            if job_id is not None and (record["executing_job"] != job_id or
+            if job_id is not None and (plan.executing_job != job_id or
                     self.store.job(job_id)["status"] in {"DRY_RUN", "CANCELLED"}):
-                raise AgentError("invalid_state", "Only the executing job can roll back this plan")
+                raise AgentError("invalid_state", msg("fs_rollback_owner"))
             library = self.files.root("library")
-            changed = AgentError("rollback_changed", "Rollback targets changed. Preview the rollback again.")
+            changed = AgentError("rollback_changed", msg("fs_rollback_changed"))
             if not valid_journal(plan.status, len(plan.items), plan.operations):
                 raise changed
             try:
@@ -497,7 +500,7 @@ class Executor:
             confirmation = f"rollback:confirmed:{plan_id}"
             if resume:
                 if not job_id or plan.kind != "organization" or plan.status not in {"applying", "rolling_back"}:
-                    raise AgentError("plan_changed", "原整理方案的状态已变化，请重新核对。")
+                    raise AgentError("plan_changed", msg("original_changed"))
                 confirmed = self._confirmed_rollback_targets(plan, work, confirmation)
                 if any(confirmed.get(entry["path"]) != entry for entry in targets):
                     raise changed
@@ -517,7 +520,7 @@ class Executor:
             # Check the whole confirmed list before the first mutation, including absent targets.
             for ordinal, state, item, _, entries in work:
                 check(ordinal, state, item, entries)
-            if record["executing_job"] and plan.kind == "organization":
+            if plan.executing_job and plan.kind == "organization":
                 self.store.remember(confirmation, {entry["path"]: entry for entry in targets})
             self.store.mark(plan_id, "rolling_back")
             for ordinal in superseded:

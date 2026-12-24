@@ -4,6 +4,7 @@ import uuid
 
 from ..domain import TaskPolicy
 from ..errors import AgentError
+from ..i18n import msg
 from .store import encode
 
 
@@ -24,7 +25,7 @@ class GoalStore:
             row = db.execute("SELECT id, objective, backend, policy, files, phase, created, detail "
                              "FROM goals WHERE id=?", (identifier,)).fetchone()
         if row is None:
-            raise AgentError("not_found", "Unknown goal")
+            raise AgentError("not_found", msg("fs_unknown_goal"))
         return {**dict(row), "policy": json.loads(row["policy"]), "files": json.loads(row["files"])}
 
     def page(self, limit, offset):

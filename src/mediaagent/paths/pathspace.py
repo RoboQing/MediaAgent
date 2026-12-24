@@ -4,13 +4,14 @@ import os
 import re
 
 from ..errors import AgentError
+from ..i18n import msg
 from .topology import absolute, mount_for
 from .validation import source_relative
 
 
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", value):
-        raise AgentError("invalid_arguments", "Expected a storage, root, or service identifier")
+        raise AgentError("invalid_arguments", msg("fs_identifier"))
     return value
 
 
@@ -26,16 +27,16 @@ def mapped_download_ref(service, saved, relative, roots, mappings):
     for remote, root, subfolder in mappings:
         if saved.is_relative_to(remote):
             if root not in roots:
-                raise AgentError("configuration", "Unknown qBittorrent source root")
+                raise AgentError("configuration", msg("fs_qbit_source"))
             mapped = "/".join((*subfolder, *saved.relative_to(remote).parts, *relative))
             parts(mapped)
             matches.append((len(remote.parts), root, mapped))
     if not matches:
-        raise AgentError("unmapped_download", f"No source mapping for qBittorrent instance: {service.removeprefix('qbit.')}")
+        raise AgentError("unmapped_download", msg("fs_qbit_mapping", instance=service.removeprefix("qbit.")))
     longest = max(row[0] for row in matches)
     chosen = [(root, path) for depth, root, path in matches if depth == longest]
     if len(chosen) != 1:
-        raise AgentError("configuration", "Ambiguous qBittorrent root mapping")
+        raise AgentError("configuration", msg("fs_qbit_ambiguous"))
     return chosen[0]
 
 
@@ -63,11 +64,11 @@ class PathSpace:
     @classmethod
     def declared(cls, rows):
         if not isinstance(rows, list) or len(rows) > 100:
-            raise AgentError("invalid_arguments", "Expected at most 100 paths from trusted mount evidence")
+            raise AgentError("invalid_arguments", msg("fs_mount_count"))
         mounts = []
         for value in rows:
             if not isinstance(value, dict) or set(value) != {"service", "storage", "physical", "visible"}:
-                raise AgentError("invalid_arguments", "Mount evidence requires service, storage, physical and visible")
+                raise AgentError("invalid_arguments", msg("fs_mount_fields"))
             mounts.append(Mount(identifier(value["storage"]), absolute(value["physical"]),
                                 identifier(value["service"]), absolute(value["visible"])))
         return cls(mounts)
@@ -75,41 +76,41 @@ class PathSpace:
     @classmethod
     def configure(cls, value, local):
         if not isinstance(value, dict) or set(value) - {"storages", "roots"}:
-            raise AgentError("configuration", "PathSpace requires storages and roots")
+            raise AgentError("configuration", msg("fs_space_fields"))
         storages = value.get("storages", {})
         roots = value.get("roots", {})
         if not isinstance(storages, dict) or not isinstance(roots, dict) or not storages or "library" not in roots:
-            raise AgentError("configuration", "PathSpace requires a storage and a library root")
+            raise AgentError("configuration", msg("fs_space_root"))
         mounts = []
         bases = {}
         for name, storage in storages.items():
             identifier(name)
             if (not isinstance(storage, dict) or set(storage) - {"physical", "local", "views"}
                     or not isinstance(storage.get("local"), str) or not storage["local"]):
-                raise AgentError("configuration", "Each PathSpace storage needs a physical and local path")
+                raise AgentError("configuration", msg("fs_space_paths"))
             physical, base = absolute(storage.get("physical")), local(storage["local"])
             bases[name] = (base, physical)
             mounts.append(Mount(name, physical, "mediaagent", absolute(str(base))))
             views = storage.get("views", {})
             if not isinstance(views, dict):
-                raise AgentError("configuration", "PathSpace views must be a table")
+                raise AgentError("configuration", msg("fs_space_views"))
             for service, view in views.items():
                 if (identifier(service) == "mediaagent" or not isinstance(view, dict)
                         or set(view) - {"path", "visible"}):
-                    raise AgentError("configuration", "Service views need a visible path and an optional storage-relative path")
+                    raise AgentError("configuration", msg("fs_service_view"))
                 mounts.append(Mount(name, physical.joinpath(*parts(view.get("path", "."))),
                                     service, absolute(view.get("visible"))))
         local_roots, coordinates = {}, {}
         for name, definition in roots.items():
             identifier(name)
             if not isinstance(definition, dict) or set(definition) - {"storage", "path", "marker"}:
-                raise AgentError("configuration", "The root must name a PathSpace storage")
+                raise AgentError("configuration", msg("fs_space_storage"))
             storage_name = identifier(definition.get("storage"))
             if storage_name not in bases:
-                raise AgentError("configuration", "The root must name a PathSpace storage")
+                raise AgentError("configuration", msg("fs_space_storage"))
             marker = definition.get("marker")
             if marker is not None and len(parts(marker)) != 1:
-                raise AgentError("configuration", "The online marker must be a single relative filename")
+                raise AgentError("configuration", msg("fs_marker_filename"))
             base, physical = bases[storage_name]
             relative = parts(definition.get("path", "."))
             local_roots[name] = LocalRoot(base.joinpath(*relative), marker)
@@ -117,7 +118,7 @@ class PathSpace:
         space = cls(mounts, local_roots)
         for name, root in local_roots.items():
             if space._physical("mediaagent", absolute(str(root.path))) != {coordinates[name]}:
-                raise AgentError("configuration", f"PathSpace root {name} overlaps an incompatible local view")
+                raise AgentError("configuration", msg("fs_space_overlap", name=name))
         return space
 
     def _physical(self, service, path):
@@ -137,6 +138,9 @@ class PathSpace:
         locations = self._physical("mediaagent", local)
         return next(iter(locations)) if len(locations) == 1 else None
 
+    def source_views(self, location):
+        return (path for _, path in self._projections([location], "mediaagent"))
+
     def _projections(self, coordinates, target):
         return [(len(mount.physical.parts), mount.visible.joinpath(*physical.relative_to(mount.physical).parts))
                 for storage, physical in coordinates for mount in self.mounts
@@ -150,12 +154,12 @@ class PathSpace:
     def _translate(self, origin, path, target, required=False):
         coordinates = self._physical(origin, path)
         if len(coordinates) > 1:
-            raise AgentError("configuration", f"Path maps to multiple storage locations for {origin}")
+            raise AgentError("configuration", msg("fs_multiple_locations", origin=origin))
         visible = self._preferred(self._projections(coordinates, target))
         if len(visible) > 1:
-            raise AgentError("configuration", f"Multiple {target} paths match the same storage location")
+            raise AgentError("configuration", msg("fs_multiple_paths", target=target))
         if not visible and required:
-            raise AgentError("configuration", f"No {target} view covers this storage location")
+            raise AgentError("configuration", msg("fs_unmapped_storage", target=target))
         return next(iter(visible), None)
 
     def has_view(self, service):
@@ -187,7 +191,7 @@ class PathSpace:
     def download_ref(self, service, save, filename, roots, legacy_mappings=()):
         relative = parts(filename.replace(chr(92), "/"))
         if not relative:
-            raise AgentError("invalid_path", "Expected a torrent file path")
+            raise AgentError("invalid_path", msg("fs_torrent_path"))
         saved = absolute(save)
         if self.has_view(service):
             try:
@@ -195,15 +199,15 @@ class PathSpace:
             except AgentError as exc:
                 if exc.code != "configuration":
                     raise
-                raise AgentError("unmapped_download", "Ambiguous downloader view for this file") from exc
+                raise AgentError("unmapped_download", msg("fs_ambiguous_download")) from exc
             if local is None:
-                raise AgentError("unmapped_download", "No downloader view covers this file")
+                raise AgentError("unmapped_download", msg("fs_missing_download"))
             matches = [(name, absolute(str(root))) for name, root in roots.items()
                        if local.is_relative_to(absolute(str(root)))]
             if len(matches) == 1:
                 name, root = matches[0]
                 return name, "/".join(parts(local.relative_to(root).as_posix()))
-            raise AgentError("unmapped_download", "Downloader file is outside a configured source root")
+            raise AgentError("unmapped_download", msg("fs_outside_source"))
         mappings = ((absolute(row["remote"]), row["source"], parts(row.get("subfolder", ""))) for row in legacy_mappings)
         return mapped_download_ref(service, saved, relative, roots, mappings)
 

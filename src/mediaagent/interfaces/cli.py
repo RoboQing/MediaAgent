@@ -2,6 +2,7 @@ import argparse
 import hmac
 import json
 import os
+import re
 import sched
 import shlex
 import sys
@@ -13,13 +14,19 @@ from getpass import GetPassWarning, getpass
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
+from ..i18n import cli_language, language, settings_catalog, use_language
 from ..domain import VIDEO, JobStatus, TaskPolicy
-from ..errors import AgentError, PlanImpact, settings_catalog
+from ..errors import AgentError, PlanImpact
 from ..app.explanations import HEALTH_MESSAGES, HOST_ACCESS, PROBLEMS, TASK_MESSAGES, explain, field_location, file_title, status_text
 from ..app.configuration import REVIEW, parse_authority
 from ..app.secrets import private_reference
-from ..app.service import REGISTRY, Service, confirm_plan_impact
+from ..app.service import REGISTRY, Service, configured_language, confirm_plan_impact
 from ..app.worker import schedule_rounds
+from .cli_text import MESSAGES, text
+
+
+def label(name, value):
+    return text("label", label=name, value=value)
 
 
 def is_terminal(stream):
@@ -43,38 +50,45 @@ def reviewed_write(args, write, *values, **kwargs):
             token = exc.details["token"]
 
 
+def hidden_input(prompt):
+    if not is_terminal(sys.stdin):
+        raise AgentError("invalid_arguments", text("interactive"))
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", GetPassWarning)
+            return getpass(terminal_text(prompt).replace("\n", r"\n"))
+    except (GetPassWarning, EOFError, OSError):
+        raise AgentError("invalid_arguments", text("unsafe")) from None
+
+
+def credential_prompt(field):
+    return label(settings_catalog()["fieldLabels"][field + "_file"], "")
+
+
 def private_input(service, reference, proposal=None):
     """Resolve eligibility before prompting. Only standalone replacement may target live credentials."""
-    prompt = "Private value: "
+    prompt = text("private")
     if proposal is not None:
         draft = service.invoke("get_setup_proposal", {"proposal_id": proposal}, interface="cli")
         field = reference
         if field not in draft["private_fields"]:
-            raise AgentError("invalid_state", "请核对提案状态和待填写的凭据。")
+            raise AgentError("invalid_state", text("proposal_state"))
         reference = next(item["reference"] for item in draft["credentials"] if item["field"] == field)
-        caption = settings_catalog()["fieldLabels"][field + "_file"]
-        prompt = terminal_text(f"{draft['key']} · {draft['address']} · {caption}：").replace("\n", r"\n")
+        prompt = f"{draft['key']} · {draft['address']} · {credential_prompt(field)}"
     private_reference(reference)
-    if not is_terminal(sys.stdin):
-        raise AgentError("invalid_arguments", "请使用支持隐藏输入的交互终端。")
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", GetPassWarning)
-            value = getpass(prompt)
-    except (GetPassWarning, EOFError, OSError):
-        raise AgentError("invalid_arguments", "无法安全地隐藏输入，已取消录入。") from None
+    value = hidden_input(prompt)
     write = service.provide_credential if proposal is not None else service.replace_private_credential
     write(reference, value)
 
 
 def set_credentials(service, args):
     if sys.stdin is None:
-        raise AgentError("invalid_arguments", "请通过终端或标准输入提供凭据。")
+        raise AgentError("invalid_arguments", text("stdin"))
     fields = service.credential_fields(args.kind, args.field)
     values = {}
     for field in fields:
         if is_terminal(sys.stdin):
-            values[field] = getpass(f"{field}: ")
+            values[field] = hidden_input(credential_prompt(field))
         else:
             values[field] = sys.stdin.readline(8194).rstrip("\r\n")
     return reviewed_write(args, service.change_credentials, args.kind, args.name, values)
@@ -84,10 +98,7 @@ def private_model_command(service, args):
     options = {"preset": args.preset, "url": args.url}
     if args.models_command == "list" and not service.preview_requires_key(**options):
         return service.preview_backend_models(**options)
-    if not is_terminal(sys.stdin):
-        raise AgentError("invalid_arguments", "请在交互终端中输入模型密钥。")
-    key = getpass("模型密钥（本地无密钥服务可留空）: ")
-    options["key"] = key
+    options["key"] = hidden_input(text("model_key"))
     if args.models_command == "list":
         return service.preview_backend_models(**options)
     if args.models_command == "test":
@@ -124,12 +135,10 @@ def web_hosts(service, args):
 def web_reset_password(service):
     from ..app.web_auth import reset_password
 
-    if not is_terminal(sys.stdin):
-        raise AgentError("invalid_arguments", "Password reset requires an interactive terminal")
-    first = getpass("New admin password: ")
-    second = getpass("Confirm new admin password: ")
+    first = hidden_input(text("password"))
+    second = hidden_input(text("confirm_password"))
     if not hmac.compare_digest(first.encode(), second.encode()):
-        raise AgentError("invalid_arguments", "Passwords do not match")
+        raise AgentError("invalid_arguments", text("password_mismatch"))
     reset_password(service, first)
 
 
@@ -191,18 +200,18 @@ def capability_call(args):
             revision, _, endpoint = args.revision.partition(".")
             return "save_plex_libraries", {"sections": {name: section}, "expected_revision": revision, "endpoint": endpoint}
         if args.accept_suggestion and (not args.apply or args.target != "plex"):
-            raise AgentError("invalid_arguments", "--accept-suggestion 需要与 plex --apply 一起使用。")
+            raise AgentError("invalid_arguments", text("accept_usage"))
         if args.folders and (args.apply or args.target == "plex"):
-            raise AgentError("invalid_arguments", "--folders 仅用于查看下载文件夹。")
+            raise AgentError("invalid_arguments", text("folders_usage"))
         if args.target == "plex":
             if args.replace_suspect:
-                raise AgentError("invalid_arguments", "--replace-suspect 仅适用于下载器映射。")
+                raise AgentError("invalid_arguments", text("replace_usage"))
             return "detect_plex_paths", {}
         kind, _, name = args.target.partition(".")
         if kind != "qbittorrent" or not name:
-            raise AgentError("invalid_arguments", "请指定 plex 或 qbittorrent.<实例名>。")
+            raise AgentError("invalid_arguments", text("target_usage"))
         if args.replace_suspect and not args.apply:
-            raise AgentError("invalid_arguments", "--replace-suspect 需要与 --apply 一起使用。")
+            raise AgentError("invalid_arguments", text("replace_apply"))
         return "detect_qbit_mappings", {"instance": name, **({"setup": True} if args.folders else {})}
     if command == "models presets":
         return "model_presets", {}
@@ -235,10 +244,10 @@ def capability_call(args):
             parsed = tomllib.loads("value = " + args.value)
         except tomllib.TOMLDecodeError:
             if not args.value or any(c.isspace() or c in "[]{}=\"'" for c in args.value):
-                raise AgentError("invalid_arguments", "Expected a TOML literal or a bare word") from None
+                raise AgentError("invalid_arguments", text("toml")) from None
             parsed = {"value": args.value}
         if set(parsed) != {"value"}:
-            raise AgentError("invalid_arguments", "Expected one TOML literal")
+            raise AgentError("invalid_arguments", text("toml_single"))
         return "settings_update", {"key": args.key, "value": parsed["value"],
                                    **redirect}
     if command == "config unset":
@@ -307,18 +316,26 @@ def capability_call(args):
         return "skip_scrape", {"job_id": args.job_id}
     if command == "jobs resume":
         mappings = load_json(args.mappings)
+        if args.preview_review:
+            if args.preview or args.approve or args.review_token or not args.plan or not isinstance(mappings, list):
+                raise AgentError("invalid_arguments", text("review_usage"))
+            return "preview_review", {"job_id": args.job_id, "expected_plan_id": args.plan, "mappings": mappings}
+        if args.review_token is not None and (args.preview or not mappings or not args.plan):
+            raise AgentError("invalid_arguments", text("review_submit"))
         if args.preview:
             if args.approve or not args.plan or not isinstance(mappings, list) or len(mappings) != 1:
                 raise AgentError("invalid_arguments", TASK_MESSAGES["previewUsage"])
             return "preview_recognition", {"job_id": args.job_id, "expected_plan_id": args.plan, "mapping": mappings[0]}
         return "resume_task", {"job_id": args.job_id, "mappings": mappings, "approve": args.approve,
+                               **({"review_token": args.review_token} if args.review_token else {}),
+                               **({"expected_execution": "apply"} if args.review_token and args.approve else {}),
                                **({"expected_plan_id": args.plan} if args.plan is not None else {})}
     if command == "jobs approve":
         if args.plan and len(args.plan) != len(args.job_ids):
-            raise AgentError("invalid_arguments", "Repeat --plan once per job, in job order")
+            raise AgentError("invalid_arguments", text("plans_usage"))
         plans = dict(zip(args.job_ids, args.plan or ()))
         if args.plan and any(plans[job] != plan for job, plan in zip(args.job_ids, args.plan)):
-            raise AgentError("invalid_arguments", "A job cannot have two different reviewed plan IDs")
+            raise AgentError("invalid_arguments", text("plans_duplicate"))
         return "approve_jobs", {"job_ids": args.job_ids, **({"expected_plan_ids": plans} if args.plan else {})}
     if command == "jobs confirm":
         return "confirm_recognition", {"job_id": args.job_id, **({"expected_plan_id": args.plan} if args.plan else {}),
@@ -336,9 +353,9 @@ def capability_call(args):
     if command == "call":
         payload = json.loads(args.args)
         if not isinstance(payload, dict):
-            raise AgentError("invalid_arguments", "Capability arguments must be a JSON object")
+            raise AgentError("invalid_arguments", text("json_object"))
         return args.capability, payload
-    raise AgentError("invalid_arguments", f"Unknown command: {command}")
+    raise AgentError("invalid_arguments", text("unknown_command", command=command))
 
 
 # Named subcommands retain the service's v0.1.0 validation errors for these arguments.
@@ -367,7 +384,7 @@ def serve(service, interval, once):
 
 def serve_goals(service, interval):
     if not 0 < interval <= 86400:
-        raise AgentError("invalid_arguments", "Goal worker interval must be in (0, 86400] seconds")
+        raise AgentError("invalid_arguments", text("interval"))
     timer = sched.scheduler()
     schedule_rounds(timer, service, interval, goals=True)
     timer.run()
@@ -375,20 +392,84 @@ def serve_goals(service, interval):
 
 def reviewed_plan(value):
     if not value.strip():
-        raise argparse.ArgumentTypeError("--plan requires a non-empty reviewed plan ID")
+        raise argparse.ArgumentTypeError(text("plan_empty"))
     return value
 
 
-class JsonArgumentParser(argparse.ArgumentParser):
+def argument_error(message):
+    """Translate argparse's own messages without replacing text inside a user's argument."""
+    if language() == "en":
+        return message
+    if message.startswith("argument ") and ": " in message:
+        name, detail = message.removeprefix("argument ").split(": ", 1)
+        return text("argument", name=name, message=argument_error(detail))
+    patterns = (
+        (r"the following arguments are required: (?P<detail>.+)", "required"),
+        (r"one of the arguments (?P<detail>.+) is required", "choose_one"),
+        (r"unrecognized arguments: (?P<detail>.+)", "unknown_argument"),
+        (r"invalid choice: (?P<detail>.+) \(choose from (?P<choices>.+)\)", "invalid_choice"),
+        (r"not allowed with argument (?P<detail>.+)", "conflict"),
+        (r"expected one argument", "value_required"),
+        (r"expected (?P<count>[0-9]+) arguments", "values_required"),
+        (r"expected at least one argument", "at_least_one"),
+        (r"invalid (?P<kind>\w+) value: (?P<detail>.+)", "invalid_value"),
+        (r"ignored explicit argument (?P<detail>.+)", "unexpected"),
+        (r"ambiguous option: (?P<option>.+) could match (?P<choices>.+)", "ambiguous"),
+    )
+    for pattern, key in patterns:
+        if match := re.fullmatch(pattern, message, re.DOTALL):
+            return text(key, **match.groupdict())
+    return message
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._positionals.title = text("positionals")
+        self._optionals.title = text("options")
+        for action in self._actions:
+            if isinstance(action, argparse._HelpAction):
+                action.help = text("help")
+
+    def format_usage(self):
+        return super().format_usage().replace("usage:", text("usage") + ":", 1)
+
+    def format_help(self):
+        return super().format_help().replace("usage:", text("usage") + ":", 1)
+
     def error(self, message):
-        error = {"code": "invalid_arguments", "message": message, "usage": self.format_usage().strip()}
+        self.print_usage(sys.stderr)
+        error = text("parser_error", command=self.prog, error=argument_error(message))
+        self.exit(2, terminal_text(error) + "\n")
+
+
+class JsonArgumentParser(ArgumentParser):
+    def error(self, message):
+        error = {"code": "invalid_arguments", "message": argument_error(message), "usage": self.format_usage().strip()}
         self.exit(2, json.dumps({"error": error}, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
-def build_parser(parser_type=argparse.ArgumentParser):
+def default_config():
+    return os.environ.get("MEDIAAGENT_CONFIG", "config.toml")
+
+
+def invocation_language(arguments):
+    """Select help and error text without initializing a service or creating state."""
+    filename = default_config()
+    for index, arg in enumerate(arguments):
+        if arg == "--":
+            break
+        if arg == "--config" and index + 1 < len(arguments):
+            filename = arguments[index + 1]
+        elif arg.startswith("--config="):
+            filename = arg.partition("=")[2]
+    return cli_language(configured_language(filename))
+
+
+def build_parser(parser_type=ArgumentParser):
     parser = parser_type(prog="mediaagent")
-    parser.add_argument("--confirm-plan-impact", metavar="TOKEN", help="确认本次保存将使已核对的待批准计划失效")
-    parser.add_argument("--config", default=os.environ.get("MEDIAAGENT_CONFIG", "config.toml"))
+    parser.add_argument("--confirm-plan-impact", metavar="TOKEN", help=text("impact_help"))
+    parser.add_argument("--config", default=default_config(), help=text("config_help"))
     commands = parser.add_subparsers(dest="command", required=True)
     for key in ("sync", "tick", "health", "overview"):
         commands.add_parser(key)
@@ -406,7 +487,7 @@ def build_parser(parser_type=argparse.ArgumentParser):
     storage.add_parser("browse").add_argument("path", nargs="?")
     commands.add_parser("mcp").add_argument("--transport", choices=["stdio", "http", "goal-http"], default="stdio")
     web = commands.add_parser("web").add_subparsers(dest="action")
-    web.add_parser("reset-password")
+    web.add_parser("reset-password", description=text("interactive"))
     web.add_parser("hosts")
     for action in ("allow-host", "disallow-host"):
         web.add_parser(action).add_argument("host", metavar="HOST[:PORT]")
@@ -442,7 +523,7 @@ def build_parser(parser_type=argparse.ArgumentParser):
         preview.add_argument("--url")
         if action == "test":
             preview.add_argument("--model")
-    add = models.add_parser("add")
+    add = models.add_parser("add", description=text("interactive"))
     add.add_argument("name")
     add.add_argument("--preset", required=True)
     add.add_argument("--url")
@@ -454,40 +535,40 @@ def build_parser(parser_type=argparse.ArgumentParser):
     usage.add_argument("--until")
     usage.add_argument("--by", choices=["day", "model", "purpose"], default="day")
     services = commands.add_parser("services").add_subparsers(dest="services_command", required=True)
-    services.add_parser("test-scrape").add_argument("--item", help="已整理视频在媒体库中的相对路径")
+    services.add_parser("test-scrape").add_argument("--item", help=text("item_help"))
     tmm_path = services.add_parser("confirm-tmm-path")
     tmm_path.add_argument("--movie")
     tmm_path.add_argument("--tv")
     tmm_path.add_argument("--clear", action="store_true")
     services.add_parser("detect")
     adopt = services.add_parser("adopt-download-folder")
-    adopt.add_argument("path", help="MediaAgent 中的待整理文件夹")
-    adopt.add_argument("--instance", help="已连接的 qBittorrent 名称")
-    adopt.add_argument("--remote", help="qBittorrent 中的保存位置，与 --instance 一起使用")
+    adopt.add_argument("path", help=text("path_help"))
+    adopt.add_argument("--instance", help=text("instance_help"))
+    adopt.add_argument("--remote", help=text("remote_help"))
     detect = services.add_parser("detect-paths")
     detect.add_argument("--sections", action="store_true", help=TASK_MESSAGES["plexListHelp"])
     detect.add_argument("--select", nargs=2, metavar=("LIBRARY", "ID"), help=TASK_MESSAGES["plexSelectHelp"])
     detect.add_argument("--revision", help=TASK_MESSAGES["plexRevisionHelp"])
-    detect.add_argument("--folders", action="store_true", help="同时在可选挂载目录中查找下载文件夹")
+    detect.add_argument("--folders", action="store_true", help=text("folders_help"))
     detect.add_argument("target")
-    detect.add_argument("--apply", action="store_true", help="保存已核对的 Plex 路径或可信且无冲突的下载器映射")
-    detect.add_argument("--accept-suggestion", action="store_true", help="接受按文件夹名称推测的 Plex 建议路径")
-    detect.add_argument("--replace-suspect", action="store_true", help="允许替换可疑映射，或用更长的前缀改变已有文件的解析路径")
-    create = services.add_parser("add")
+    detect.add_argument("--apply", action="store_true", help=text("apply_help"))
+    detect.add_argument("--accept-suggestion", action="store_true", help=text("accept_help"))
+    detect.add_argument("--replace-suspect", action="store_true", help=text("replace_help"))
+    create = services.add_parser("add", description=text("interactive"))
     create.add_argument("kind", choices=["qbittorrent", "tmm", "plex", "tmdb", "resource_source"])
     create.add_argument("name")
     create.add_argument("--url", required=True)
-    create.add_argument("--settings", type=json.loads, default={}, metavar="JSON", help="Additional public settings")
+    create.add_argument("--settings", type=json.loads, default={}, metavar="JSON", help=text("settings_help"))
     credentials = commands.add_parser("credentials").add_subparsers(dest="credentials_command", required=True)
-    change = credentials.add_parser("set")
+    change = credentials.add_parser("set", description=text("credentials_help"))
     change.add_argument("kind")
     change.add_argument("name")
     change.add_argument("--field", action="append")
-    private = commands.add_parser("private-input")
+    private = commands.add_parser("private-input", description=text("interactive"))
     private.add_argument("--proposal", metavar="PROPOSAL_ID")
     private.add_argument("reference", metavar="FIELD_OR_REFERENCE")
-    for name, help_text in (("upload", "Stage a file for inspection"),
-                            ("attach-subtitle", "Deprecated: use mediaagent upload")):
+    for name, help_text in (("upload", text("upload_help")),
+                            ("attach-subtitle", text("deprecated"))):
         upload = commands.add_parser(name, help=help_text, description=help_text)
         upload.add_argument("filename")
         upload.add_argument("--stdin", action="store_true")
@@ -527,8 +608,8 @@ def build_parser(parser_type=argparse.ArgumentParser):
         command.add_argument("plan_id")
         if key == "rollback":
             confirm = command.add_mutually_exclusive_group()
-            confirm.add_argument("--digest", help="Confirm a previously previewed rollback digest")
-            confirm.add_argument("--yes", action="store_true", help="Confirm the current rollback preview")
+            confirm.add_argument("--digest", help=text("digest_help"))
+            confirm.add_argument("--yes", action="store_true", help=text("yes_help"))
         if key == "validate":
             command.add_argument("--full-scan", action="store_true")
     download_files = commands.add_parser("download-files")
@@ -559,24 +640,26 @@ def build_parser(parser_type=argparse.ArgumentParser):
         if key == "list":
             listing.add_argument("--status", choices=list(JobStatus))
     batch = jobs.add_parser("approve")
-    batch.add_argument("--plan", type=reviewed_plan, action="append", help="Reviewed plan ID, once per job in order")
+    batch.add_argument("--plan", type=reviewed_plan, action="append", help=text("plans_help"))
     batch.add_argument("job_ids", nargs="+")
     for key in ("status", "show", "cancel", "resume", "replan", "confirm", "skip-scrape"):
         job = jobs.add_parser(key)
         job.add_argument("job_id")
         if key == "confirm":
-            job.add_argument("--plan", type=reviewed_plan, help="Reviewed version (review_version from jobs show)")
-            job.add_argument("--index", type=int, action="append", help="Confirm only this file index; repeat for more")
+            job.add_argument("--plan", type=reviewed_plan, help=text("revision_help"))
+            job.add_argument("--index", type=int, action="append", help=text("index_help"))
         if key == "replan":
             action = job.add_mutually_exclusive_group()
             action.add_argument("--restore-index", type=int)
-            action.add_argument("--formal", action="store_true", help="Prepare this preview for explicit approval")
+            action.add_argument("--formal", action="store_true", help=text("formal_help"))
             job.add_argument("--plan", type=reviewed_plan)
         if key == "resume":
             job.add_argument("--mappings")
-            job.add_argument("--plan", type=reviewed_plan, help="Reviewed plan ID")
+            job.add_argument("--plan", type=reviewed_plan, help=text("plan_help"))
             job.add_argument("--approve", action="store_true")
             job.add_argument("--preview", action="store_true", help=TASK_MESSAGES["previewUsage"])
+            job.add_argument("--preview-review", action="store_true", help=text("preview_help"))
+            job.add_argument("--review-token", type=reviewed_plan, help=text("token_help"))
     settings = commands.add_parser("config").add_subparsers(dest="config_command", required=True)
     settings.add_parser("show").add_argument("key", nargs="?")
     update = settings.add_parser("set")
@@ -591,18 +674,22 @@ def build_parser(parser_type=argparse.ArgumentParser):
     revert = settings.add_parser("revert")
     revert.add_argument("entry_id")
     for edit in (update, unset, revert):
-        edit.add_argument("--confirm-redirect", metavar="ENDPOINT", action="append", help="允许将现有凭据发送到此生效端点；多个端点请分别指定")
+        edit.add_argument("--confirm-redirect", metavar="ENDPOINT", action="append", help=text("redirect_help"))
     commands.add_parser("audit").add_argument("--limit", type=int, default=100)
     generic = commands.add_parser("call")
     generic.add_argument("capability", choices=REGISTRY.names())
     generic.add_argument("--args", default="{}")
-    parser.add_argument("--json", action="store_true", help="Print the capability result as JSON")
+    parser.add_argument("--json", action="store_true", help=text("json_help"))
     return parser
 
 
 def terminal_text(text):
     """Preserve message lines while displaying terminal control characters as text."""
     return "".join(c if c == "\n" or c.isprintable() else ascii(c)[1:-1] for c in text)
+
+
+def terminal_lines(lines):
+    return "\n".join(terminal_text(line.replace("\n", r"\n")) for line in lines)
 
 
 def format_health(report):
@@ -628,46 +715,47 @@ def format_health(report):
         lines.extend("  " + command for command in row["commands"])
     if report["status"] != "clean":
         lines.extend(["", HEALTH_MESSAGES["recheck"] + "  " + report["recheck"]])
-    return "\n".join(terminal_text(line.replace("\n", r"\n")) for line in lines)
+    return terminal_lines(lines)
 
 
 def format_sessions(action, result):
     if action == "list":
-        return "\n".join(f"{r['id']}  {r['turn_count']:>3}  {r['title']}" for r in result) or "No sessions"
+        lines = (f"{r['id']}  {r['turn_count']:>3}  {r['title']}" for r in result)
+        return terminal_lines(lines) or text("empty_sessions")
     if action == "show":
         lines = [result["id"]]
         for turn in result["turns"]:
             lines.extend([f"> {turn['request']['message']}", turn["reply"] or turn["error"] or turn["status"]])
         if active := result["active"]:
-            lines.append(f"> {active['request']['message']} (running)")
+            lines.append(text("session_running", message=active["request"]["message"]))
         if result["next_before"]:
-            lines.append("Older turns: --before " + result["next_before"])
+            lines.append(text("earlier", cursor=result["next_before"]))
         return "\n".join(terminal_text(line) for line in lines)
     if action == "rename":
-        return f"{result['id']}  {result['title']}"
-    return "Deleted " + result["id"]
+        return terminal_text(f"{result['id']}  {result['title']}")
+    return text("deleted", id=result["id"])
 
 
 def format_explanation(explanation, job_id, args=None):
-    lines = ["发生了什么：" + explanation["what"]]
+    lines = [text("what", what=explanation["what"])]
     if explanation.get("detail"):
         lines.append("  " + explanation["detail"])
     if explanation["causes"]:
-        lines.append("可能的原因：")
+        lines.append(text("causes"))
         lines.extend("  - " + cause for cause in explanation["causes"])
     fix = explanation["fix"]
     if explanation["code"] == "no_recognition_model":
-        fix = f"在 设置 → AI 助手 添加识别用的模型，然后运行 {review_command(args, 'jobs', 'resume', job_id)} 重新识别。"
-    lines.append(TASK_MESSAGES["howToFix"] + "：" + fix)
+        fix = text("missing_model", command=review_command(args, "jobs", "resume", job_id))
+    lines.append(label(TASK_MESSAGES["howToFix"], fix))
     if settings := explanation.get("settings"):
         field = settings.get("field")
-        if breadcrumb := settings.get("breadcrumb"):
-            lines.append("去设置：" + breadcrumb)
-        else:
-            lines.append("去设置：" + (field_location(field)[1] if field else "设置 → " + settings["label"]))
+        location = settings.get("breadcrumb")
+        if not location:
+            location = field_location(field)[1] if field else text("settings_page", page=settings["label"])
+        lines.append(text("settings_link", location=location))
     for key in ("docs", "layout"):
         if docs := explanation.get(key):
-            lines.append(f"参考：{docs['label']} {docs['url']}")
+            lines.append(text("reference", label=docs["label"], url=docs["url"]))
     return lines
 
 
@@ -690,7 +778,7 @@ def review_command(args, *parts):
 
 def format_overview(args, summary):
     command = partial(review_command, args)
-    lines = ["待处理"]
+    lines = [text("pending")]
     for job in summary["pending"]:
         lines.append(format_jobs([job], args))
         if job.get("next_step"):
@@ -698,38 +786,39 @@ def format_overview(args, summary):
         lines.append(command("jobs", "show", job["id"]))
     for row in summary["proposals"]:
         show = command("call", "get_setup_proposal", "--args", json.dumps({"proposal_id": row["id"]}))
-        lines.append(f"配置提案  {row['key']}  {show}")
+        lines.append(text("proposal", key=row["key"], command=show))
     for row in summary["decisions"]:
-        lines.append(f"目标提案  {row['objective']}  " + command("goals", "status", row["goal_id"]))
+        lines.append(text("goal", objective=row["objective"], command=command("goals", "status", row["goal_id"])))
     if summary["remaining"]:
-        lines.append(f"还有 {summary['remaining']} 条待处理事项，请在网页「待确认」中查看。")
+        lines.append(text("remaining", count=summary["remaining"]))
     for row in summary["findings"]:
         location = row["settings"]
         lines.append(f"{row['subject_text']} · {row['title']}  {row['what']}  {location['breadcrumb']} ({location['field']})")
     if len(lines) == 1:
-        lines.append("暂无条目")
-    lines.append("最近完成")
+        lines.append(text("empty"))
+    lines.append(text("recent"))
     for row in summary["recent"]:
         at = datetime.fromtimestamp(row["updated"], timezone.utc).isoformat(timespec="seconds")
-        lines.append(f"整理时间：{at}")
+        lines.append(text("organized_at", at=at))
         lines.extend(work_lines({"work_rows": [row], "id": row["job_id"]}, args))
         lines.append(command("jobs", "show", row["job_id"]))
     if not summary["recent"]:
-        lines.append("暂无条目")
-    lines.extend(["健康检查", summary["health_summary"]])
+        lines.append(text("empty"))
+    lines.extend([text("health"), summary["health_summary"]])
     return terminal_text("\n".join(lines))
 
 
 def format_jobs(rows, args=None):
     lines = []
     for row in rows:
-        lines.append(f"{row['status_text']}  {row['title']}  {row['id']}")
+        title = row["title"].replace("\n", r"\n")
+        lines.append(f"{row['status_text']}  {title}  {row['id']}")
         if problem := row.get("explanation"):
             lines.extend(format_explanation(problem, row["id"], args))
         if note := (row.get("body", {}).get("step_notes") or {}).get("scrape"):
             lines.append(note)
         lines.extend(work_lines(row, args))
-    return "\n".join(map(terminal_text, lines)) or "没有任务"
+    return "\n".join(map(terminal_text, lines)) or text("no_jobs")
 
 
 def format_download_files(args, result):
@@ -767,7 +856,7 @@ def format_download_files(args, result):
         if not work and (skipped := row.get("skip_reason")):
             lines.append("  " + (labels["skipReasons"].get(skipped) or PROBLEMS.get(skipped, ("",))[0]))
         if selection := row.get("selection"):
-            subtitles = "、".join(selection["subtitles"]) or labels["none"]
+            subtitles = text("list_separator").join(selection["subtitles"]) or labels["none"]
             lines.append(f"  {mode(selection['policy'])}  {labels['subtitles']}  {subtitles}")
             lines.append(command("download-files", args.instance, args.torrent_hash,
                                  "--organize", str(row["index"]), "--review-version", selection["review_version"]))
@@ -776,14 +865,14 @@ def format_download_files(args, result):
     if result["jobs"]:
         lines.append(labels["history"])
         lines.extend(f"{job['id']}  {job['status_text']}  {mode(job['policy'])}" for job in result["jobs"])
-    return summary + "\n" + "\n".join(terminal_text(line.replace("\n", r"\n")) for line in lines)
+    return summary + "\n" + terminal_lines(lines)
 
 
 def format_job(job, output, args=None):
     """Plain summary of one job, followed by its JSON record as technical details."""
-    lines = [job["title"], "状态：" + job["status_text"]]
+    lines = [job["title"].replace("\n", r"\n"), text("job_status", status=job["status_text"])]
     if job.get("mode_override") and job["resolved_policy"]["execution"] == "apply" and job["resolved_policy"]["approval"] == "manual":
-        lines.append("本任务单独指定：整理前先审批")
+        lines.append(text("job_manual"))
     if note := (job["body"].get("step_notes") or {}).get("scrape"):
         lines.append(note)
     if job.get("can_skip_scrape"):
@@ -798,20 +887,21 @@ def format_job(job, output, args=None):
                 job["error"] = job["error"].replace(summary, short, 1)
     lines.extend(work_lines(job, args))
     if job["status"] == "NEEDS_INPUT" and job["step"] == "verify":
-        lines.append("重新核验：" + review_command(args, "jobs", "resume", job["id"]))
+        lines.append(text("retry", command=review_command(args, "jobs", "resume", job["id"])))
     details = job.get("error_details") or {}
     if details.get("folders"):
-        lines.append("发给 TMM 的文件夹：")
+        lines.append(text("tmm_folders"))
         lines.extend(details["folders"])
         job = {**job, "error_details": {k: v for k, v in details.items() if k != "folders"}}
-    return "\n".join([*(terminal_text(line) for line in lines), "", "技术详情：", output(job)])
+    return "\n".join([*(terminal_text(line) for line in lines), "", text("technical"), output(job)])
 
 
 def comparison_lines(row):
     messages = settings_catalog()["settingsHistory"]
     for change in row["comparison"]:
-        yield terminal_text(f"  {change['label']}  {messages['before']}：{change['before']}"
-                            f"  {messages['after']}：{change['after']}").replace("\n", r"\n")
+        before = label(messages["before"], change["before"])
+        after = label(messages["after"], change["after"])
+        yield terminal_text(f"  {change['label']}  {before}  {after}").replace("\n", r"\n")
 
 
 def settings_chat(service, args):
@@ -822,7 +912,7 @@ def settings_chat(service, args):
         result["proposal"] = {k: draft[k] for k in ("id", "key", "status", "effect", "test", "review", "address",
                                                     "private_fields", "can_discard", "can_rollback")}
         result["proposal"]["credentials"] = [{"field": c["field"], "provided": c["provided"]} for c in draft["credentials"]]
-    commands = result["commands"] = {}
+    commands = {}
     if args.topic == "guide":
         report = invoke(service, args, "setup_status", {"guide": True})
         review = result.pop("guide_review", None)
@@ -837,30 +927,33 @@ def settings_chat(service, args):
             return review_command(args, "call", "update_guide_state", "--args", json.dumps(payload))
 
         if not invoke(service, args, "get_guide_state", {}):
-            commands["开始引导（新安装会暂缓首次同步）"] = update(values={"inProgress": True}, initialize=True)
+            commands["start_guide"] = update(values={"inProgress": True}, initialize=True)
         if step == 3 and not report.get("storage_error"):
-            for skip, label in ((False, "已核对服务"), (True, "跳过其余服务")):
-                commands[label] = update(values={"skippedServices": skip},
-                                         expected_versions={"serviceVersion": review["guide_versions"]["serviceVersion"]})
+            for skip, key in ((False, "reviewed"), (True, "skip_remaining")):
+                commands[key] = update(values={"skippedServices": skip},
+                                       expected_versions={"serviceVersion": review["guide_versions"]["serviceVersion"]})
         if step == 4:
-            commands["使用当前设置完成引导"] = update(values={"completed": True, "dismissed": True, "inProgress": False},
-                                                    automation={}, expected_versions=review["guide_versions"], settings_revision=review["revision"])
+            commands["finish_guide"] = update(values={"completed": True, "dismissed": True, "inProgress": False},
+                                              automation={}, expected_versions=review["guide_versions"],
+                                              settings_revision=review["revision"])
     focus = ["--field", args.field] if args.field else []
-    commands["继续"] = review_command(args, "chat", "--session", result["session"], "--topic", args.topic,
-                                     *focus, *(["--propose"] if args.propose else []), "继续。")
+    commands["continue"] = review_command(args, "chat", "--session", result["session"], "--topic", args.topic,
+                                          *focus, *(["--propose"] if args.propose else []), text("continue_message"))
+    # Existing JSON clients use the original command labels as keys.
+    result["commands"] = {(MESSAGES[key][0] if args.json else text(key)): command for key, command in commands.items()}
     return result
 
 
 def format_settings_chat(args, result):
-    lines = [result["reply"], "会话 " + result["session"]]
+    lines = [result["reply"], text("session", id=result["session"])]
     if "guide_step" in result:
         step = result["guide_step"]
-        lines.append(f"首次设置第 {step} 步" if step else "首次设置已完成")
+        lines.append(text("setup_step", step=step) if step else text("setup_done"))
         if result.get("review_changed"):
-            lines.append("当前设置与这轮回复不一致，请继续会话，重新核对。")
+            lines.append(text("review_changed"))
     if "proposal" in result:
         lines.append(format_proposal(args, result["proposal"]))
-    lines.extend(f"{label}  {command}" for label, command in result["commands"].items())
+    lines.extend(f"{name}  {command}" for name, command in result["commands"].items())
     return terminal_text("\n".join(lines))
 
 
@@ -879,7 +972,8 @@ def format_proposal(args, result):
             field = item["field"]
             if field in result["private_fields"]:
                 action = REVIEW["edit" if item["provided"] else "enter"]
-                lines.append(f"{action}{settings_catalog()['fieldLabels'][field + '_file']}  " +
+                caption = settings_catalog()["fieldLabels"][field + "_file"]
+                lines.append(label(action, caption) + "  " +
                              review_command(args, "private-input", "--proposal", identifier, field))
         if status == "NEEDS_APPROVAL":
             lines += [REVIEW["save"], REVIEW["approve"] + "  " + command("approve_setup")]
@@ -892,7 +986,7 @@ def format_proposal(args, result):
         lines.append(check["summary"] if isinstance(check, dict) else REVIEW["results"].get(check))
         if status == "APPLIED":
             lines.append(command("get_setup_proposal"))
-    return "\n".join(terminal_text(line).replace("\n", r"\n") for line in lines if line)
+    return terminal_lines(line for line in lines if line)
 
 
 def format_config(result):
@@ -904,20 +998,20 @@ def format_config(result):
             detail = ", ".join(row["keys"]) if row["keys"] else messages["unavailable"]
             lines.append(terminal_text(f"{at}  {row['id']}  {row['source']}  {detail}"))
             lines.extend(comparison_lines(row))
-        return "\n".join(line.replace("\n", r"\n") for line in lines) or "No changes"
+        return "\n".join(line.replace("\n", r"\n") for line in lines) or text("no_changes")
     if "valid" in result:
         error = result["error"]
         lines = [f"{error['path']} ({error['location']}): {error['message']}" if error else "OK"]
-        lines.extend("警告：" + message for message in result.get("warnings", []))
+        lines.extend(text("warning", message=message) for message in result.get("warnings", []))
         for service, check in result["listeners"].items():
             lines.append(f"{service}: {check['status']}" + (" — " + check["message"] if "message" in check else ""))
-        return "\n".join(lines)
+        return terminal_lines(lines)
     if "settings" in result:
         state = result["file"]
-        lines = [state["path"] + (" (writable)" if state["writable"] else " (read-only)")]
+        lines = [text("details", value=state["path"], detail=text("writable" if state["writable"] else "read_only"))]
         if choice := result.get("chat_backend"):
-            sources = {"route": "对话路由", "default": "默认后端", "only_backend": "唯一后端"}
-            lines.append(f"对话模型：{terminal_text(choice['name'])}（{sources[choice['source']]}）" if choice["name"] else "对话模型：待选择")
+            lines.append(text("chat_choice", name=choice["name"], source=text(choice["source"]))
+                         if choice["name"] else text("chat_missing"))
         if state["read_only_reason"]:
             lines.append(state["read_only_reason"])
         if error := state["last_load_error"]:
@@ -929,67 +1023,47 @@ def format_config(result):
             markers = [row["tier"], *(tag for tag in ("default", "locked", "deployment", "restart") if row[tag])]
             value = row["status"] if row["credential"] else json.dumps(row["value"], ensure_ascii=False)
             if "folder_scope_verified" in row:
-                markers.append("已确认" if row["folder_scope_verified"] else "未验证，扫描所有数据源；可用 services confirm-tmm-path 验证")
+                markers.append(text("verified" if row["folder_scope_verified"] else "not_verified"))
             if row.get("section_label"):
                 markers.append(row["section_label"])
             if row.get("override"):
-                markers.append("由 " + row["override"] + " 提供")
+                markers.append(text("supplied", name=row["override"]))
             if "chat_value" in row:
-                markers.append(f'chat default {row["chat_value"]}')
+                markers.append(text("chat_default", value=row["chat_value"]))
             lines.append(f"{key} = {value}  [{', '.join(markers)}]")
-        return "\n".join(lines)
+        return terminal_lines(lines)
     if "notices" in result:
-        return "\n".join([result["id"] + "  " + ", ".join(result["keys"]), *result["notices"]])
+        return terminal_lines([result["id"] + "  " + ", ".join(result["keys"]), *result["notices"]])
     return json.dumps(result, allow_nan=False, ensure_ascii=False)
 
 
-MAPPING_REASONS = {
-    "pathspace": "PathSpace 已接管此实例的路径，映射表不会生效",
-    "conflict": "路径证据有冲突", "low_confidence": "置信度低", "matches_current": "与现有映射一致",
-    "overrides_current": "将改变现有文件的解析路径，需要 --replace-suspect",
-    "current_suspect": "现有映射可能有误，替换需要 --replace-suspect", "mapping_limit": "已达到 32 条映射上限",
-}
-
-
-PLEX_STATUS = {
-    "sensitive_location": "路径未核对。Plex 返回的目录含访问令牌，已排除该路径。",
-    "missing_sections": "路径未核对。请选择可访问的 Plex 媒体库。",
-    "matched": "已用 {count} 个 Plex 已收录的文件确认路径对应关系。每次整理任务都会再次核对 Plex 是否已收录本次整理的文件。",
-    "conflict": "已匹配的文件对应多个 Plex 媒体库根目录，请按示例核对分区挂载。",
-    "not_indexed": "Plex 尚未收录 MediaAgent 整理的文件。请先整理一个条目后重新检测，或手动填写路径。",
-    "no_items": "所选 Plex 媒体库还没有已收录的条目。",
-    "limit": "检测结果不完整，路径未核对。", "no_library": "未核对：请先设置 MediaAgent 媒体库。",
-    "storage_unavailable": "检测结果不完整：无法读取本地媒体库，路径未核对。",
-    "pathspace_incomplete": "路径未核对。PathSpace 的 Plex 视图未覆盖媒体库根目录，请核对挂载配置。",
-    "pathspace": "Plex 路径由 PathSpace 提供，无需设置 visible_root。",
-}
-
-
 def plex_section_label(row):
-    kind = {"show": "剧集", "movie": "电影"}.get(row["type"], row["type"])
-    return f'{row["title"]}（{kind}）' if row["title"] else kind
+    kind = text(row["type"]) if row["type"] in {"show", "movie"} else row["type"]
+    return text("details", value=row["title"], detail=kind) if row["title"] else kind
 
 
 def format_service_detection(report):
-    lines = [f"待整理文件夹 {name} 离线，请重新挂载后再检查。" for name in report["offline_folders"]]
-    labels = {"qbittorrent": "qBittorrent", "plex": "Plex", "tmm": "TMM", "tmdb": "TMDB", "resource_source": "资源源"}
+    lines = [text("offline", name=name) for name in report["offline_folders"]]
+    labels = {"qbittorrent": "qBittorrent", "plex": "Plex", "tmm": "TMM", "tmdb": "TMDB", "resource_source": text("resources")}
     for row in report["services"]:
         title = labels[row["kind"]]
         if row["kind"] == "qbittorrent" and row["configured"]:
             title += " (" + row["name"] + ")"
         status = row["status"]
         if status == "failed":
-            detail = "连接失败 · " + row["message"]
+            detail = text("failed") + " · " + row["message"]
         elif row.get("complete") is False:
-            detail = "检查未完成 · " + row["message"] + "".join(" · " + url for url in row["candidates"])
+            detail = " · ".join([text("incomplete"), row["message"], *row["candidates"]])
         elif status == "found":
-            detail = ("找到了，需要登录" if row["address"] else "请选择服务地址") + " · " + "、".join(row["candidates"])
+            detail = text("login" if row["address"] else "choose_address") + " · " + text("list_separator").join(row["candidates"])
         elif status == "connected":
-            detail = "已连接" + (f' · {row["libraries"]} 个媒体库' if "libraries" in row else "")
+            detail = text("connected")
+            if "libraries" in row:
+                detail += " · " + text("libraries", count=row["libraries"])
         else:
-            detail = "尚未设置" if row["kind"] == "tmdb" else "没找到"
-        lines.append(f"{title}：{detail}")
-    return "\n".join(lines)
+            detail = text("not_configured" if row["kind"] == "tmdb" else "not_found")
+        lines.append(label(title, detail))
+    return terminal_lines(lines)
 
 
 def format_plex_sections(report):
@@ -1013,27 +1087,26 @@ def format_plex_sections(report):
             lines.append(f"  {key} · {plex_section_label(section)} · {locations}")
     lines.extend([TASK_MESSAGES["plexSectionRevision"].format(revision=report["revision"]),
                   TASK_MESSAGES["plexSectionUsage"]])
-    return terminal_text("\n".join(lines))
+    return terminal_lines(lines)
 
 
 def format_plex_report(report):
     lines = [f'{s["id"]} · {plex_section_label(s)}' for s in report["sections"]]
-    lines.append(PLEX_STATUS[report["status"]].format(count=report["matched_files"]))
+    lines.append(text("plex_" + report["status"], count=report["matched_files"]))
     if report.get("reason") == "timeout":
-        lines.append("读取超时，检测结果不完整。")
+        lines.append(text("plex_timeout"))
     for row in report.get("conflicts", []):
-        lines.append(f'{row["visible_root"]}（示例：{row["example"]}）')
+        lines.append(text("plex_example", visible_root=row["visible_root"], example=row["example"]))
     if suggestion := report.get("suggestion"):
-        lines.append(f'建议路径：Plex 看到 {suggestion["visible_root"]} → MediaAgent 看到 {suggestion["library"]}（第一次整理后自动确认）')
-        lines.append("核对后可用 --apply --accept-suggestion 保存。")
+        lines.append(text("plex_suggestion", visible_root=suggestion["visible_root"], library=suggestion["library"]))
+        lines.append(text("plex_apply"))
     elif report.get("reason") == "empty_section":
-        lines.append("没有找到对应的文件夹。请在网页「高级」中手动填写路径。")
+        lines.append(text("plex_empty"))
     if report["visible_root"]:
-        lines.append(("路径相同，无需设置 visible_root" if report["same_path"] else "建议的 visible_root")
-                     + "：" + report["visible_root"])
+        lines.append(text("plex_same" if report["same_path"] else "plex_root", root=report["visible_root"]))
     if "applied" in report:
-        lines.append("已保存。" if report["applied"] else "配置未更改。")
-    return "\n".join(terminal_text(line) for line in [*lines, *report.get("notices", [])])
+        lines.append(text("plex_saved" if report["applied"] else "unchanged"))
+    return terminal_lines([*lines, *report.get("notices", [])])
 
 
 def apply_plex_root(service, args, report):
@@ -1071,7 +1144,7 @@ def annotate_plex_sections(service, args, result):
     except AgentError:
         return
     labels = {row["id"]: plex_section_label(row) for row in sections}
-    field["section_label"] = "、".join(f'{row["name"]} → {labels[str(row["plex_section"])]}'
+    field["section_label"] = text("list_separator").join(f'{row["name"]} → {labels[str(row["plex_section"])]}'
                                       for row in libraries if str(row["plex_section"]) in labels)
 
 
@@ -1122,53 +1195,51 @@ def format_download_folders(report):
             lines.append(f'  {label} · {folder["local"]}')
     if not report["complete"]:
         lines.append(messages["incomplete"])
-    return "\n".join(terminal_text(line.replace("\n", r"\n")) for line in lines) or messages["empty"]
+    return terminal_lines(lines) or messages["empty"]
 
 
 def format_mapping_report(report):
     lines = []
     if report["mode"] == "pathspace":
-        lines.append(MAPPING_REASONS["pathspace"])
+        lines.append(text("mapping_pathspace"))
     if not report["complete"]:
-        lines.append("检测结果不完整。")
+        lines.append(text("mapping_incomplete"))
     if report["unverified_roots"]:
-        lines.append("无法核对的下载源：" + "、".join(report["unverified_roots"]))
+        lines.append(text("unverified_roots", roots=text("list_separator").join(report["unverified_roots"])))
     if report["reason"]:
-        lines.append({
-            "no_completed_torrents": "暂无已完成的种子，请先完成一个下载或手动填写映射。",
-            "unverified_roots": "部分下载源无法核对，暂时无法确定映射。",
-            "no_matches": "在下载源中没有找到匹配的文件，可手动填写映射。",
-            "time_budget": "检测已超时，可重试或手动填写映射。",
-        }[report["reason"]])
-    status = {"missing": "缺少映射", "overrides_current": "将改变现有文件的解析路径", "current_suspect": "现有映射可能有误", "matches_current": "与现有映射一致"}
+        lines.append(text("mapping_" + report["reason"]))
     for row in report["suggestions"]:
-        confidence = "可信" if row["confidence"] == "high" else "低置信度"
-        conflict = " · 路径证据有冲突" if row["conflicts"] else ""
-        lines.append(f'{row["remote"]} → {row["source"]} · {row["matched_files"]} 个文件匹配，其中 {row["qualifying_files"]} 个视频计入置信度 · {confidence} · {status[row["status"]]}{conflict}')
+        status = row["status"]
+        summary = text("mapping_result", remote=row["remote"], source=row["source"],
+                       matched=text("matched", count=row["matched_files"]),
+                       qualifying=text("qualifying", count=row["qualifying_files"]),
+                       confidence=text("high_confidence" if row["confidence"] == "high" else "low_confidence"),
+                       status=text("mapping_matches_current" if status == "matches_current" else "status_" + status))
+        lines.append(summary + (" · " + text("mapping_conflict") if row["conflicts"] else ""))
         lines.append(f'  {row["example"]["qbittorrent"]} → {row["example"]["mediaagent"]}')
     for row in report.get("applied", []):
-        lines.append(f'已保存 {row["remote"]} → {row["source"]}')
+        lines.append(text("mapping_saved", remote=row["remote"], source=row["source"]))
     for row in report.get("skipped", []):
-        lines.append(f'已跳过 {row["remote"]} → {row["source"]}（{MAPPING_REASONS[row["reason"]]}）')
+        lines.append(text("mapping_skipped", remote=row["remote"], source=row["source"], reason=text("mapping_" + row["reason"])))
     lines.extend(report.get("notices", []))
-    return "\n".join(terminal_text(line) for line in lines)
+    return terminal_lines(lines)
 
 
 def format_usage(result):
     dimensions = {"day": ("day",), "model": ("provider", "model"), "purpose": ("purpose",)}[result["group_by"]]
 
     def amount(row):
-        flags = [label for key, label in (("unknown_price", "含未知价格"), ("unknown_tokens", "用量不全")) if row[key]]
-        return f'${row["estimated_cost"]:.6f}' + ("（" + "，".join(flags) + "）" if flags else "")
+        flags = [text(key) for key in ("unknown_price", "unknown_tokens") if row[key]]
+        cost = f'${row["estimated_cost"]:.6f}'
+        return text("details", value=cost, detail=text("list_separator").join(flags)) if flags else cost
 
-    lines = [f'{result["since"]} 至 {result["until"]}（UTC，美元）',
-             "分组  调用  失败  输入 token  输出 token  估算费用"]
+    lines = [text("period", since=result["since"], until=result["until"]), text("group")]
     for row in result["rows"]:
         name = "/".join(row[k] for k in dimensions)
-        tokens = ["未知" if row[k] is None else str(row[k]) for k in ("input_tokens", "output_tokens")]
+        tokens = [text("unknown") if row[k] is None else str(row[k]) for k in ("input_tokens", "output_tokens")]
         lines.append("  ".join((name, str(row["calls"]), str(row["failed_calls"]), *tokens, amount(row))))
-    lines.append(f'合计 {amount(result["total"])}  今日 {amount(result["today"])}  本月 {amount(result["month"])}')
-    return "\n".join(lines)
+    lines.append(text("totals", total=amount(result["total"]), today=amount(result["today"]), month=amount(result["month"])))
+    return terminal_lines(lines)
 
 
 def main(argv=None):
@@ -1181,7 +1252,12 @@ def main(argv=None):
         pair = arguments[index:index + 2]
         del arguments[index:index + 2]
         arguments[:0] = pair
-    parser = build_parser(JsonArgumentParser if "--json" in arguments else argparse.ArgumentParser)
+    with use_language(invocation_language(arguments)):
+        return run_cli(arguments)
+
+
+def run_cli(arguments):
+    parser = build_parser(JsonArgumentParser if "--json" in arguments else ArgumentParser)
     args = parser.parse_args(arguments)
 
     def output(value):
@@ -1216,12 +1292,13 @@ def main(argv=None):
                 if args.json:
                     print(output(result))
                 else:
-                    print(*(result["allowed_hosts"] or [HOST_ACCESS["empty"]]), *result.get("notices", []), sep="\n")
+                    hosts = result["allowed_hosts"] or [HOST_ACCESS["empty"]]
+                    print(terminal_lines([*hosts, *result.get("notices", [])]))
             else:
                 try:
                     from .web.server import run
                 except ImportError as exc:
-                    raise AgentError("missing_dependency", "Install mediaagent[web]") from exc
+                    raise AgentError("missing_dependency", text("web_required")) from exc
                 run(service)
             return 0
         if command == "mcp":
@@ -1233,7 +1310,7 @@ def main(argv=None):
             preview = invoke(service, args, "preview_rollback", payload)
             if args.digest is None and not args.yes:
                 print(output(preview))
-                raise AgentError("rollback_changed", "Confirm the preview with --digest DIGEST or --yes")
+                raise AgentError("rollback_changed", text("rollback"))
             print(output(preview), file=sys.stderr)
             digest = preview["digest"] if args.yes else args.digest
             result = invoke(service, args, name, {**payload, "expected_digest": digest})
@@ -1241,22 +1318,25 @@ def main(argv=None):
             result = settings_chat(service, args)
         elif command == "serve":
             if not 0 < args.interval <= 86400:
-                raise AgentError("invalid_arguments", "Interval must be in (0, 86400] seconds")
+                raise AgentError("invalid_arguments", text("interval"))
             result = serve(service, args.interval, args.once)
         elif command_path(args) in {"models list", "models test"} and args.name and (args.url or getattr(args, "model", None)):
-            raise AgentError("invalid_arguments", "已保存后端使用配置中的地址。")
+            raise AgentError("invalid_arguments", text("backend_address"))
         elif command_path(args) == "models test" and args.preset and not args.model:
-            raise AgentError("invalid_arguments", "请用 --model 指定要测试的模型。")
+            raise AgentError("invalid_arguments", text("model_required"))
         elif command_path(args) == "models add" or command_path(args) in {"models list", "models test"} and args.preset:
             result = private_model_command(service, args)
         elif command_path(args) == "services add":
             interactive = is_terminal(sys.stdin)
-            if not isinstance(args.settings, dict) or not interactive and args.kind != "resource_source":
-                raise AgentError("invalid_arguments", "请提供公开设置对象，并在交互终端中输入凭据。")
+            if not isinstance(args.settings, dict):
+                raise AgentError("invalid_arguments", text("public_settings"))
+            if not interactive and args.kind != "resource_source":
+                raise AgentError("invalid_arguments", text("interactive"))
             fields = service.credential_fields(args.kind) if interactive else ()
-            result = reviewed_write(args, service.add_service, args.kind, args.name, {**args.settings, "url": args.url},
-                                         {field: getpass("token（可留空）: " if args.kind == "resource_source" else f"{field}: ")
-                                          for field in fields})
+            values = {field: hidden_input(text("optional_token") if args.kind == "resource_source"
+                                          else credential_prompt(field)) for field in fields}
+            result = reviewed_write(args, service.add_service, args.kind, args.name,
+                                    {**args.settings, "url": args.url}, values)
         elif command_path(args) == "credentials set":
             result = set_credentials(service, args)
         elif command_path(args) == "goals serve":
@@ -1264,7 +1344,7 @@ def main(argv=None):
         elif command in {"upload", "attach-subtitle"}:
             if command == "attach-subtitle":
                 from ..app.subtitles import stage
-                print("attach-subtitle is deprecated. Use mediaagent upload.", file=sys.stderr)
+                print(text("deprecated"), file=sys.stderr)
             else:
                 from ..app.uploads import stage_upload as stage
             if args.stdin:
@@ -1314,7 +1394,7 @@ def main(argv=None):
         elif command_path(args) == "services detect-paths" and not args.json:
             print(format_plex_report(result) if args.target == "plex" else format_mapping_report(result))
         elif command_path(args) == "services confirm-tmm-path" and not args.json:
-            print("已恢复扫描所有数据源。" if args.clear else "已确认数据源路径。")
+            print(text("scan_all" if args.clear else "source_confirmed"))
             for notice in result.get("notices", []):
                 print(terminal_text(notice))
         elif command_path(args) == "services test-scrape" and not args.json:
@@ -1322,18 +1402,29 @@ def main(argv=None):
             if result.get("status") == "queued" and result.get("owner"):
                 print(terminal_text(TASK_MESSAGES["cliQueuedTask"].format(job_id=result["owner"])))
             if "folder" in result:
-                print(terminal_text("提交的文件夹：" + result["folder"]))
-        elif command_path(args) == "jobs resume" and args.preview and not args.json:
-            lines = [file_title(result["identity"], ""), TASK_MESSAGES["previewOnly"]]
+                print(terminal_text(text("submitted", folder=result["folder"])))
+        elif command_path(args) == "jobs resume" and (args.preview or args.preview_review) and not args.json:
+            lines = [TASK_MESSAGES["previewOnly"]]
+            if "identity" in result:
+                lines.insert(0, file_title(result["identity"], ""))
+            if args.preview_review:
+                for item in result["skipped_items"] + result["skipped_sources"]:
+                    lines.append(text("skip", source=f"{item['root']}/{item.get('source') or item['path']}"))
+                for item in result["deferred_sources"]:
+                    lines.append(text("deferred", source=f"{item['root']}/{item['path']}"))
+                if not result["conflicts"] and "mount_warning" not in result:
+                    if not result["valid"]:
+                        lines.append(text("invalid_plan"))
+                    lines.append(f"--review-token {result['review_token']}")
             for item in result["items"]:
                 lines.append(f"{item['root']}/{item['source']} → {item['target']}")
             for missing in result["unavailable"]:
                 warning = missing["explanation"]
                 lines.append(f"{missing['root']}/{missing['path']}  {warning['what']} {warning['fix']}")
             for paths in result["conflicts"].values():
-                lines.append(TASK_MESSAGES["previewConflict"] + "、".join(paths))
+                lines.append(TASK_MESSAGES["previewConflict"] + text("list_separator").join(paths))
             if result["ambiguous_existing_works"]:
-                lines.append(TASK_MESSAGES["previewFolders"] + "、".join(result["ambiguous_existing_works"]))
+                lines.append(TASK_MESSAGES["previewFolders"] + text("list_separator").join(result["ambiguous_existing_works"]))
             if warning := result.get("mount_explanation"):
                 lines.extend(format_explanation(warning, args.job_id, args))
             print(terminal_text("\n".join(lines)))
@@ -1365,7 +1456,7 @@ def main(argv=None):
             for row in result:
                 at = datetime.fromtimestamp(row["at"], timezone.utc).isoformat(timespec="seconds")
                 lines.append(terminal_text(f"{at}  {row['interface'] or '-'}  {row['action']}  {row['subject'] or '-'}"))
-            print("\n".join(lines) or "No audit events")
+            print("\n".join(lines) or text("no_audit"))
         elif command == "sessions" and not args.json:
             print(format_sessions(args.session_command, result))
         else:
@@ -1381,8 +1472,12 @@ def main(argv=None):
                  "retry": messages["retry"].format(**exc.details), "jobs": messages["jobs"]}
     except AgentError as exc:
         error = {"code": exc.code, "message": str(exc)}
+    except json.JSONDecodeError as exc:
+        error = {"code": "invalid_data", "message": text("invalid_json", line=exc.lineno, column=exc.colno)}
     except (TypeError, ValueError, KeyError, ParseError) as exc:
         error = {"code": "invalid_data", "message": str(exc)}
+    except FileNotFoundError as exc:
+        error = {"code": "io_error", "message": text("missing_file", path=exc.filename) if exc.filename else str(exc)}
     except OSError as exc:
         error = {"code": "io_error", "message": str(exc)}
     except KeyboardInterrupt:

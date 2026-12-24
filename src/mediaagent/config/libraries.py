@@ -2,12 +2,13 @@
 
 from copy import deepcopy
 
+from ..i18n import CatalogSection
 from .catalog import LIBRARY_MESSAGES
 from ..domain import valid_section_id
 from ..errors import AgentError, SettingError
 from ..paths.validation import relative
 
-TYPES = {"movie": "电影", "tv": "剧集"}
+TYPES = CatalogSection("libraryTypes")
 PLEX_TYPES = {"movie": "movie", "tv": "show"}
 
 

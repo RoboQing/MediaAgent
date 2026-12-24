@@ -12,6 +12,7 @@ dist/
 # Local configuration, credentials and runtime state
 config.toml
 state/
+/data/
 .env
 .env.*
 *.env

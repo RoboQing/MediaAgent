@@ -3,6 +3,7 @@
 from itertools import islice
 from pathlib import Path
 from xml.etree import ElementTree
+from ...i18n import msg
 from ...errors import AgentError, settings_catalog
 from ...domain import VIDEO, valid_section_id
 from ...paths.pathspace import PathSpace
@@ -89,9 +90,9 @@ class Plex:
         try:
             root = ElementTree.fromstring(payload)
         except ElementTree.ParseError:
-            raise AgentError("remote_error", "Plex 返回的媒体库数据无效。") from None
+            raise AgentError("remote_error", msg("plex_libraries_invalid")) from None
         if root.tag != "MediaContainer":
-            raise AgentError("remote_error", "Plex 返回的媒体库数据无效。")
+            raise AgentError("remote_error", msg("plex_libraries_invalid"))
         return root
 
     def _index_pages(self, kind, section):
@@ -103,14 +104,14 @@ class Plex:
             videos = list(islice(root.iterfind("Video"), 101))
             total = root.get("totalSize")
             if total is not None and (not total.isascii() or not total.isdigit() or len(total) > 12):
-                raise AgentError("remote_error", "Plex 返回的分页信息无效。")
+                raise AgentError("remote_error", msg("plex_paging"))
             if len(videos) > 100:
                 yield videos[:100], False
                 return
             offset += len(videos)
             last = offset >= int(total) if total is not None else len(videos) < 100
             if not videos and not last:
-                raise AgentError("remote_error", "Plex 返回的分页信息无效。")
+                raise AgentError("remote_error", msg("plex_paging"))
             yield videos, last
             if last:
                 return

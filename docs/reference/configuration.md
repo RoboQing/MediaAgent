@@ -1,5 +1,7 @@
 # 配置参考
 
+[English](configuration.en.md) · [用户手册](../README.md)
+
 MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`、环境变量 `MEDIAAGENT_CONFIG`，再到当前目录的 `config.toml`。Compose 将主机的 `./config` 目录挂载到 `/config/settings`，镜像读取 `/config/settings/config.toml`。为兼容已有部署，镜像默认位置的相对存储路径仍从 `/config` 解析；自定义配置路径则从文件所在目录解析。
 
 用 `mediaagent config show [键] --json` 查看生效值、权限、锁定标记和文件状态，凭据只显示来源状态和更新时间。普通设置用 `config set` 或 `config unset` 保存。设置服务在同一把锁内验证、保留原有注释和排版并原子替换文件。配置提案通过原有的验证与批准流程写入此文件。
@@ -30,9 +32,9 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | `confirm` | 网页需重新输入管理员密码，CLI 可用 `config set` 修改并显示敏感设置提示 |
 | `propose_only` | 先提交提案，再由管理员批准 |
 
-`permissions.migrate_links`、`permissions.submit_downloads`、`permissions.auto_execute_tasks` 和可编辑的凭据引用属于 `confirm` 层。网页录入凭据、修改这些键、批准相关提案或撤回变更时，都需要当前会话在最近五分钟内验证过管理员密码。退出登录、会话到期、修改或重置密码会使验证失效。聊天和 MCP 只能提出敏感变更。网页通过验证并更换凭据或撤回本集成的凭据更换、提案历史来恢复引用。通用设置接口禁止编辑凭据引用。远程接口锁定某个实例的任一凭据来源时，会锁定该实例的全部凭据字段及来源；本地 CLI 提案仅检查直接修改的锁定键。
+`permissions.migrate_links`、`permissions.submit_downloads`、`permissions.auto_execute_tasks`、`anidb.enabled` 和可编辑的凭据引用属于 `confirm` 层。网页录入凭据、修改这些键、批准相关提案或撤回变更时，都需要当前会话在最近五分钟内验证过管理员密码。退出登录、会话到期、修改或重置密码会使验证失效。聊天和 MCP 只能提出敏感变更。网页通过验证并更换凭据或撤回本集成的凭据更换、提案历史来恢复引用。通用设置接口禁止编辑凭据引用。远程接口锁定某个实例的任一凭据来源时，会锁定该实例的全部凭据字段及来源；本地 CLI 提案仅检查直接修改的锁定键。
 
-已有 qBittorrent、HTTP 模式的 TMM、Plex、TMDB 和资源源 可验证并更换凭据。例如 `mediaagent credentials set qbittorrent nas1 --field password` 只更换密码，保留用户名来源。单实例服务的实例名为 `default`。服务先把新值写入专用的 0600 文件，验证成功后一次更新引用并移除已替换的 `*_env`。验证失败时清理本次创建的文件。旧文件保留，相关设置仍与历史记录一致时可用 `config revert ID` 恢复。私密提案录入和高级 CLI 的 `private-input` 仍可用。私密目录中的凭据引用只允许单个普通文件名，符号链接无效。
+已有 qBittorrent、HTTP 模式的 TMM、Plex、TMDB 和资源服务可验证并更换凭据。例如 `mediaagent credentials set qbittorrent nas1 --field password` 只更换密码，保留用户名来源。单实例服务的实例名为 `default`。服务先把新值写入专用的 0600 文件，验证成功后一次更新引用并移除已替换的 `*_env`。验证失败时清理本次创建的文件。旧文件保留，相关设置仍与历史记录一致时可用 `config revert ID` 恢复。私密提案录入和高级 CLI 的 `private-input` 仍可用。私密目录中的凭据引用只允许单个普通文件名，符号链接无效。
 
 中断恢复只在原私密卷上核对日志，保留候选文件和临时副本。`settings_show` 和 `setup_status` 的 `abandoned_references` 列出已放弃的引用名，`unresolved_references` 列出等待原卷的引用名。私密录入在 SQLite 提交后即成功；若旧值副本暂时无法删除，`pending_backup_cleanup` 会列出相关引用，下次成功写入私密值时重试。
 
@@ -59,6 +61,16 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 
 源、媒体库和状态目录不能相同或互相包含。
 
+## `[ui]`
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `language` | `"auto"` | 网页和命令行共用的界面语言。可选 `auto`、`zh`（中文）、`en`（英文） |
+
+默认自动选择。网页在浏览器的 `Accept-Language` 中按优先级选择支持的语言。命令行依次取 `LC_ALL`、`LC_MESSAGES`、`LANG` 中首个非空值，例如 `en_US.UTF-8`。在容器内运行时以容器环境为准。没有匹配语言时显示中文。
+
+要固定语言，到「设置 → 系统 → 界面语言」选择并保存，或运行 `mediaagent config set ui.language en`。用 `mediaagent config show ui.language` 查看当前选项，`mediaagent config unset ui.language` 恢复自动选择。只改界面语言不会修改 `library.language`、`tmdb.language`、文件名、已保存的对话和待审阅方案。脚本应读取 `--json` 的字段和错误码，供人阅读的说明会随语言变化。
+
 ## `[library]`
 
 | 键 | 默认 | 说明 |
@@ -73,6 +85,18 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `verify` | `"auto"` | 规则识别结果何时交给模型复核：`auto`、`always` 或 `never`。见 [识别与核验](../concepts/recognition.md) |
+
+## `[anidb]`
+
+需要核对难以识别的动画时，可选择启用 AniDB。调用 `probe_source_media` 并设置 `include_anidb` 时，每次只能指定一个已授权的源视频。查询会在本地读取视频，向 AniDB 提交文件大小和哈希，用返回的发行版和分集标题辅助核对 TMDB 季集。需要 AniDB 账户和个人 UDP API 密钥。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `false` | 允许按需查询 AniDB，开启时需要确认 |
+| `local_port` | `19001` | 客户端绑定的本地 UDP 端口，范围为 1025 至 65535 |
+| `username_env` / `username_file` | — | AniDB 用户名引用 |
+| `password_env` / `password_file` | — | AniDB 密码引用 |
+| `api_key_env` / `api_key_file` | — | 个人 UDP API 密钥引用 |
 
 ## `[state]`
 
@@ -91,7 +115,7 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 | `locked` | `[]` | TOML 键路径列表，如 `["permissions.migrate_links"]`。网页和提案不可改动这些键；操作员 CLI 修改可直接保存的锁定键时会提示 |
 | `tls_certificate`、`tls_key` | 无 | 服务直接提供 HTTPS 时成对设置，使用容器内可读的证书和私钥路径 |
 
-启用 Compose profile、首次登录和远程访问见 [WebUI 入门](../getting-started/webui.md)。
+网页启动、首次登录和远程访问见 [WebUI 入门](../getting-started/webui.md)。
 
 ## `[uploads]`
 
@@ -160,7 +184,7 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 
 ## 命名媒体库
 
-一个媒体库目录可以包含多个电影库和剧集库。名称用于引用，文件夹是媒体库目录下的相对路径。每种内容类型至少需要一个媒体库。省略默认选择时，使用列表中该类型的第一项。
+一个媒体库目录可以包含多个电影库和剧集库。用 `library.libraries` 列出各库，`library.defaults.movie` 和 `library.defaults.tv` 指定默认库，`library.exceptions` 保存例外。名称用于引用，文件夹是媒体库目录下的相对路径。每种内容类型至少需要一个媒体库。省略默认选择时，使用列表中该类型的第一项。
 
 ```toml
 [library]
@@ -176,7 +200,7 @@ exceptions = [{ library = "动画", type = "tv", tmdb_id = 19 }]
 
 例外最多 64 条，从上到下使用第一条匹配项。可按作品编号和下载目录标识匹配。类型来自目标媒体库。Plex 按文件夹路径匹配分区，未匹配时可在库上填写正整数分区编号 `plex_section`。
 
-旧配置在读取时沿用原目录，首次写入设置时将电影与剧集默认库、已有去向和 Plex 分区转换为媒体库设置。如果旧规则没有指定内容类型，或电影和剧集共用同一目标文件夹，原规则列表会以只读方式保留。保存媒体库布局后，仍先按原顺序匹配这些规则，再使用新布局。迁移不修改已有影片、字幕、海报和 NFO。
+旧配置中的 `destinations` 在读取时沿用原目录，首次写入设置时将电影与剧集默认库、已有去向和 Plex 分区转换为媒体库设置。如果旧规则没有指定内容类型，或电影和剧集共用同一目标文件夹，原规则列表会以只读方式保留。保存媒体库布局后，仍先按原顺序匹配这些规则，再使用新布局。迁移不修改已有影片、字幕、海报和 NFO。
 
 ## `[qbittorrent.实例名]`
 
@@ -206,6 +230,7 @@ HTTP 方式（推荐，TMM v5.3.5 或更高）：
 | `key_env` / `key_file` | — | API 密钥 |
 | `visible_root` | — | TMM 看到的媒体库根路径（可为 UNC 路径） |
 | `request_timeout` | `20` | 请求超时（秒） |
+| `pending_wait_minutes` | `10` | 等待刮削资料的最长时间（分钟），须为正整数 |
 
 命令行方式（未设置 `url` 和 `url_env` 时）：
 
@@ -264,9 +289,11 @@ mediaagent credentials set model main
 
 新增后端时，服务为密钥创建独立文件，配置和历史只保存引用。测试失败会清理本次候选文件。网页新增使用 `POST /api/models/add/{name}`，正文包含 `preset` 或 `provider`、`model`、`key`，可选 `url` 和 `limits`。临时模型列表使用 `POST /api/models/list`，同样接受预设或接口、地址和密钥。两个端点都要求登录、CSRF 令牌及近期密码确认。换密钥使用 `POST /api/credentials/model/{name}`，正文包含 `key` 和页面的 `expected_revision`。若配置已发生变化，服务会在连接测试前拒绝本次更换。「测试并使用」新增时还会传入 `use_for_chat: true` 和页面的 `expected_revision`。选择已有后端时向同一凭据更新端点提交 `settings`（只含改动的 `url`、`model`、`preset`）、`expected_revision` 和可选的新密钥。后端验证候选配置后，在同一次写入中选择对话路由。
 
-已绑定密钥的后端修改接口、地址或模型时会重新测试。网页重定向密钥前需核对并允许发送至显示的端点并确认密码，CLI 必须显式传入 `--confirm-redirect ENDPOINT`。连接结果的 `code` 为 `ok`、`auth_failed`、`model_not_found`、`no_tool_call`（模型直接回答）、`no_tool_support`、`unreachable` 或 `invalid_response`，`message` 为中文说明。配置中的路由和备用名称必须存在。路由更新在下一次调用时生效。
+已绑定密钥的后端修改接口、地址或模型时会重新测试。网页重定向密钥前需核对并允许发送至显示的端点并确认密码，CLI 必须显式传入 `--confirm-redirect ENDPOINT`。连接结果的 `code` 为 `ok`、`auth_failed`、`model_not_found`、`no_tool_call`（模型直接回答）、`no_tool_support`、`unreachable` 或 `invalid_response`，`message` 按界面语言显示说明。配置中的路由和备用名称必须存在。路由更新在下一次调用时生效。
 
 ## 模型用量与单价
+
+`[pricing]` 中的 `fetch` 默认为 `true`。在 `pricing.overrides` 中按提供商和模型保存覆盖单价。
 
 `mediaagent usage --by model` 按提供商和模型汇总，`--by purpose` 区分聊天、识别和复核。日期按 UTC 计算，起止日都计入。最近 180 天保留逐请求明细。读取或记录用量时，每个 UTC 日最多归档一次，较早的请求按日汇总。每轮请求单独计数，包括失败和未报告 token 的请求。汇总的 `input_tokens` 包含缓存读写，另列 `cache_read_tokens`、`cache_creation_tokens`。某列全部缺失时返回 `null`。`estimated_cost` 是有价格和用量部分的美元小计，`unknown_price` 和 `unknown_tokens` 表示有遗漏。「首页」可从 `usage_summary` 的 `today` 和 `month` 读取对应汇总。
 
@@ -355,6 +382,7 @@ cache_read = 0.03
 |---|---|
 | `MEDIAAGENT_CONFIG` | 配置文件路径 |
 | `MEDIAAGENT_SECRET_DIR` | 凭据文件目录 |
+| `MEDIAAGENT_STORAGE` | Compose 挂载到 `/data` 的宿主机目录，其中包含 `downloads` 和 `media` |
 | `MEDIAAGENT_UID`、`MEDIAAGENT_GID` | Compose 中容器的运行用户，默认 1000 |
 | `PYTHON_IMAGE` | 从源码构建时使用的 Python 基础镜像 |
 | `MEDIAAGENT_DSH_RUNNER_KEY`、`MEDIAAGENT_CODEX_RUNNER_KEY`、`MEDIAAGENT_CLAUDE_RUNNER_KEY` | 各 harness 的 runner 密钥 |

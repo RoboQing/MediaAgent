@@ -43,7 +43,7 @@ export function Info({ label, text }) {
 }
 
 export function PlanInfo() {
-  return html`<${Info} label="整理方案说明" text="整理方案：要把哪些文件、以什么名字、放到媒体库的哪里。" />`;
+  return html`<${Info} label=${t('planLabel')} text=${t('planHelp')} />`;
 }
 
 export function Brand() {

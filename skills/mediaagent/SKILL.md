@@ -1,10 +1,12 @@
 ---
 name: mediaagent
-description: Inspect, identify, and plan media library work through MediaAgent capabilities.
+description: 用 MediaAgent 查询媒体库、识别影片并制订整理方案。
 ---
 
-Use MCP tools or the equivalent MediaAgent CLI to inspect a source, submit a durable goal, and review its plan. Use `mediaagent call --help` for the CLI capability list.
+[English](SKILL.en.md) · [用户手册](../../docs/README.md)
 
-Confirm movie titles and years with TMDB. For series, verify season and episode numbering. Check release groups' absolute numbering against the intended season. Specials, OVA, and opening or ending clips need independent evidence. Mark unneeded clips as ignored only when supported by the requested goal. Keep subtitles associated with the corresponding release and preserve language tags.
+用 MCP 工具或对应的 MediaAgent 命令检查源目录、提交可持续跟进的目标并审阅方案。运行 `mediaagent call --help` 查看可用能力。
 
-Review unresolved indices and target collisions in the plan. For migration, preserve existing paths and inspect skipped items. Use verified job status, NFO identity, and Plex path results to report completion.
+用 TMDB 核对电影片名和年份。剧集要核对季号和集号。发布组使用连续编号时，确认它对应哪一季。特别篇、OVA、片头和片尾片段都需要单独的识别依据。只有本次目标明确允许时，才把不需要的片段标为跳过。字幕应与对应的视频版本配对，并保留语言标签。
+
+审阅方案中未决的文件序号和目标冲突。迁移时保留已有路径，核对跳过项。汇报完成情况时，以核实过的任务状态、NFO 中的作品身份和 Plex 收录路径为准。

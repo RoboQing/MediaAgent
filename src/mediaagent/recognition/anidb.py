@@ -8,6 +8,7 @@ import threading
 import time
 
 from ..errors import AgentError
+from ..i18n import msg
 from ..integrations.http import secret
 from ..library.files import fingerprint
 
@@ -22,14 +23,14 @@ def ed2k(path, expected):
     aggregate = MD4.new()
     with path.open("rb") as handle:
         if fingerprint(os.fstat(handle.fileno())) != expected:
-            raise AgentError("source_changed", "Source changed before hashing")
+            raise AgentError("source_changed", msg("provider_before_hash"))
         count = 0
         while block := handle.read(BLOCK):
             digest = MD4.new(block).digest()
             aggregate.update(digest)
             count += 1
         if fingerprint(os.fstat(handle.fileno())) != expected or fingerprint(path.lstat()) != expected:
-            raise AgentError("source_changed", "Source changed while hashing")
+            raise AgentError("source_changed", msg("provider_during_hash"))
     if count == 0:
         return [MD4.new().hexdigest()]
     primary = digest.hex() if count == 1 else aggregate.hexdigest()
@@ -92,7 +93,7 @@ class Client:
             packet = self.cipher.encrypt(pad(packet, 16))
         wait = self.next_packet - time.monotonic()
         if wait > 5:
-            raise AgentError("remote_unavailable", "AniDB is cooling down")
+            raise AgentError("remote_unavailable", msg("provider_anidb_wait"))
         if wait > 0:
             time.sleep(wait)
         self.next_packet = time.monotonic() + 4.1
@@ -106,7 +107,7 @@ class Client:
         code = int(header[:3])
         if code >= 500 or code in (394, 309):
             self.next_packet = time.monotonic() + (86400 if code in (504, 555) else 1800)
-            raise AgentError("remote_unavailable", f"AniDB returned {code}")
+            raise AgentError("remote_unavailable", msg("provider_anidb_status", code=code))
         return code, header[4:].split()[0], lines
 
     def lookup(self, credentials, port, size, digest):
@@ -146,7 +147,7 @@ class Client:
             except (ValueError, OSError, IndexError):
                 self.reset()
                 self.next_packet = max(self.next_packet, time.monotonic() + 60)
-                raise AgentError("remote_unavailable", "AniDB lookup unavailable") from None
+                raise AgentError("remote_unavailable", msg("provider_anidb_unavailable")) from None
 
 
 _client = Client()

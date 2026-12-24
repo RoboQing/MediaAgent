@@ -14,13 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkdtemp
 
-from ..config.catalog import SETTINGS_CATALOG
+from ..i18n import CatalogSection, language, msg
 from ..config.libraries import PLEX_TYPES, owner_for, requires_legacy_routing
 from .explanations import TASK_MESSAGES, explain
-from .inspection import PLEX_INDEX_MATCH, accepts_plex_root, plex_mapped, plex_projection, section_roots
+from .plex_paths import PLEX_INDEX_MATCH, accepts_plex_root, plex_mapped, plex_projection, section_roots
 from ..paths.topology import absolute
 from ..jobs.job_steps import policy_changed
-from ..domain import LinkItem, VIDEO
+from ..domain import ConversionBody, LinkItem, VIDEO
 from ..paths.directories import open_directory
 from ..paths.validation import relative
 from ..integrations import ScrapeTarget
@@ -36,8 +36,7 @@ TMM_SETTLE_SECONDS = 15
 TMM_SUBMISSIONS = 3
 TMM_TEST_SECONDS = 30
 TMM_POLL_SECONDS = 0.5
-TMM_TEST_MESSAGES = SETTINGS_CATALOG["scrapeTestMessages"]
-TMM_PATH_MESSAGE = TASK_MESSAGES["tmmFailure"]
+TMM_TEST_MESSAGES = CatalogSection("scrapeTestMessages")
 
 
 @dataclass
@@ -79,7 +78,7 @@ def has_existing_nfo(folder, record, seed_path=None):
 def time_left(deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise AgentError("busy", "测试刮削等待超时。")
+        raise AgentError("busy", msg("scrape_test_timeout"))
     return remaining
 
 
@@ -99,9 +98,9 @@ def scrape_failure(submissions, pending, *, videos=(), local=False):
     evidence = set(videos) if unknown else submitted
     if evidence and evidence.issubset(pending):
         folders = sorted({folder for record in submissions for folder in record.get("folders", ())})[:5]
-        details = {"hint": "tmm_path", "message": TMM_PATH_MESSAGE}
+        details = {"hint": "tmm_path", "message": TASK_MESSAGES["tmmFailure"]}
         if local:
-            details["message"] += "本地命令模式会扫描整个媒体库。"
+            details["message"] += (" " if language() == "en" else "") + msg("command_full_scan")
         else:
             details["folders"] = folders
         result["details"] = details
@@ -171,33 +170,33 @@ class LibraryService:
     def migrate_links(self, limit: int = 100, to: str = "symlink", targets: list[str] | None = None):
         self.bounds(limit, maximum=2000)
         if to not in {"symlink", "hardlink"}:
-            raise AgentError("invalid_arguments", "Select hardlink or symlink")
+            raise AgentError("invalid_arguments", msg("app_link_type"))
         if targets is not None and (not isinstance(targets, list) or not 1 <= len(targets) <= 2000
                                     or not all(isinstance(value, str) for value in targets)
                                     or len({value.casefold() for value in targets}) != len(targets)):
-            raise AgentError("invalid_arguments", "Supply between one and 2000 distinct library targets")
+            raise AgentError("invalid_arguments", msg("app_library_targets"))
         items, skipped = self.files.migration(limit, to, targets)
         if not items:
             return {"status": "empty", "items": [], "skipped": skipped}
-        body = {"items": [item.record() for item in items], "skipped": skipped, "approval_required": True,
-                "policy": self.config.policy_version, "storage": self.config.storage_version}
-        return self.executor.review_mounts(self.store.save_plan("migration", body))
+        body = ConversionBody(self.config.policy_version, self.config.storage_version, approval_required=True, skipped=skipped)
+        return self.executor.review_mounts(self.store.save_plan("migration", body.record(items)))
 
     def _check_plan_policy(self, plan_id):
         self.executor.check_configuration()
         if policy_changed(self.store.plan(plan_id), self.config):
-            raise AgentError("policy_changed", "Plan policy has changed. Generate a plan with the current configuration.")
+            raise AgentError("policy_changed", msg("app_plan_policy"))
 
     @capability('read', audiences=('mcp',))
     def validate_plan(self, plan_id: str, full_scan: bool = False, preview: bool = False):
         if type(full_scan) is not bool:
-            raise AgentError("invalid_arguments", "Full scan must be true or false")
+            raise AgentError("invalid_arguments", msg("app_full_scan"))
         report = self.executor.validate(self.store.plan(plan_id), full_scan=full_scan, preview=preview)
         return explain_mount_warning(report)
 
     @capability('read', audiences=('mcp',))
     def get_plan(self, plan_id: str):
-        return explain_mount_warning(self.executor.review_mounts(self.store.plan(plan_id)))
+        plan = self._review_conflicts(self.store.plan(plan_id), listing={})
+        return explain_mount_warning(self.executor.review_mounts(plan))
 
     @capability('mutate')
     def apply_plan(self, plan_id: str):
@@ -205,7 +204,7 @@ class LibraryService:
         # Keep their plan references stable through the explicit apply.
         with self.store.lock("worker"):
             if any(self._job_policy(job).execution == "dry_run" for job in self.store.jobs_for_plan(plan_id)):
-                raise AgentError("permission_denied", "关联任务要求演练，无法执行建链。")
+                raise AgentError("permission_denied", msg("dry_run_only"))
             return self.executor.apply(plan_id)
 
     @capability('read', audiences=('mcp',))
@@ -362,7 +361,7 @@ class LibraryService:
         if busy:
             return None, None, busy
         if item is not None and not found:
-            raise AgentError("not_found", "媒体库中找不到这个已整理的视频。")
+            raise AgentError("not_found", msg("video_missing"))
         return None, None, {"status": "already_scraped" if found else "no_items"}
 
     def verify_tmm_sources(self, candidate, mappings):
@@ -530,7 +529,7 @@ class LibraryService:
                             result["folder"] = adapter.submit_one(target, library)
                         except TimeoutError:
                             settle_until = time.monotonic() + TMM_SETTLE_SECONDS
-                            raise AgentError("busy", "测试刮削等待超时。") from None
+                            raise AgentError("busy", msg("scrape_test_timeout")) from None
                         except SettingError:
                             raise  # Translation failed before any request was sent.
                         except AgentError:
@@ -583,7 +582,7 @@ class LibraryService:
     def _verified_organization(self, plan_id):
         plan = self.store.plan(plan_id)
         if plan["status"] != "applied" or plan["kind"] != "organization":
-            raise AgentError("invalid_state", "Expected an applied organization plan")
+            raise AgentError("invalid_state", msg("app_applied_plan"))
         self.executor.validate(plan)
         return plan
 

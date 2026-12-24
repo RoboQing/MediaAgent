@@ -1,9 +1,9 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
 import { SettingsChat } from '../chat.js';
-import { descriptions, label, settingsCopy, settingsPages, t, tmmSourceCopy } from '../strings.js';
+import { descriptions, locale, plain, settingsCopy, settingsPages, t, tmmSourceCopy } from '../strings.js';
 import { Notice } from '../ui.js';
-import { Feedback, Fields, History, useAction, useLoad } from './fields.js';
+import { Feedback, Field, Fields, History, useAction, useLoad } from './fields.js';
 import { AutomationForm } from './automation-form.js';
 import { Models } from './models.js';
 import { Storage } from './storage.js';
@@ -22,7 +22,7 @@ export async function loadSettings(signal, guide, scrapeTest = guide) {
       invoke('settings_show', {}, signal), invoke('setup_status', { guide, scrape_test: scrapeTest }, signal)]);
     if (data.revision === status.revision) return { data, status, revision: data.revision };
   }
-  throw { message: '配置正在变化，请重新加载。' };
+  throw { message: t('reloadingConfig') };
 }
 
 export function useSettings(guide = false, scrapeTest = guide, connectionsChanged) {
@@ -33,6 +33,10 @@ export function useSettings(guide = false, scrapeTest = guide, connectionsChange
   function refresh() {
     setVersion(v => v + 1);
   }
+  useEffect(() => {
+    window.addEventListener('language-changed', refresh);
+    return () => window.removeEventListener('language-changed', refresh);
+  }, []);
   const result = useLoad(async signal => {
     try {
       const loaded = await readSettings(() => loadSettings(signal, guide, scrapeTest), signal);
@@ -90,18 +94,23 @@ function About({ data, versionName }) {
   const file = data.file;
   const action = useAction();
   const info = [
-    ['版本', versionName], ['配置文件路径', file.path], ['配置文件权限', file.writable ? '可写' : '只读'],
-    ['最近一次加载错误', file.last_load_error ? file.last_load_error.location + ' · ' + label('message', file.last_load_error.message) : '无'],
-    ['最近一次手动修改', file.last_hand_edit ? new Date(file.last_hand_edit * 1000).toLocaleString('zh-CN') : '未记录'],
+    [t('version'), versionName], [t('configPath'), file.path], [t('fileAccess'), file.writable ? t('writable') : t('readonly')],
+    [t('lastLoadError'), file.last_load_error ? file.last_load_error.location + ' · ' + plain(file.last_load_error.message) : t('noError')],
+    [t('lastEdit'), file.last_hand_edit ? new Date(file.last_hand_edit * 1000).toLocaleString(locale) : t('unrecorded')],
   ];
-  return html`<section class="panel"><h3>${settingsCopy.uploads}</h3><${Fields} data=${data} matches=${k => k.startsWith('uploads.')} /></section>
+  return html`<section class="panel">
+    <${Field} path="ui.language" row=${data.settings['ui.language']} file=${data.file} save=${data.save}
+      choices=${['auto', 'zh', 'en']} choiceLabels=${t('languageNames')} />
+    <p role="status">${t('activeLanguage')(t('languageNames')[locale === 'en' ? 'en' : 'zh'])}</p>
+  </section>
+    <section class="panel"><h3>${settingsCopy.uploads}</h3><${Fields} data=${data} matches=${k => k.startsWith('uploads.')} /></section>
     <section class="panel"><h3>${settingsCopy.externalAssistants}</h3><${Engines} data=${data} /></section>
     <section class="panel"><a href="#/setup">${settingsCopy.rerunSetup}</a><h3>${settingsCopy.runtimeInfo}</h3><dl class="facts">${info.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
     <button disabled=${action.busy} onClick=${() => action.run(async signal => {
       const check = await invoke('settings_check', {}, signal);
-      const summary = check.valid ? '配置校验通过' : check.error.location + ' · ' + label('message', check.error.message);
+      const summary = check.valid ? t('configValid') : check.error.location + ' · ' + plain(check.error.message);
       return [summary, ...check.warnings].join(' ');
-    })}>校验当前配置</button> <${Feedback} action=${action} />
+    })}>${t('validateNow')}</button> <${Feedback} action=${action} />
     <details><summary>${settingsCopy.runtimeDeployment}</summary>
       <${Fields} credentialStates data=${data} matches=${k => /^(state|mcp)\./.test(k)} /></details></section>`;
 }
@@ -120,7 +129,7 @@ export function Content({ page, ...props }) {
   const status = missing.length ? { ...props.status, integrations: [...props.status.integrations, ...missing] } : props.status;
   const data = dirty ? { ...props.data, settings: { ...original.data.settings, ...props.data.settings } } : props.data;
   return html`<${SettingsRows.Provider} value=${data.settings}>${!props.data.file.writable && html`<${Notice} message=${t('readonlyConfig') + ' · ' +
-    label('message', props.data.file.read_only_reason || props.data.file.last_load_error?.message || '')} />`}
+    plain(props.data.file.read_only_reason || props.data.file.last_load_error?.message || '')} />`}
     ${page === 'automation' && props.status.download_sync_wait && html`<p>${settingsCopy.finishGuideToSync}</p>`}
     <${DraftScope.Provider} value=${standalone}><${Component} page=${page} ...${props} data=${data} status=${status} /></${DraftScope.Provider}></${SettingsRows.Provider}>`;
 }
@@ -182,7 +191,7 @@ export function SettingsPage({ page, settingField, version: versionName, usernam
       <button onClick=${() => { leaveGuard.current = null; pending.leave(); }}>${settingsCopy.discardAndContinue}</button></section>`}
     ${!state.value && state.loading && html`<p role="status">${settingsCopy.readingSettings}</p>`}
     ${!page ? html`<${SettingsOverview} summary=${summary} report=${cost.value} />` : state.value && html`
-      ${descriptions[page] && html`<p class="effective">当前生效：${summary[page]}</p>`}
+      ${descriptions[page] && html`<p class="effective">${t('effective')}${summary[page]}</p>`}
       <section class="settings-detail"><fieldset class="page-editors" disabled=${state.saving || batch.action.busy}>
         <${Content} page=${page} onMetadata=${setMetadataExplained} settingField=${settingField} modelFooter=${page === 'models' && footer} ...${state.value} data=${{...state.value.data, batch: edits ? batch : null}}
           report=${cost.value} discovery=${detection} recheck=${state.recheck} refresh=${state.refresh} version=${state.version} versionName=${versionName} changePassword=${changePassword} />

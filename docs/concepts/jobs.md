@@ -1,5 +1,7 @@
 # 任务状态与步骤
 
+[English](jobs.en.md) · [用户手册](../README.md)
+
 每一次整理都是一个持久化的任务，保存在状态数据库（`state/mediaagent.sqlite3`）中。任务有一个**状态**（现在能不能往前走）和一个**步骤**（走到了哪里）。常驻服务（`mediaagent serve`，或手动运行 `mediaagent tick`）每一轮取出到期的任务，执行当前步骤，再根据结果更新状态和步骤。
 
 ## 步骤
@@ -72,13 +74,17 @@ stateDiagram-v2
     CANCELLED --> [*]
 ```
 
-`plan` 步骤结束时的去向：
+生成方案后，尚未核实的视频会留在源目录。允许部分整理时，方案用 `notes.needs_review` 列出未决文件，已核实的部分可以继续。自动查重时，同一视频和它的字幕一起跳过。手动选中的目标发生冲突时，会停下来让你核对。
 
-- 仅部分视频通过身份核验、识别结果可部分采用时（配置了独立复核还须通过复核），已核实的文件继续，未决文件留在源目录，列入计划的 `notes.needs_review`。查重时，冲突条目记入 `skipped`，剩余视频继续按审批策略处理；
-- 仍需人工映射、独立复核有异议，计划内多个文件指向同一目标，或剔除库中冲突后没有可整理的视频时，进入 `NEEDS_INPUT`。若所有视频都已确认为忽略，则直接 `COMPLETED`；
-- 审批方式为 `auto`、执行方式为 `dry_run`：`DRY_RUN`；
-- 审批方式为 `auto`、执行方式为 `apply`，且运行模式为 `managed` 或 `autonomous`：`READY`，下一轮自动执行 `apply`；
-- 其他情况：`NEEDS_APPROVAL`。
+| 处理结果 | 任务接下来在哪里 |
+|---|---|
+| 全部跳过 | `COMPLETED`，可以重新打开一个跳过的视频 |
+| 需要补充识别、复核有分歧或存在未解决的冲突 | `NEEDS_INPUT`，等待修正 |
+| 只看效果，已完成演练 | `DRY_RUN`，结束并释放源文件 |
+| 人工审阅，或已手动保存过修正 | `NEEDS_APPROVAL`，等待你确认整理 |
+| 自动整理，允许自动执行且检查通过 | `READY`，下一轮执行 `apply` |
+
+预览时可以一起修改多个视频和字幕。提交时重新核对任务、源文件、权限和目标。网页上的「确认并整理」对应[命令行整批预览和提交](../guides/automation-and-approval.md#命令行与高级设置)。
 
 自动执行的 `apply` 新建链接，也会按配置补写缺少的作品种子 NFO。遇到需要覆盖、替换或删除的操作，任务回到 `NEEDS_APPROVAL`；遇到冲突，任务回到 `plan` 步骤的 `NEEDS_INPUT`。
 
@@ -113,7 +119,8 @@ stateDiagram-v2
 | `mediaagent jobs status JOB_ID` | 查看任务详情、识别过程和警告 |
 | `mediaagent jobs show JOB_ID` | 查看待复核文件、逐行版本和计划是否过期 |
 | `mediaagent jobs resume JOB_ID --approve --plan PLAN_ID` | 批准等待批准的任务 |
-| `mediaagent jobs resume JOB_ID --mappings FILE` | 在规划步骤提供人工映射 |
+| `mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings FILE --preview-review` | 预览整批修正，取得预览版本 |
+| `mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings FILE --review-token TOKEN` | 保存核对过的修正。需要同时整理时，加 `--approve` |
 | `mediaagent jobs resume JOB_ID` | 让 `NEEDS_INPUT`、`WAITING_EVENT` 或 `FAILED` 的任务从当前步骤重新执行 |
 | `mediaagent jobs approve JOB_ID...` | 逐个批准 `NEEDS_APPROVAL` 任务，`NEEDS_INPUT` 项返回 `invalid_state` |
 | `mediaagent jobs cancel JOB_ID` | 取消任务（已完成或已预演的任务不能取消） |

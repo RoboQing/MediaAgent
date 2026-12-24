@@ -1,6 +1,6 @@
 import { html, useState } from './vendor/htm-preact.module.js';
 import { errorText, request } from './api.js';
-import { label, proposalReview, t } from './strings.js';
+import { label, t } from './strings.js';
 import { reveal } from './ui.js';
 
 export function Credential({ field, reference, provided, editing, edit, signal, refresh }) {
@@ -34,7 +34,7 @@ export function Credential({ field, reference, provided, editing, edit, signal, 
   const caption = label('credentialField', field);
   if (provided && editing !== reference) return html`<div class="credential-card">
     <span role="status">✓ ${caption} · ${t('credentialSaved')}</span>
-    <button type="button" disabled=${!!editing} onClick=${() => edit(reference)}>${proposalReview.edit}${caption}</button></div>`;
+    <button type="button" disabled=${!!editing} onClick=${() => edit(reference)}>${t('reenterCredential')(caption)}</button></div>`;
   const username = field === 'username';
   return html`<form class="credential-card" onSubmit=${submit}>
     <label class="field">${caption}

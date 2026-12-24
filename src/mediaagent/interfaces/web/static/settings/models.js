@@ -10,11 +10,11 @@ import { Field, Fields, Feedback, RedirectPrompt, lockedCreation, lockReason, se
 
 import { CostPanel, Usage } from './usage.js';
 
-const fieldNames = { url: copy.serviceUrl, key: copy.apiKey, model: copy.modelName };
+const fieldName = key => ({ url: copy.serviceUrl, key: copy.apiKey, model: copy.modelName })[key];
 
 function missingMessage(fields) {
-  const labels = fields.map(field => fieldNames[field]).join('、');
-  return (fields[0] === 'key' ? '缺少 ' : '缺少') + labels;
+  const labels = fields.map(field => fieldName(field)).join(t('listSeparator'));
+  return t('missingField')(labels, fields[0] === 'key');
 }
 
 function backendName(preset, url, names) {
@@ -43,10 +43,10 @@ function RemoveBackend({ data, name, prefix, referenced, guard }) {
       { check: base.guard({}, { tables: [prefix] }), signal });
     return copy.removed;
   });
-  return html`${removing ? html`<p>从配置中移除 ${name}？</p>
+  return html`${removing ? html`<p>${t('removeModel')(name)}</p>
     <button disabled=${disabled} onClick=${remove}>${copy.confirmRemove}</button>
-    <button onClick=${() => setRemoving(false)}>取消</button>` :
-    html`<button disabled=${disabled} onClick=${() => setRemoving(true)}>移除后端</button>`}
+    <button onClick=${() => setRemoving(false)}>${t('cancel')}</button>` :
+    html`<button disabled=${disabled} onClick=${() => setRemoving(true)}>${t('removeBackend')}</button>`}
     <${RetargetNotice} guard=${guard} location="remove" writable=${data.file.writable} />
     <${Feedback} action=${action} />`;
 }
@@ -71,10 +71,10 @@ function Advanced({ data, item, names, children, advanced, guard }) {
       path=${path} row=${data.settings[path] || { type: 'number', locked: data.locked_paths.includes(path) }}
       file=${data.file} save=${data.save} batch=${data.batch} />`)}`}
     ${item && html`<details><summary>${t('technicalDetails')}</summary><h4>${copy.modelSources}</h4>
-      <p>接口类型：${item.settings.provider} · 后端类型：${data.settings[prefix + '.type']?.value}</p>
+      <p>${t('apiType')}${item.settings.provider} ${t('backendType')}${data.settings[prefix + '.type']?.value}</p>
       ${['url_env', 'key_env', 'model_env'].map(field => {
         const variable = item.settings[field] || (field === 'model_env' ? data.settings[prefix + '.' + field]?.value : '');
-        return variable && html`<p>${fieldNames[field.split('_')[0]]}由安装环境提供：${variable}</p>`;
+        return variable && html`<p>${fieldName(field.split('_')[0])}${t('providedFromEnv')}${variable}</p>`;
       })}</details>`}
     ${children}
     ${names.length > 0 && html`<h4>${copy.modelRoutes}</h4>${routes.map(k => html`<${Field} key=${k} path=${k} row=${data.settings[k]}
@@ -114,7 +114,7 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
   const savedProvider = row('provider')?.value;
   const provider = draft.preset || !item ? preset.provider : savedProvider;
   const keyOptional = provider === 'ollama' && !item?.settings.key_source;
-  const keyLabel = keyStored ? (keyState === 'set' || data.batch ? '已设置' : copy.installedCredential) : keyOptional ? '无需密钥' : '';
+  const keyLabel = keyStored ? (keyState === 'set' || data.batch ? t('alreadySet') : copy.installedCredential) : keyOptional ? t('keyNotNeeded') : '';
   const missing = { url: env.url ? !item.settings.url_env_set : !url.trim(),
     key: env.key ? !keyStored : !keyStored && !hasKey && !keyOptional, model: !model.trim() };
   const missingFields = Object.keys(missing).filter(k => missing[k]);
@@ -147,10 +147,10 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
   else if (missingEnv.length) guidance = copy.missingModelDeployment;
   else if (testError) guidance = testError;
   else if (missingFields.length && (item || edited)) guidance = missingMessage(missingFields);
-  else if (locked) guidance = '此设置已由管理员锁定。';
-  else if (ready) guidance = '已通过连接测试，对话使用 ' + item.name;
-  else if (item) guidance = '已配置 ' + item.name + '，点击「测试并使用」确认可用';
-  else if (!missingFields.length) guidance = '点击「测试并使用」确认模型可用。';
+  else if (locked) guidance = t('adminLocked');
+  else if (ready) guidance = t('readyModel') + item.name;
+  else if (item) guidance = t('configuredModel') + item.name + t('testConfiguredModel');
+  else if (!missingFields.length) guidance = t('testHint');
   const issue = ready && !testError ? '' : guidance;
   const stepLabel = !issue ? t('guideReady') : testError ? copy.connectionFailed :
     item && !missingFields.length ? copy.awaitingTest : t('guidePending');
@@ -181,7 +181,7 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
               confirm_redirect: acknowledgement } : {}) }, signal);
           setRedirect(null);
           setModels(result.models);
-          setListNote(result.message || (result.models.length ? copy.listUpdated : '没有可用模型，请填写模型名称。'));
+          setListNote(result.message || (result.models.length ? copy.listUpdated : t('noModels')));
           return;
         }
         const settings = item ? changes : { type: 'model_api', preset: preset.id, url, model };
@@ -199,7 +199,7 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
         if (error.redirect) setRedirect({ ...error.redirect, operation });
         else if (operation === 'list') setListNote(errorText(error));
         else {
-          setFailure(errorText(error) + (error.code === 'invalid_response' ? '请核对服务地址和接口类型。' : ''));
+          setFailure(errorText(error) + (error.code === 'invalid_response' ? t('checkApi') : ''));
           if (operation === 'save' && item && !edited) refresh();
         }
       }
@@ -212,8 +212,8 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
       return html`<small id=${'note-' + field}>${variable ? copy.deploymentValue : hints[field]}</small>`;
     }
     if (!variable && !missing[field]) return null;
-    const note = variable ? (missing[field] ? copy.missingInstallValue(fieldNames[field]) : copy.deploymentValue) :
-      missingMessage([field]) + '。';
+    const note = variable ? (missing[field] ? copy.missingInstallValue(fieldName(field)) : copy.deploymentValue) :
+      missingMessage([field]) + t('stop');
     return html`<small id=${'note-' + field}>${note}</small>`;
   }
   return html`<form ref=${form} aria-label=${copy.chatModel} aria-busy=${Boolean(action.busy)} class="model-form" data-dirty=${dirty || undefined}
@@ -222,20 +222,20 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
       <span class="ov-ic"><img width="22" height="22" src="/static/vendor/lucide/bot.svg" alt="" /></span>
       <span><strong>${preset.id === 'custom' && item ? item.name : preset.display_name}</strong>
         <small>${item?.name === resolved ? copy.activeChatModel : copy.candidateModel} · ${(item ? originalModel : model) || copy.modelNameMissing}</small></span>
-      <small class="model-state">${ready ? '可用' : testError ? copy.connectionFailed : copy.awaitingTest}</small></header>`}
+      <small class="model-state">${ready ? t('available') : testError ? copy.connectionFailed : copy.awaitingTest}</small></header>`}
     <fieldset disabled=${action.busy}>
       <label class="field">${copy.backendSelector}<select aria-label=${copy.backendSelector} value=${selected} onChange=${e => {
         const next = e.target.value;
         if (guard.allow('selector')) choose(next);
         else e.target.value = selected;
       }}>
-        ${!resolved && items.length > 0 && html`<option value="">请选择…</option>`}
+        ${!resolved && items.length > 0 && html`<option value="">${t('selectPrompt')}</option>`}
         ${items.map(i => html`<option key=${i.name} value=${i.name}>${i.name} · ${i.settings.model || copy.modelNameMissing}</option>`)}
-        <option value=${newBackend}>新建…</option></select></label>
+        <option value=${newBackend}>${t('createNew')}</option></select></label>
       <${RetargetNotice} guard=${guard} location="selector" writable=${data.file.writable} />
       ${selected && html`<fieldset disabled=${!data.file.writable}>
         <div class="model-field"><label class="field">${copy.serviceUrl}<input aria-label=${copy.serviceUrl} type=${env.url ? 'text' : 'url'} required
-          value=${env.url ? (missing.url ? copy.unset : '已设置') : url}
+          value=${env.url ? (missing.url ? copy.unset : t('alreadySet')) : url}
           readonly=${Boolean(env.url) || item && row('url')?.locked} aria-invalid=${missing.url} aria-describedby="note-url"
           onInput=${e => changeEndpoint({ url: e.target.value })} />${fieldNote('url')}</label>
         <label class="field">${fieldLabels.preset}<select aria-label=${fieldLabels.preset} disabled=${Boolean(env.url) || item && (row('url')?.locked || row('preset')?.locked)}
@@ -257,7 +257,7 @@ function ModelForm({ data, presets, items, item, selected, resolved, choose, onM
         <${RedirectPrompt} redirect=${{ pending: redirect, clear: () => setRedirect(null) }} busy=${action.busy}
           confirm=${({ operation, ...ack }) => operate(operation, ack)} />
         <p role="status">${guidance}</p>
-        <button type="submit" class="primary" disabled=${missingFields.length > 0 || Boolean(locked)}>测试并使用</button><small>${copy.autoSaveAfterTest}</small>
+        <button type="submit" class="primary" disabled=${missingFields.length > 0 || Boolean(locked)}>${t('testAndUse')}</button><small>${copy.autoSaveAfterTest}</small>
         <${RetargetNotice} guard=${guard} location="submit" writable=${data.file.writable} />
       </fieldset>`}
       ${!selected && html`<p role="status">${guidance}</p>`}

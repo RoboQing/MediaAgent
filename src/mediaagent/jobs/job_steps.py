@@ -1,6 +1,7 @@
 from dataclasses import dataclass, replace
 import time
 
+from ..i18n import language, msg
 from ..config.catalog import SETTINGS_CATALOG, TMM_PENDING_MINUTES
 from ..domain import JobStatus, JobStep, MediaRef, TaskPayload
 from ..errors import AgentError, ErrorCode, SourceOwned
@@ -23,10 +24,15 @@ class Transition:
     error_details: dict | None = None
     # Internal cause for the scheduler. The journal keeps its existing recovery message.
     failure_code: str | None = None
+    decisions: tuple | None = None
 
     def save(self, store, job_id, *, audit_event=None):
+        details = self.error_details
+        if self.failure_code == ErrorCode.HARDLINK_CROSS_MOUNT and self.error:
+            details = {**(details or {}), "hint": self.failure_code}
         store.job_update(job_id, self.status, self.step, self.plan_id, self.error, self.delay, self.attempts,
-                         body=self.body, error_details=self.error_details, audit_event=audit_event)
+                         body=self.body, error_details=details, audit_event=audit_event,
+                         decisions=self.decisions)
 
 
 class DownloadStep:
@@ -43,7 +49,7 @@ class AddedDownloadStep:
                                                 files=tuple(map(MediaRef.from_record, current["files"]))))
             return Transition(JobStatus.READY, JobStep.PLAN, None)
         if time.time() - job.created >= 168 * 3600:
-            raise AgentError(ErrorCode.DOWNLOAD_TIMEOUT, "Timed out waiting for discovered torrent")
+            raise AgentError(ErrorCode.DOWNLOAD_TIMEOUT, msg("fs_download_timeout"))
         return Transition(JobStatus.WAITING_EVENT, job.step, job.plan_id, delay=30)
 
 
@@ -56,26 +62,30 @@ class PlanStep:
                 recovery = next_plan_step(app, job, previous, retry=True)
                 if recovery.status != JobStatus.READY or recovery.step != JobStep.PLAN:
                     return recovery
-            refs = app._plan_refs(refs, previous)
-            app._restore_plan_review(job.id, previous)
         app._download_current(job)
         if not refs and not job.plan_id:
             refs = app.scan()
         if not refs:
-            raise AgentError(ErrorCode.EMPTY_COLLECTION, "No media files discovered")
+            raise AgentError(ErrorCode.EMPTY_COLLECTION, msg("fs_no_media"))
         if not job.task.files:
             app.store.job_files(job.id, replace(job.task, files=tuple(map(MediaRef.from_record, refs))))
         plan = app._job_plan(job, refs)
-        task = replace(job.task, files=tuple(map(MediaRef.from_record, refs)))
-        if plan["status"] == "ignored":
-            return Transition(JobStatus.COMPLETED, JobStep.DONE, None, body=task)
-        if plan["status"] == "waiting":
-            raise AgentError(ErrorCode.BACKEND_WAITING, "Backend requested another review", details={"recognition_failed": True})
-        if plan["status"] == "needs_input":
-            question = plan.get("question") or "还有文件需要确认识别结果，请在任务详情中逐个确认。"
-            return Transition(JobStatus.NEEDS_INPUT, JobStep.PLAN, plan.get("id"), question,
-                              body=task)
-        return replace(next_plan_step(app, job, plan), body=task)
+        return planned_step(app, job, plan, refs)
+
+
+def planned_step(app, job, plan, refs, *, edited=False):
+    task = replace(job.task, files=tuple(map(MediaRef.from_record, refs)),
+                   review_required=edited or job.task.review_required)
+    if plan["status"] == "ignored":
+        move = Transition(JobStatus.COMPLETED, JobStep.DONE, None)
+    elif plan["status"] == "waiting":
+        raise AgentError(ErrorCode.BACKEND_WAITING, msg("fs_backend_review"), details={"recognition_failed": True})
+    elif plan["status"] == "needs_input":
+        question = plan.get("question") or msg("unconfirmed_files")
+        move = Transition(JobStatus.NEEDS_INPUT, JobStep.PLAN, plan.get("id"), question)
+    else:
+        move = next_plan_step(app, replace(job, task=task, status=JobStatus.READY), plan)
+    return replace(move, body=task, decisions=plan.get("_decisions"))
 
 
 def holder_ended(app, job_id):
@@ -87,8 +97,8 @@ def holder_ended(app, job_id):
 
 
 def plan_in_progress_message(owner):
-    who = f"任务 {owner}" if owner else "其他执行操作"
-    return f"{who} 正在处理这些文件。请在原整理方案执行或撤回后重试。"
+    who = msg("task_owner", owner=owner) if owner else msg("other_owner")
+    return msg("blocked_files", who=who)
 
 
 def job_failure_code(exc):
@@ -141,7 +151,7 @@ def next_plan_step(app, job, plan, *, retry=False, blocked=None, regenerate=Fals
             except (AgentError, OSError) as exc:
                 return Transition(JobStatus.NEEDS_INPUT, JobStep.APPLY, plan_id, str(exc),
                                   failure_code=job_failure_code(exc))
-        blocked = "整理策略已变化。请恢复原配置后重试，或在任务历史中撤回已创建的链接。"
+        blocked = msg("policy_changed")
     failure_code = None
     if blocked is None:
         warning = plan.get("mount_warning") or {}
@@ -168,6 +178,8 @@ def next_plan_step(app, job, plan, *, retry=False, blocked=None, regenerate=Fals
     if job.status == JobStatus.NEEDS_APPROVAL:
         return Transition(JobStatus.NEEDS_APPROVAL, JobStep.APPLY, plan_id)
     status = execution_status(app.config.mode, policy)
+    if job.task.review_required and status == JobStatus.READY:
+        status = JobStatus.NEEDS_APPROVAL
     return Transition(status, JobStep.DONE if status == JobStatus.DRY_RUN else JobStep.APPLY, plan_id)
 
 
@@ -191,10 +203,13 @@ class ApplyStep:
         if plan["status"] == "ready" and app.mode_changed(policy, job.task.download,
                                                          job.task.files[0].root if job.task.files else None):
             return Transition(JobStatus.NEEDS_INPUT, JobStep.PLAN, job.plan_id, ErrorCode.POLICY_CHANGED)
-        if policy.approval != "auto" or policy.execution != "apply":
-            raise AgentError(ErrorCode.PERMISSION_DENIED, "Job requires explicit approval")
+        if job.task.review_required or policy.approval != "auto" or policy.execution != "apply":
+            raise AgentError(ErrorCode.PERMISSION_DENIED, msg("fs_approval_required"))
         if job.task.policy is None and app.config.mode == "consult":
-            raise AgentError(ErrorCode.PERMISSION_DENIED, "Consult mode prohibits execution")
+            raise AgentError(ErrorCode.PERMISSION_DENIED, msg("fs_consult_execution"))
+        if policy.trigger in {"manual", "goal"} and policy.explicit:
+            # An override admitted in plan mode, or before revocation, must still be allowed now.
+            app._goal_task_policy(policy.trigger, policy.approval, policy.execution)
         app.executor.apply(job.plan_id, automatic=True, job_id=job.id)
         return Transition(JobStatus.READY, JobStep.SCRAPE, job.plan_id)
 
@@ -211,9 +226,8 @@ def advance_step(job, following, note=None):
 
 
 def plex_skip_note(skipped, action):
-    names = "、".join({"movie": "影片库", "tv": "剧集库"}.get(kind, kind) for kind in skipped)
-    if names:
-        return f"未配置 Plex {names}，已跳过对应文件的{action}"
+    if skipped:
+        return {"code": "plex_skipped", "libraries": list(skipped), "action": action}
 
 
 class RollbackStep:
@@ -234,7 +248,7 @@ class ScrapeStep:
     def run(self, app, job):
         settings = app.config.data.get("tmm", {})
         if not (settings.get("url") or settings.get("url_env") or settings.get("executable")):
-            return skip_step(app, job, JobStep.REFRESH, "未配置 TMM，已跳过刮削")
+            return skip_step(app, job, JobStep.REFRESH, {"code": "no_tmm"})
         started = job.scrape_wait_since if job.scrape_wait_since is not None else time.time()
         deadline = scrape_deadline(settings, started)
         scraped = app._scrape_media(job.plan_id, job.id, wait_deadline=deadline)
@@ -252,7 +266,8 @@ class ScrapeStep:
                 raise AgentError(code, details["message"], details=details)
             message = SETTINGS_CATALOG["jobExplanations"]["tmm_missing_metadata"][0]
             if scraped.get("exhausted"):
-                message += "、".join(scraped["missing"][:5])
+                missing = scraped["missing"][:5]
+                message += " " + ", ".join(missing) if language() == "en" else "、".join(missing)
             raise AgentError(code, message, details={"hint": "tmm_missing_metadata"})
         if scraped.get("language_mismatches"):
             app.store.remember(f"warnings:{job.id}", [
@@ -265,27 +280,27 @@ class RefreshStep:
     def run(self, app, job):
         settings = app.config.data.get("plex", {})
         if not (settings.get("url") or settings.get("url_env")):
-            return skip_step(app, job, JobStep.VERIFY, "未配置 Plex，已跳过媒体库刷新")
+            return skip_step(app, job, JobStep.VERIFY, {"code": "no_plex_refresh"})
         result = app.refresh_library(job.plan_id)
         if result["requested"]:
             app.confirm_plex_path()
-        return advance_step(job, JobStep.VERIFY, plex_skip_note(result["skipped"], "媒体库刷新"))
+        return advance_step(job, JobStep.VERIFY, plex_skip_note(result["skipped"], "refresh"))
 
 
 class VerifyStep:
     def run(self, app, job):
         settings = app.config.data.get("plex", {})
         if not (settings.get("url") or settings.get("url_env")):
-            return skip_step(app, job, JobStep.DONE, "未配置 Plex，已跳过收录核验")
+            return skip_step(app, job, JobStep.DONE, {"code": "no_plex_verify"})
         result = app.verify_library(job.plan_id)
         if result.get("confirmed"):
             app.remember_plex_matches(result["confirmed"])
         if result.get("pending_sections"):
-            raise AgentError(ErrorCode.PLEX_PENDING, "Plex has not supplied the selected section folders",
+            raise AgentError(ErrorCode.PLEX_PENDING, msg("fs_plex_folders"),
                              details={"hint": "plex_locations_pending"})
         if result["missing"]:
-            raise AgentError(ErrorCode.PLEX_PENDING, "Plex has not indexed all matching paths")
-        return advance_step(job, JobStep.DONE, plex_skip_note(result["skipped"], "收录核验"))
+            raise AgentError(ErrorCode.PLEX_PENDING, msg("fs_plex_index"))
+        return advance_step(job, JobStep.DONE, plex_skip_note(result["skipped"], "verify"))
 
 
 STEPS = {
@@ -348,7 +363,7 @@ def failed_step(job, exc, app):
         plan = app.store.plan(job.plan_id)
         if code in PLAN_ERRORS or plan["status"] != "ready":
             recovery = next_plan_step(app, job, plan, blocked=str(exc))
-            return replace(recovery, attempts=attempts)
+            return replace(recovery, attempts=attempts, failure_code=code)
     details = getattr(exc, "details", None)
     retry = RETRY.get((job.step, code), RETRY.get((None, code)))
     if retry and job.step == JobStep.VERIFY:

@@ -93,7 +93,7 @@ function DownloadPaths({ row, data, version, unavailable }) {
       chosen=${chosen} choose=${choose} unavailable=${unavailable || blocked || result.loading || result.error}
       idle=${assessment.state === 'unused'} caption=${copy.choose} />`;
   }
-  return html`<div aria-label="下载文件夹" ref=${resultRef} tabindex="-1">
+  return html`<div aria-label=${t('downloadFolders')} ref=${resultRef} tabindex="-1">
     ${result.loading && html`<p role="status">${copy.checking}</p>`}
     ${report && html`<${DownloadLocations} report=${report} choices=${choices} retry=${() => reload(resultRef)} action=${action} />`}</div>`;
 }
@@ -202,10 +202,10 @@ function PlexChoices({ data, catalog, provisional, discardedPlexRevision, fresh,
         throw error;
       }
       clearChoices();
-      return '已保存媒体库。';
+      return t('librariesSaved');
     });
   }
-  return html`<form aria-label="Plex 媒体库" hidden=${connectionEdited} data-dirty=${contribute}
+  return html`<form aria-label=${t('plexLibraries')} hidden=${connectionEdited} data-dirty=${contribute}
     onSubmit=${e => { e.preventDefault(); if (data.batch) data.batch.submit(null); else if (draft && report) save(); }}><fieldset disabled=${!fresh || stale || action.busy || !data.file.writable}>
     ${rows.map(row => {
       const { name } = row;
@@ -232,14 +232,14 @@ function PlexChoices({ data, catalog, provisional, discardedPlexRevision, fresh,
       <button type="button" onClick=${clearChoices}>${libraryCopy.resetSections}</button></p>`}
     ${hasChoice && !data.file.writable ? html`<${Notice} message=${settingsCopy.plexReadOnly} />` :
       html`<${PlexRetry} error=${stale ? settingsCopy.plexReviewChanged : detection.error} />`}
-    <p role="status">${detection.loading ? '正在核对媒体库文件夹…' : !provisional && report?.status === 'matched'
-      ? html`Plex 看到 <code>${report.visible_root}</code> → MediaAgent 看到 <code>${data.settings['library.path']?.value}</code> ✓`
+    <p role="status">${detection.loading ? t('checkingLibrary') : !provisional && report?.status === 'matched'
+      ? html`${t('plexSees')} <code>${report.visible_root}</code> ${t('mediaagentSees')} <code>${data.settings['library.path']?.value}</code> ✓`
       : report?.suggestion || provisional ? '' : plexReasons[report?.reason === 'empty_section' ? 'no_items' : report?.status]}</p>
     <${PlexPathReview} data=${data} provisional=${provisional} suggestion=${report?.suggestion} accepted=${ready && accepted}
       onAccept=${acceptPath} disabled=${choosing || !report || data.settings['plex.visible_root']?.locked} />
     ${(changed && !edit && (!data.batch || hasChoice) || draft && Object.keys(suggestions).some(name => !Object.hasOwn(draft, name))) &&
       html`<button type="button" disabled=${!report} onClick=${adoptSuggestions}>${settingsCopy.useDetection}</button>`}
-    ${draft && !data.batch && html`<button type="submit" disabled=${!report}>保存媒体库选择</button>`}
+    ${draft && !data.batch && html`<button type="submit" disabled=${!report}>${t('saveSections')}</button>`}
     </fieldset><${Feedback} action=${returnedError && hasChoice ? { ...action, error: null } : action} /></form>
     ${data.batch && html`<details><summary>${settingsCopy.detectionDetails}</summary>
       <${PlexSettings} data=${data} report=${report || catalog} loading=${detection.loading}
@@ -378,11 +378,11 @@ export function ServiceCard({ row: result, data, connection, version, discovered
         throw error;
       }
       clear();
-      return ['连接成功，已保存。', ...(result.notices || [])].join(' ');
+      return [t('connectedSaved'), ...(result.notices || [])].join(' ');
     });
   }
   useLayoutEffect(() => form.current.reset(), [rows, address]);
-  return html`<form ref=${form} data-service=${kind} aria-label=${serviceInfo[kind][0] + ' 连接设置'} onInput=${changed} onChange=${changed} data-dirty=${dirty}
+  return html`<form ref=${form} data-service=${kind} aria-label=${serviceInfo[kind][0] + t('connectionSettings')} onInput=${changed} onChange=${changed} data-dirty=${dirty}
     onSubmit=${e => { e.preventDefault(); if (data.batch) data.batch.submit(null); else submit(null); }}>
     <fieldset disabled=${!data.file.writable || action.busy}>
     ${dependent && html`<p>${settingsCopy.retargetDraft} <button type="button" onClick=${() => dependent.current.reset()}>${settingsCopy.discardDraft}</button></p>`}
@@ -390,7 +390,7 @@ export function ServiceCard({ row: result, data, connection, version, discovered
       ${urlEnv ? html`<small>${settingsCopy.deploymentValue}</small>` :
         html`<input aria-label=${fieldLabels.url} type="url" name="url" required=${!localTmm} disabled=${urlLocked}
           placeholder=${settingsCopy.example(examples[kind] || 'http://nas:8080')} defaultValue=${address} />
-          <small>填写 MediaAgent 可以访问的地址，例如 ${examples[kind] || 'http://nas:8080'}。</small>`}</label>
+          <small>${t('connectionAddress')(examples[kind] || 'http://nas:8080')}</small>`}</label>
     ${!result.address && result.candidates?.length > 0 && html`<div class="field">${settingsCopy.candidateAddresses}
       ${result.candidates.map(url => html`<button type="button" disabled=${urlLocked} onClick=${() => chooseAddress(url)}>${url}</button>`)}
     </div>`}
@@ -399,7 +399,7 @@ export function ServiceCard({ row: result, data, connection, version, discovered
         ${fromEnv(key) && !replaceEnv ? html`<small>${settingsCopy.deploymentValue}</small>` :
           html`<input aria-label=${label('credentialField', key)} type="password" autocomplete="new-password" placeholder=${item?.credentials[key]?.status === 'set' ? settingsCopy.storedCredential : undefined} name=${key}
             required=${!row.configured && !['resource_source', 'qbittorrent'].includes(kind)} disabled=${!!dependent || locked(key + '_file')} />
-            <small>${item?.credentials[key]?.status === 'set' ? '已保存，留空沿用。' : credentialHelp[kind]?.[key]}</small>`}</label>`)}
+            <small>${item?.credentials[key]?.status === 'set' ? t('keepCredential') : credentialHelp[kind]?.[key]}</small>`}</label>`)}
     ${kind === 'tmm' && stored('executable')?.value && html`<p>${settingsCopy.tmmExecutable} <code>${stored('executable').value}</code></p>`}
     <details><summary>${settingsCopy.advanced}</summary>
       ${data.batch && privateFields[kind].some(fromEnv) && html`
@@ -409,18 +409,18 @@ export function ServiceCard({ row: result, data, connection, version, discovered
         disabled=${row.configured} maxlength="32" /><small>${settingsCopy.downloaderNameHelp}</small></label>
         ${(mappings !== null || (data.batch ? !row.configured : connected && item?.verified)) && html`<p>${settingsCopy.manualFolderHelp}</p><${MappingTable} rows=${mappings ?? stored('mappings')?.value ?? []} roots=${sourceNames(data)}
           edit=${next => editMappings(equalValue(next, stored('mappings')?.value || []) ? null : next)} disabled=${locked('mappings')} />`}`}
-      ${Object.keys(row.environment || {}).length > 0 && html`<details><summary>${t('technicalDetails')}</summary><p>${Object.values(row.environment).join('、')}</p></details>`}
+      ${Object.keys(row.environment || {}).length > 0 && html`<details><summary>${t('technicalDetails')}</summary><p>${Object.values(row.environment).join(t('listSeparator'))}</p></details>`}
       ${(advancedFields[kind] || []).map(key => html`<label class="field" data-key=${prefix + '.' + key}>
         ${fieldLabels[prefix + '.' + key] || fieldLabels[key]}
         <input name=${key} defaultValue=${stored(key)?.value ?? ''} disabled=${locked(key)} />
         <small>${key === 'visible_root' ? (kind === 'plex' ? settingsCopy.plexFolderHelp : settingsCopy.symlinkVisibility) :
-          key === 'pending_wait_minutes' ? settingsCopy.tmmWaitHelp : key === 'category' ? settingsCopy.categoryHelp : '超过此秒数后停止等待。'}</small></label>`)}
+          key === 'pending_wait_minutes' ? settingsCopy.tmmWaitHelp : key === 'category' ? settingsCopy.categoryHelp : t('waitSeconds')}</small></label>`)}
       ${kind === 'tmdb' && html`<label class="field" data-key="tmdb.include_adult">${fieldLabels.include_adult}<select name="include_adult" aria-label=${fieldLabels.include_adult}
         defaultValue=${String(stored('include_adult')?.value ?? false)} disabled=${stored('include_adult')?.locked}>
-        <option value="false">关闭</option><option value="true">开启</option></select><small>${settingsCopy.adultHelp}</small></label>`}
+        <option value="false">${t('off')}</option><option value="true">${t('on')}</option></select><small>${settingsCopy.adultHelp}</small></label>`}
     </details>
     ${discovered && html`<button type="button" class="primary" disabled=${creationLocked || checking} onClick=${() => data.batch.submitEditor(editor)}>${settingsCopy.testAndAddDownloader}</button>`}
-    ${!data.batch && html`<button type="submit" class="primary" disabled=${creationLocked}>测试并保存</button>`}
+    ${!data.batch && html`<button type="submit" class="primary" disabled=${creationLocked}>${t('testSave')}</button>`}
     <${RedirectPrompt} redirect=${{ pending: ack, clear: () => setAck(null) }} confirm=${submit} busy=${action.busy} />
     </fieldset><${Feedback} action=${action} /></form>
     ${!endpointDirty && showDownloadHints && html`<${DownloadPaths} row=${row} data=${data} version=${version} unavailable=${checking || !connected || !data.batch && !item?.verified} />`}

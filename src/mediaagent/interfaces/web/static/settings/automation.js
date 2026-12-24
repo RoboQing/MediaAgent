@@ -1,10 +1,10 @@
 import { html } from '../vendor/htm-preact.module.js';
-import { fieldLabels, optionLabels } from '../strings.js';
+import { t, approvalMode, fieldLabels, optionLabels } from '../strings.js';
 
-const events = {
-  manual: '手动', download_added: '添加下载', download_completed: '下载完成',
-  file_changed: '文件变化', scheduled: '定时扫描', goal: '目标任务',
-};
+const triggerEvents = () => ({
+  manual: t('manualEvent'), download_added: t('downloadAdded'), download_completed: t('downloadCompleted'),
+  file_changed: t('fileChanged'), scheduled: t('scheduled'), goal: t('goalEvent'),
+});
 
 // Use the draft list, including matcher edits that have not been saved yet.
 export function triggerRules(raw) {
@@ -17,56 +17,57 @@ export function triggerRules(raw) {
 
 export function describeOverride(rule, values) {
   const filters = [];
-  if (rule.instance != null) filters.push('下载器为 ' + rule.instance);
-  if (rule.source != null) filters.push('来源为 ' + rule.source);
-  if (rule.category != null) filters.push(rule.category ? '分类为 ' + rule.category : '没有分类');
-  if (Array.isArray(rule.tags) && rule.tags.length) filters.push('带有标签 ' + rule.tags.join('、'));
-  const event = events[rule.event] || '未指定事件';
-  const subject = filters.length ? filters.join('、') + ' 的任务（' + event + '）' : event + '任务';
+  if (rule.instance != null) filters.push(t('filterInstance') + rule.instance);
+  if (rule.source != null) filters.push(t('filterSource') + rule.source);
+  if (rule.category != null) filters.push(rule.category ? t('filterCategory') + rule.category : t('noCategory'));
+  if (Array.isArray(rule.tags) && rule.tags.length) filters.push(t('filterTags') + rule.tags.join(t('listSeparator')));
+  const event = triggerEvents()[rule.event] || t('noEvent');
+  const subject = t('triggerSubject')(event, filters.join(t('listSeparator')));
   const approval = rule.approval || values['automation.approval'];
   const execution = rule.execution || values['automation.execution'];
   const mode = values['automation.mode'];
   let result;
-  if (!rule.event) result = '未选择触发事件，这条规则不会生效';
-  else if (mode === 'consult') result = '咨询模式下不会整理';
-  else if (execution === 'dry_run') result = '直接演练，不动文件';
+  if (!rule.event) result = t('ruleInactive');
+  else if (mode === 'consult') result = t('consultOnly');
   else {
-    result = mode === 'plan' || approval === 'manual' ? '等你批准后整理' : '直接整理，不等你批准';
-    if (!values['permissions.create_links']) result += `（「${fieldLabels.create_links}」已关闭，无法在媒体库中创建链接）`;
+    result = approvalMode({ execution, approval: mode === 'plan' ? 'manual' : approval });
+    if (execution === 'dry_run') result += t('filesUntouched');
+    else if (!values['permissions.create_links']) result += t('noLinks')(fieldLabels.create_links);
   }
-  return subject + '：' + result;
+  return subject + t('colon') + result;
 }
 
 export function inheritRulePolicy(rules) {
   return rules.map(({ approval, execution, ...matchers }) => matchers);
 }
 
-function Choice({ label, value, choices, change, optional = false, emptyLabel = '不限 / 使用默认值', labels = {} }) {
+function Choice({ label, value, choices, change, optional = false, emptyLabel = t('anyOrDefault'), labels = {} }) {
   return html`<label class="field">${label}<select aria-label=${label} required=${!optional} value=${value ?? ''}
     onChange=${e => change(e.target.value)}>
-    <option value="">${optional ? emptyLabel : '请选择'}</option>
+    <option value="">${optional ? emptyLabel : t('selectOne')}</option>
     ${choices.map(choice => html`<option key=${choice} value=${choice}>${labels[choice] || choice}</option>`)}
   </select></label>`;
 }
 
 function Trigger({ row, change, roots, instances }) {
   const tags = row.tags || [];
-  return html`<${Choice} label="触发事件" choices=${Object.keys(events)} labels=${events} optional emptyLabel="未指定事件"
+  const events = triggerEvents();
+  return html`<${Choice} label=${t('triggerEvent')} choices=${Object.keys(events)} labels=${events} optional emptyLabel=${t('noEvent')}
       value=${row.event} change=${v => change('event', v)} />
-    <${Choice} label="匹配下载源" choices=${roots} value=${row.source} optional change=${v => change('source', v)} />
-    <${Choice} label="下载器实例" choices=${instances} value=${row.instance} optional change=${v => change('instance', v)} />
-    <label class="field">下载分类<input value=${row.category ?? ''} onInput=${e => change('category', e.target.value || undefined)} /></label>
-    ${!row.category && html`<label class="field">未填写分类时<select aria-label="未填写分类时"
+    <${Choice} label=${t('matchSource')} choices=${roots} value=${row.source} optional change=${v => change('source', v)} />
+    <${Choice} label=${t('instance')} choices=${instances} value=${row.instance} optional change=${v => change('instance', v)} />
+    <label class="field">${t('downloadCategory')}<input value=${row.category ?? ''} onInput=${e => change('category', e.target.value || undefined)} /></label>
+    ${!row.category && html`<label class="field">${t('ifEmptyCategory')}<select aria-label=${t('ifEmptyCategory')}
       value=${row.category === '' ? 'empty' : 'any'}
       onChange=${e => change('category', e.target.value === 'empty' ? '' : undefined)}>
-      <option value="any">不限分类</option><option value="empty">仅匹配空分类</option></select></label>`}
-    ${tags.map((tag, i) => html`<div><label class="field">匹配标签<input value=${tag} onInput=${e =>
+      <option value="any">${t('allCategories')}</option><option value="empty">${t('emptyCategory')}</option></select></label>`}
+    ${tags.map((tag, i) => html`<div><label class="field">${t('matchingTag')}<input value=${tag} onInput=${e =>
       change('tags', tags.map((old, n) => n === i ? e.target.value : old))} /></label>
-      <button type="button" onClick=${() => change('tags', tags.filter((_, n) => n !== i))}>移除标签</button></div>`)}
-    <button type="button" onClick=${() => change('tags', [...tags, ''])}>添加标签</button>
-    <${Choice} label="审批方式" choices=${['manual', 'auto']} labels=${optionLabels} value=${row.approval}
+      <button type="button" onClick=${() => change('tags', tags.filter((_, n) => n !== i))}>${t('removeTag')}</button></div>`)}
+    <button type="button" onClick=${() => change('tags', [...tags, ''])}>${t('addTag')}</button>
+    <${Choice} label=${t('policyTitle')} choices=${['manual', 'auto']} labels=${optionLabels} value=${row.approval}
       optional change=${v => change('approval', v)} />
-    <${Choice} label="执行方式" choices=${['dry_run', 'apply']} labels=${optionLabels} value=${row.execution}
+    <${Choice} label=${t('executionMode')} choices=${['dry_run', 'apply']} labels=${optionLabels} value=${row.execution}
       optional change=${v => change('execution', v)} />`;
 }
 
@@ -74,7 +75,7 @@ export function AutomationList({ path, raw, edit, disabled, roots, instances }) 
   const field = path.slice('automation.'.length);
   const scan = field === 'scan_sources';
   const trigger = field === 'triggers';
-  const title = trigger ? '整理规则' : fieldLabels[field];
+  const title = trigger ? t('organizeRules') : fieldLabels[field];
   let rows;
   try {
     const value = JSON.parse(raw || '[]');
@@ -92,15 +93,15 @@ export function AutomationList({ path, raw, edit, disabled, roots, instances }) 
   return html`<fieldset disabled=${disabled}>
     ${rows ? html`${rows.map((row, i) => html`<fieldset class="automation-row"><legend>${title} ${i + 1}</legend>
       ${trigger ? html`<${Trigger} row=${row} roots=${roots} instances=${instances} change=${(k, v) => change(i, k, v)} />` :
-        html`<${Choice} label="下载源" value=${scan ? row : row.source} choices=${roots}
+        html`<${Choice} label=${t('downloadSource')} value=${scan ? row : row.source} choices=${roots}
           change=${v => scan ? replace(i, v) : change(i, 'source', v)} />
-          ${!scan && html`<label class="field">扫描间隔（秒）<input type="number" min="60" max=${366 * 86400} step="1" required
+          ${!scan && html`<label class="field">${t('scanInterval')}<input type="number" min="60" max=${366 * 86400} step="1" required
             value=${row.every_seconds ?? ''} onInput=${e => change(i, 'every_seconds', e.target.value === '' ? '' : Number(e.target.value))} /></label>`}`}
-      <button type="button" onClick=${() => write(rows.filter((_, n) => n !== i))}>移除${title}</button>
+      <button type="button" onClick=${() => write(rows.filter((_, n) => n !== i))}>${t('removeNamed')(title)}</button>
     </fieldset>`)}
-      <button type="button" onClick=${() => write([...rows, newRow()])}>添加${title}</button>` :
-      html`<p role="status">请在高级编辑器中修正列表格式。</p>`}
-    <details><summary>高级：以 JSON 编辑</summary>
+      <button type="button" onClick=${() => write([...rows, newRow()])}>${t('addNamed')(title)}</button>` :
+      html`<p role="status">${t('fixList')}</p>`}
+    <details><summary>${t('editJson')}</summary>
       <textarea id=${path} aria-label=${fieldLabels[field] + ' JSON'} rows="4" value=${raw} onInput=${e => edit(e.target.value)} />
     </details></fieldset>`;
 }

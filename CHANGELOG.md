@@ -1,5 +1,35 @@
 # 更新日志
 
+## v0.3.5
+
+本次发布合并了 v0.3.4 的整理流程改进和 v0.3.5 的双语支持。第一次使用可以从[图解入门](https://github.com/RoboQing/MediaAgent/blob/v0.3.5/docs/getting-started/first-run.md)开始。
+
+### 安装前请注意
+
+**从 v0.3.3 或更早版本升级时，请使用新的空状态目录。** 本版无法直接打开旧数据库。启动时遇到不兼容的数据库会停止，原目录保留。请先备份整个部署目录，用独立的状态目录试用。原来的管理员、任务记录和撤回依据不会自动带过来，已有影片、字幕和海报无需搬动。[已有部署怎么试用](https://github.com/RoboQing/MediaAgent/blob/v0.3.5/docs/getting-started/deploy.md#已有部署怎么试用)
+
+### 审阅和整理
+
+- 在一份方案里修改片名、季集、子库和字幕配对，查看同一批文件的去向。点一次「确认并整理」就会开始。只点「保存识别结果」会让任务继续等你，重启后也一样。
+- 日常使用选「人工审阅」或「自动整理」。第一次试用可以选「只看效果」，以后在「高级」里也能找到。[设置自动整理](https://github.com/RoboQing/MediaAgent/blob/v0.3.5/docs/guides/automation-and-approval.md)
+- 两个人可以同时核对不同集。有人先整理了同一集、替换了源文件，或改过同一份方案时，会在写入前拦住过期的提交。
+- 首页、下载详情和整理记录按实际放置结果显示进度。下载页的剩余数量按整条下载统计，可以只整理其中一集和配套字幕。
+- 命令行支持用 `jobs resume --preview-review` 预览整批修改，核对后带上返回的 `--review-token` 和 `--approve` 执行。
+
+### 界面、下载与部署
+
+- 网页和命令行可以使用中文或英文。默认跟随浏览器或系统，也可以在「设置 → 系统」统一选择。切换语言后，片名、文件去向和已经审阅的方案保持不变。[English guide](https://github.com/RoboQing/MediaAgent/blob/v0.3.5/docs/README.en.md)
+- 在「下载」按下载源和保存路径找到种子。为视频找字幕时优先查看匹配的片名、年份和季集，也能手动浏览所有字幕。
+- 在命令行创建或查看整理方案时，就能看见同一批里重叠的集数或媒体库里已有的剧集。服务状态现在会区分哪些服务已经配置。
+- 新安装时在 `.env` 指定 `MEDIAAGENT_STORAGE`，运行 `docker compose up -d` 同时启动网页和后台。默认挂载的媒体父目录可写，8080 端口会发布到主机所有网络接口。请将访问范围限制在可信网络内。[部署手册](https://github.com/RoboQing/MediaAgent/blob/v0.3.5/docs/getting-started/deploy.md)说明了只读下载目录、同机容器网络和 8080 端口的访问范围。
+- 需要隐藏输入的命令发现终端无法关闭回显时会停止，避免把密码或密钥直接显示出来。
+
+### Before upgrading
+
+Keep your old state directory and back up your deployment. Version 0.3.5 needs an empty state directory if you are coming from v0.3.3 or earlier. Your media and sidecar files can stay in place. Previous accounts, jobs and rollback records stay with the old installation.
+
+Review and edit a plan before confirming it in one step. The web app and CLI now support English and Chinese. New Compose installations start the worker and web app together, mount the media parent folder read-write and expose port 8080 on all host interfaces. Limit access to a trusted network. [Installation and upgrade guide](https://github.com/RoboQing/MediaAgent/blob/v0.3.5/docs/getting-started/deploy.en.md) · [First movie](https://github.com/RoboQing/MediaAgent/blob/v0.3.5/docs/getting-started/first-run.en.md)
+
 ## v0.3.3
 
 ### 修复

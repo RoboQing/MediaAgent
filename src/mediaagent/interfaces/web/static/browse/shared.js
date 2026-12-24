@@ -1,6 +1,6 @@
 import { html, useState } from '../vendor/htm-preact.module.js';
 import { invoke, request } from '../api.js';
-import { browseReason, t } from '../strings.js';
+import { browseReason, locale, t } from '../strings.js';
 
 export const pageSize = 25;
 export const browsePath = (tab, organized) => (organized ? 'workbench/organize/' : 'workbench/browse/') + tab;
@@ -17,10 +17,10 @@ export const call = (name, args, signal) => localized(invoke(name, args, signal)
 
 export function size(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return t('missing');
-  if (bytes < 1024) return bytes + ' ' + t('bytes');
+  if (bytes < 1024) return t('byteCount')(bytes);
   const units = ['KiB', 'MiB', 'GiB', 'TiB'];
   const order = Math.min(units.length, Math.floor(Math.log2(bytes) / 10));
-  return Number((bytes / 1024 ** order).toFixed(2)) + ' ' + units[order - 1];
+  return (bytes / 1024 ** order).toLocaleString(locale, { maximumFractionDigits: 2 }) + ' ' + units[order - 1];
 }
 
 export function Pager({ page, move, more, busy, pending }) {

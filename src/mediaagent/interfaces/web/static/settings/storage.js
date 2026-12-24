@@ -12,19 +12,19 @@ function Sample({ checked }) {
   const draft = useFormDraft();
   const action = useAction();
   return html`<details><summary>${settingsCopy.sampleOptional}</summary>
-    <p>如需确认两个环境看到同一份视频，可在 TMM 或 Plex 环境中取得路径样本收据。不影响本页保存。</p>
-    ${checked.map(row => html`<p>${row.root} · ${row.consumer} · ${row.visible_path} · ${row.verified_at ? '已核对' : '待核对'}</p>`)}
+    <p>${t('sampleReceiptHint')}</p>
+    ${checked.map(row => html`<p>${row.root} · ${row.consumer} · ${row.visible_path} · ${row.verified_at ? t('checked') : t('guidePending')}</p>`)}
     <form ...${draft.props} onSubmit=${e => {
       e.preventDefault(); const form = e.currentTarget; const values = new FormData(form);
       action.run(async signal => {
         let receipt;
-        try { receipt = JSON.parse(values.get('receipt')); } catch { throw { message: '收据需要使用 JSON 格式。' }; }
-        await invoke('verify_path_sample', { ...Object.fromEntries(values), receipt }, signal); form.reset(); draft.saved(); return '样本核对成功';
+        try { receipt = JSON.parse(values.get('receipt')); } catch { throw { message: t('receiptJson') }; }
+        await invoke('verify_path_sample', { ...Object.fromEntries(values), receipt }, signal); form.reset(); draft.saved(); return t('samplePassed');
       });
     }}>
-      ${[['root', '根目录标识'], ['file', '视频相对路径'], ['consumer', '使用服务']].map(([key, title]) =>
+      ${[['root', t('rootId')], ['file', t('videoPath')], ['consumer', t('consumer')]].map(([key, title]) =>
         html`<label class="field" data-key=${key}>${title}<input required name=${key} /></label>`)}
-      <label class="field">样本收据（JSON）<textarea required name="receipt" /></label>
+      <label class="field">${t('sampleReceipt')}<textarea required name="receipt" /></label>
       <button disabled=${action.busy}>${settingsCopy.sampleVerify}</button><${Feedback} action=${action} /></form>
   </details>`;
 }
@@ -32,7 +32,7 @@ function Sample({ checked }) {
 // With no library configured, the generated Compose fragment has no library binding yet.
 function libraryExample(sharedMount) {
   const target = sharedMount ? '/data' : '/data/media';
-  return `# 加入 compose.yaml 中的 x-mediaagent
+  return `${t('composeHint')}
 volumes:
   - type: bind
     source: /volume1${target}
@@ -43,10 +43,10 @@ volumes:
 function Compose({ snippet }) {
   const area = useRef(null);
   const copy = useAction();
-  return html`<label class="field">Compose 挂载片段<textarea ref=${area} readonly rows="6" value=${snippet} /></label>
+  return html`<label class="field">${t('composeSnippet')}<textarea ref=${area} readonly rows="6" value=${snippet} /></label>
     <button type="button" onClick=${() => copy.run(async () => {
-      try { await navigator.clipboard.writeText(snippet); return '已复制'; }
-      catch { area.current.select(); return '已选中片段，可使用系统复制操作。'; }
+      try { await navigator.clipboard.writeText(snippet); return t('copied'); }
+      catch { area.current.select(); return t('copySelection'); }
     })}>${settingsCopy.copySnippet}</button><${Feedback} action=${copy} />`;
 }
 
@@ -56,7 +56,7 @@ async function saveStorage(data, value, check, signal) {
       { check, signal });
   } catch (error) {
     if (error.message?.endsWith(': Invalid configuration value')) {
-      throw { ...error, message: '请检查文件夹位置。媒体库、待整理文件夹和状态目录必须互相独立。' };
+      throw { ...error, message: t('separatePaths') };
     }
     const message = error.message?.replace(/^(?:library\.path|mount_markers\.[^:]+|sources\.[^:]+): /, '');
     throw { ...error, message };
@@ -96,7 +96,7 @@ export function Storage({ data, status, version, guideStep }) {
   const sharedMount = data.settings['library.link_mode']?.value === 'hardlink';
   const useExample = !mounts.value?.mounts.some(mount => mount.roots.includes('library'))
     || sharedMount && (problem || mounts.value.notes.includes('hardlink_needs_one_mount'));
-  const snippet = useExample ? libraryExample(sharedMount) : mounts.value.compose.replace(/^#.*\n/, '# 加入 compose.yaml 中的 x-mediaagent\n');
+  const snippet = useExample ? libraryExample(sharedMount) : mounts.value.compose.replace(/^#.*\n/, t('composeHint') + '\n');
   function manual(key, title) {
     return html`<label class="field" data-key=${key}>${title}<input value=${value(key)} disabled=${Boolean(reason(key)) || sourcesSave.busy}
       onInput=${e => edit(key, e.target.value)} /></label>`;
@@ -106,21 +106,21 @@ export function Storage({ data, status, version, guideStep }) {
     sourcesSave.run(async signal => {
       const updates = changes(false);
       for (const row of added) {
-        if (!/^[A-Za-z0-9_-]{1,32}$/.test(row.name)) throw { message: '名称请使用 1 至 32 个英文字母、数字、短横线或下划线。' };
-        if (!row.path) throw { message: '请为待整理文件夹选择位置。' };
+        if (!/^[A-Za-z0-9_-]{1,32}$/.test(row.name)) throw { message: t('sourceNameFormat') };
+        if (!row.path) throw { message: t('chooseSource') };
         const key = sourceKey(row.name);
-        if (Object.hasOwn(updates, key)) throw { message: '文件夹名称已存在，请换一个名称。' };
+        if (Object.hasOwn(updates, key)) throw { message: t('nameTaken') };
         updates[key] = row.path;
         if (row.marker) updates[markerKey(row.name)] = row.marker;
       }
       await saveStorage(data, updates, base.guard(updates, { creating: added.map(row => sourceKey(row.name)) }), signal);
       clearSources();
-      return '下载目录已保存。';
+      return t('downloadsSaved');
     });
   }
   return html`<${Notice} message=${roots.error} />
-    ${problem && html`<aside class="notice" aria-label="媒体库挂载">
-      <strong>尚未发现可写的媒体库文件夹</strong>
+    ${problem && html`<aside class="notice" aria-label=${t('libraryMount')}>
+      <strong>${t('noWritableFolder')}</strong>
       <p>${settingsCopy.shareLibrary}</p>
       <details><summary>${t('technicalDetails')}</summary><${Compose} snippet=${snippet} /></details></aside>`}
     <${LibraryEditor} data=${data} guideStep=${guideStep} version=${version}
@@ -128,36 +128,36 @@ export function Storage({ data, status, version, guideStep }) {
       root=${value(libraryKey) || (guideStep ? roots.value?.recommended_library : '') || ''}
       chooseRoot=${p => edit(libraryKey, p)} markerEdits=${changes(true)} onSaved=${() => clear(true)} />
     <${Notice} message=${status?.library_error} />
-    ${!guideStep && html`<form class="settings-block" aria-label="下载目录" data-dirty=${sourcesDirty} onSubmit=${submitSources}>
-      <h3>下载目录</h3><p>${Object.keys(data.settings).some(k => k.startsWith('qbittorrent.')) ? 'qBittorrent 下载完成的文件' : '请选择要整理的文件夹。'}</p>
+    ${!guideStep && html`<form class="settings-block" aria-label=${t('downloadFolder')} data-dirty=${sourcesDirty} onSubmit=${submitSources}>
+      <h3>${t('downloadFolder')}</h3><p>${Object.keys(data.settings).some(k => k.startsWith('qbittorrent.')) ? t('completedQbit') : t('selectDownloads')}</p>
       <fieldset disabled=${!data.file.writable || sourcesSave.busy}>
         ${names.map(name => html`<div class="setting" key=${name}><strong>${name}</strong>
           <${FolderChoice} value=${value(sourceKey(name))} onChoose=${path => edit(sourceKey(name), path)}
             disabled=${Boolean(reason(sourceKey(name)))} />
           ${reason(sourceKey(name)) && html`<small>${reason(sourceKey(name))}</small>`}</div>`)}
-        ${added.map((row, i) => html`<div class="setting"><label class="field">名称<input required maxlength="32"
+        ${added.map((row, i) => html`<div class="setting"><label class="field">${t('browseName')}<input required maxlength="32"
           value=${row.name} onInput=${e => updateNew(i, 'name', e.target.value)} /></label>
           <${FolderChoice} value=${row.path} onChoose=${path => updateNew(i, 'path', path)} />
-          <button type="button" onClick=${() => setAdded(added.filter((_, n) => n !== i))}>移除</button></div>`)}
-        <div class="form-actions"><button type="button" onClick=${() => setAdded([...added, { name: '', path: '', marker: '' }])}>添加文件夹</button>
-          ${sourcesDirty && html`<button type="submit" class="primary">保存下载目录</button>`}</div></fieldset>
+          <button type="button" onClick=${() => setAdded(added.filter((_, n) => n !== i))}>${t('removeFile')}</button></div>`)}
+        <div class="form-actions"><button type="button" onClick=${() => setAdded([...added, { name: '', path: '', marker: '' }])}>${t('addFolder')}</button>
+          ${sourcesDirty && html`<button type="submit" class="primary">${t('saveDownloads')}</button>`}</div></fieldset>
       <${Feedback} action=${sourcesSave} /></form>`}
     <details class="storage-advanced" onToggle=${e => setAdvanced(e.currentTarget.open)}><summary>${guideStep ? settingsCopy.advanced : settingsCopy.mountDetails}</summary>
       <${StorageLayout} />
-      ${manual(libraryKey, '手动填写媒体库路径')}${manual(marker, '媒体库挂载标记')}
-      ${!guideStep && names.map(name => html`${manual(sourceKey(name), '手动填写路径 · ' + name)}
-        ${manual(markerKey(name), '挂载标记 · ' + name)}`)}
-      ${!guideStep && added.map((row, i) => html`<label class="field">手动填写路径 · ${row.name || '新文件夹'}
+      ${manual(libraryKey, t('enterLibraryPath'))}${manual(marker, t('libraryMarker'))}
+      ${!guideStep && names.map(name => html`${manual(sourceKey(name), t('manualPath') + ' ' + name)}
+        ${manual(markerKey(name), t('markerLabel') + ' ' + name)}`)}
+      ${!guideStep && added.map((row, i) => html`<label class="field">${t('manualPath')} ${row.name || t('newDirectory')}
         <input disabled=${sourcesSave.busy || !data.file.writable} value=${row.path} onInput=${e => updateNew(i, 'path', e.target.value)} /></label>
-        <label class="field">挂载标记 · ${row.name || '新文件夹'}
+        <label class="field">${t('markerLabel')} ${row.name || t('newDirectory')}
         <input disabled=${sourcesSave.busy || !data.file.writable} value=${row.marker} onInput=${e => updateNew(i, 'marker', e.target.value)} /></label>`)}
       <${Notice} message=${mounts.error} />
       ${!problem && html`<${Compose} snippet=${snippet} />`}
-      ${mounts.value?.notes.includes('host_path_assumed') && html`<p>请核对宿主机路径，片段假定它与容器内路径相同。</p>`}
+      ${mounts.value?.notes.includes('host_path_assumed') && html`<p>${t('checkHostPath')}</p>`}
       ${mounts.value?.unresolved.filter(row => row.reason === 'ambiguous_evidence').map(row =>
-        html`<p>${row.root} 的挂载信息不唯一，请核对路径证据。</p>`)}
+        html`<p>${row.root} ${t('unknownMount')}</p>`)}
       ${mounts.value && html`<${Sample} checked=${mounts.value.verification} />`}
-      <details><summary>路径证据与部署设置</summary><${Fields} data=${data}
+      <details><summary>${t('deploymentPaths')}</summary><${Fields} data=${data}
         matches=${key => /^(pathspace|path_evidence)\./.test(key)} /></details>
       ${!guideStep && html`<${History} matches=${key => matchesPage('storage', key)} metadataExplained=${libraryAdvanced}
         prefixes=${[...sections.storage, 'library.path']} settings=${data.settings}

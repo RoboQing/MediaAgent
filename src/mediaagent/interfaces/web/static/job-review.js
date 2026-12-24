@@ -3,7 +3,7 @@ import { readSettings, saveSettings } from './settings/revision.js';
 import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { useLoad } from './settings/fields.js';
 import { invoke } from './api.js';
-import { approvalMode, browseReason, pageProblems, label, libraryCopy, metadataDiagnostic, plain, t } from './strings.js';
+import { jobApprovalMode, browseReason, pageProblems, label, libraryCopy, metadataDiagnostic, plain, t } from './strings.js';
 import { Disclosure, Explanation, Notice, reveal, TechnicalDetails, TmdbLink, useModal } from './ui.js';
 import { ActionResult, describe, failureText, JobProgress, ReviewStatus, RollbackAction, Rows, WorkEntry, route, useReview } from './review-ui.js';
 
@@ -17,7 +17,7 @@ function matchText(match) {
   const title = plain(match.title || match.name);
   const original = match.original_title || match.original_name;
   const date = year(match.release_date || match.first_air_date);
-  return html`${date && date + t('matchYear')}《${title}》${original && original !== title && html`<small>${plain(original)}</small>`}`;
+  return html`${t('matchTitle')(title, date)}${original && original !== title && html`<small>${plain(original)}</small>`}`;
 }
 
 // Keep polling until the displayed review catches up, even if a reload fails or the worker locks again.
@@ -103,7 +103,7 @@ export function RecognitionDialog({ id, source, changed, close }) {
   return html`<${Correction} job=${job} source=${source} review=${{ ...review, standalone: true }} close=${close} />`;
 }
 
-function Correction({ job, source, review, close }) {
+function Correction({ job, source, review, close, candidates }) {
   const dialog = useModal();
   const row = job?.work_rows.find(item => item.root === source.root && item.path === source.path);
   function cancel(event) {
@@ -111,78 +111,145 @@ function Correction({ job, source, review, close }) {
     if (!review.origin || !review.busy) close();
   }
   return html`<dialog class="correction" ref=${dialog} aria-label=${t('correct')} onCancel=${cancel} onKeyDown=${e => { if (e.key === 'Escape') cancel(e); }}>
-    <h2>${t('correct')}</h2><p>${source.path}</p>
-    ${job ? html`<fieldset disabled=${review.busy}><${CorrectionDraft} job=${job} row=${row} review=${review} close=${close} /></fieldset>`
+    <h2>${t('correct')}</h2>
+    ${job ? html`<${CorrectionDraft} ...${{ job, row, review, close, candidates }} />`
       : html`<${ReviewStatus} review=${review} /><button onClick=${cancel}>${t('cancel')}</button>`}
   </dialog>`;
 }
 
-function CorrectionDraft({ job, row, review, close }) {
-  const [{ file, version }] = useState({ file: row, version: job.review_version });
-  const candidate = file?.candidate || {};
-  const [kind, setKind] = useState(candidate.type || (/S\d+E\d+/i.test(file?.path) ? 'tv' : 'movie'));
-  const [season, setSeason] = useState(candidate.season ?? '');
-  const [episodes, setEpisodes] = useState(candidate.episodes?.join(',') || '');
-  const [query, search] = useState({ title: candidate.title || '' });
-  const [choice, choose] = useState(candidate.title ? null : candidate.tmdb_id);
+function draftMappings(files, edits) {
+  const mappings = [];
+  for (const file of files) {
+    const edit = edits[file.index];
+    if (!edit) continue;
+    const mapping = { index: file.index, source: { root: file.root, path: file.path }, source_revision: file.source_revision };
+    if (!file.video) mapping.video_index = edit.video_index;
+    else if (edit.ignore || edit.ignore === false && !edit.kind) mapping.ignore = edit.ignore;
+    else {
+      const { kind, choice, season, episodes, library } = edit;
+      if (!(Number(choice) > 0)) return null;
+      Object.assign(mapping, { type: kind, tmdb_id: Number(choice), library });
+      if (kind === 'tv') {
+        if (season === '' || !/^\d+(,\d+)*$/.test(episodes)) return null;
+        Object.assign(mapping, { season: Number(season), episodes: episodes.split(',').map(Number) });
+      } else if (file.candidate?.tmdb_id === mapping.tmdb_id && file.candidate.edition) {
+        mapping.edition = file.candidate.edition;
+      }
+    }
+    mappings.push(mapping);
+  }
+  return mappings;
+}
+
+function CorrectionDraft({ job, row, review, close, candidates = [] }) {
+  // Keep the original source versions, including when a background refresh replaces the job.
+  const [{ files, version }] = useState({ files: job.work_rows, version: job.review_version });
+  const [file, select] = useState(row);
+  const [edits, setEdits] = useState(() => Object.fromEntries(candidates.map(({ index, candidate }) =>
+    [index, { kind: candidate.type, choice: candidate.tmdb_id,
+      season: candidate.season ?? '', episodes: candidate.episodes?.join(',') ?? '' }])));
+  const current = job.work_rows.find(item => item.id === file?.id);
+  const replaced = current?.source_revision && current.source_revision !== file?.source_revision;
+  // An explicit pairing or library choice can produce exactly the old paths.
+  const changed = files !== job.work_rows && files.some((item, i) => {
+    const next = job.work_rows[i];
+    return item.id !== next?.id || item.video_index !== next.video_index || item.preferred_library !== next.preferred_library;
+  });
+  const stale = replaced || changed || !current?.editable || version !== job.review_version || current.index !== file.index;
+  const staleMessage = replaced ? t('mappingSourceReplaced') : current?.explanation?.what || t('mappingChanged');
   const input = useRef(null);
-  useEffect(() => { input.current?.focus(); input.current?.select(); }, []);
-  const replaced = row?.source_revision && row.source_revision !== file?.source_revision;
-  const stale = replaced || !row?.editable || version !== job.review_version || row.id !== file?.id || row.index !== file.index;
-  const staleMessage = replaced ? t('mappingSourceReplaced') : row?.explanation?.what || t('mappingChanged');
+  useEffect(() => { input.current?.focus(); input.current?.select(); }, [file]);
+  const candidate = file?.candidate || {};
+  const edit = edits[file?.index] || {};
+  const kind = edit.kind || candidate.type || (/S\d+E\d+/i.test(file?.path) ? 'tv' : 'movie');
+  const season = edit.season ?? candidate.season ?? '';
+  const episodes = edit.episodes ?? candidate.episodes?.join(',') ?? '';
+  const title = edit.query?.title ?? candidate.title ?? '';
+  const query = edit.query || file;
+  function change(item, values) {
+    setEdits({ ...edits, [item.index]: { ...edits[item.index], ...values } });
+  }
+  function update(title, delay = false, type = kind) {
+    change(file, { kind: type, choice: null, query: { title, delay }, ...(type !== kind && { library: '' }) });
+  }
+  const layout = useLoad(signal => invoke('list_libraries', {}, signal), []);
   const matches = useLoad(async signal => {
-    if (stale || !query.title.trim()) return null;
+    if (!file?.video || stale || !title.trim()) return null;
     if (query.delay) await new Promise(resolve => setTimeout(resolve, 300));
     signal.throwIfAborted();
-    return invoke('search_metadata', { title: query.title.trim(), kind }, signal).then(
+    return invoke('search_metadata', { title: title.trim(), kind }, signal).then(
       rows => ({ query, rows: rows.filter(item => Number.isSafeInteger(item?.id) && item.id > 0 && !item.excluded) }),
       error => ({ query, error: failureText(error) }));
   }, [query]);
-  const { rows, error } = matches.value?.query === query ? matches.value : {};
+  const { rows, error } = matches.value && matches.value.query === query ? matches.value : {};
   const previous = candidate.type === kind && candidate.tmdb_id;
-  const restore = !file?.unverified && query.title.trim() === candidate.title;
+  const restore = !file?.unverified && title.trim() === candidate.title;
   const selected = rows?.length === 1 ? rows[0] : restore && rows?.find(item => item.id === previous);
+  const choice = Object.hasOwn(edit, 'choice') ? edit.choice : file?.unverified && candidate.title ? null : candidate.tmdb_id;
   const tmdbId = choice ?? selected?.id ?? '';
-  const searching = matches.loading && !query.delay;
-  function update(title, delay = false) {
-    choose(null);
-    search({ title, delay });
-  }
-  const television = kind === 'tv';
-  const ready = !stale && Number(tmdbId) > 0 && (!television || season !== '' && /^\d+(,\d+)*$/.test(episodes));
-  const mapping = ready && { index: file.index, source: { root: file.root, path: file.path },
-    source_revision: file.source_revision, type: kind, tmdb_id: Number(tmdbId),
-    ...(television ? { season: Number(season), episodes: episodes.split(',').map(Number) }
-      : previous === Number(tmdbId) && candidate.edition ? { edition: candidate.edition } : {}) };
+  const searching = matches.loading && !query?.delay;
+  const skipped = edit.ignore ?? file?.status === 'skipped';
+  const choosing = tmdbId || edit.kind || Object.hasOwn(edit, 'choice');
+  const draft = !file?.video || skipped || !choosing ? edits
+    : { ...edits, [file.index]: { ...edit, kind, season, episodes, choice: tmdbId } };
+  const mappings = !stale && draftMappings(files, draft);
+  const libraries = layout.value?.libraries.filter(item => item.type === kind) || [];
   const busy = review.busy || job.worker_busy;
-  return html`
-    <form class="pair" onSubmit=${event => { event.preventDefault(); update(query.title); }}>
-      <label class="field">${t('titleSearch')}<input type="search" autofocus ref=${input} value=${query.title}
+  function switchFile(next) {
+    setEdits(draft);
+    select(next);
+  }
+  function skipButton(item) {
+    if (!item.can_skip) return null;
+    const original = item.status === 'skipped';
+    const ignored = edits[item.index]?.ignore ?? original;
+    function toggle() {
+      const next = { ...edits };
+      if (item === file) next[item.index] = draft[item.index];
+      if (ignored !== original && !next[item.index]?.kind) delete next[item.index];
+      else next[item.index] = { ...next[item.index], ignore: !ignored };
+      setEdits(next);
+    }
+    return html`<button disabled=${busy} onClick=${toggle}>${t(ignored ? 'restoreFile' : 'skipFile')}</button>`;
+  }
+  return html`<fieldset disabled=${review.busy}>
+    <p>${file?.path}</p>
+    ${file?.video && !skipped && html`<div>
+    <form class="pair" onSubmit=${event => { event.preventDefault(); update(title); }}>
+      <label class="field">${t('titleSearch')}<input type="search" autofocus ref=${input} value=${title}
         readonly=${stale} maxLength="300" onInput=${e => update(e.target.value, true)} required /></label>
-      <button disabled=${stale || !query.title.trim() || searching}>${t(searching ? 'searching' : 'search')}</button>
+      <button disabled=${stale || !title.trim() || searching}>${t(searching ? 'searching' : 'search')}</button>
     </form>
     <fieldset><legend>${t('searchResults')}</legend><div aria-live="polite">
       ${!stale && error && html`<div class="notice" role="alert" ref=${scrollNear}>${error}</div>`}
       ${rows?.length === 0 && html`<p role="status" ref=${scrollNear}>${t('noTitles')}</p>`}
       ${rows && rows.map(item => html`<label class="check" key=${item.id}>
-        <input type="radio" name="work" disabled=${stale} checked=${Number(tmdbId) === item.id} onChange=${() => choose(item.id)} />
+        <input type="radio" name="work" disabled=${stale} checked=${Number(tmdbId) === item.id} onChange=${() => change(file, { choice: item.id })} />
         ${matchText(item)}</label>`)}
     </div></fieldset>
     <div class="pair"><label class="field">${t('type')}
-      <select aria-label=${t('type')} value=${kind} disabled=${stale} onChange=${e => { setKind(e.target.value); update(query.title); }}>
+      <select aria-label=${t('type')} value=${kind} disabled=${stale} onChange=${e => update(title, false, e.target.value)}>
         <option value="movie">${t('movie')}</option><option value="tv">${t('tv')}</option></select></label>
       <label class="field">${t('tmdbId')}<input type="number" min="1" value=${tmdbId} readonly=${stale}
-        onInput=${e => choose(e.target.value)} /></label></div>
-    ${television && html`<div class="pair"><label class="field">${t('season')}<input type="number" min="0" value=${season}
-      readonly=${stale} onInput=${e => setSeason(e.target.value)} /></label>
+        onInput=${e => change(file, { choice: e.target.value })} /></label></div>
+    ${kind === 'tv' && html`<div class="pair"><label class="field">${t('season')}<input type="number" min="0" value=${season}
+      readonly=${stale} onInput=${e => change(file, { season: e.target.value })} /></label>
       <label class="field">${t('episodes')}<input value=${episodes} readonly=${stale} placeholder=${t('episodeHint')}
-        onInput=${e => setEpisodes(e.target.value)} /></label></div>`}
+        onInput=${e => change(file, { episodes: e.target.value })} /></label></div>`}
+    ${tmdbId && (libraries.length > 1 || file.preferred_library) && html`<label class="field">${t('reviewLibrary')}
+      <select aria-label=${t('reviewLibrary')} disabled=${stale} value=${edit.library ?? file.preferred_library ?? ''}
+        onChange=${e => change(file, { library: e.target.value })}>
+        <option value="">${t('useSettings')}</option>
+        ${libraries.map(item => html`<option value=${item.name}>${item.name}</option>`)}
+      </select></label>`}
+    ${!stale && tmdbId && html`<div><${LibraryException} kind=${kind} tmdbId=${tmdbId} review=${review} at=${file.id} />
+      <small> ${t('saveAsException')}</small></div>`}
+    </div>`}
     ${stale && html`<p class="notice" role="alert" ref=${reveal} tabindex="-1">${staleMessage}</p>`}
-    <${MappingPreview} mapping=${mapping} job=${job} version=${version} review=${review}
-      at=${file?.id} busy=${busy} close=${close} hint=${stale ? '' : t(tmdbId ? 'checkMapping' : 'chooseWork')}>
-      ${!stale && html`<div><${LibraryException} kind=${kind} tmdbId=${tmdbId} review=${review} at=${file.id} /></div>`}
-    </${MappingPreview}>
-    <${ActionResult} review=${review} at=${file?.id} />`;
+    <${MappingPreview} ...${{ mappings, job, version, review, busy, close, stale, files, file, edits, change, skipButton, switchFile }}
+      hint=${file?.video ? t(tmdbId ? 'checkMapping' : 'chooseWork') : t('pickPair')} />
+    <${ActionResult} review=${review} at=${file?.id} />
+  </fieldset>`;
 }
 
 function scrollNear(node) {
@@ -190,39 +257,111 @@ function scrollNear(node) {
 }
 
 function showTarget(node) {
-  if (node && document.activeElement.type !== 'search') scrollNear(node.parentElement);
+  if (node && document.activeElement.type !== 'search' && !document.activeElement.closest('.review-files')) {
+    scrollNear(node.parentElement);
+  }
 }
 
-function MappingPreview({ mapping, job, version, review, at, busy, close, hint, children }) {
-  const args = { job_id: job.id, expected_plan_id: version };
-  const key = JSON.stringify(mapping);
-  const preview = useLoad(async signal => mapping && {
-    key, result: await invoke('preview_recognition', { ...args, mapping }, signal),
+const sourceKey = item => JSON.stringify([item.root, item.path ?? item.source]);
+
+function previewTargets(result) {
+  const targets = new Map();
+  for (const item of result.items) targets.set(sourceKey(item), item.target);
+  for (const item of result.skipped_items) targets.set(sourceKey(item), t('targetConflict') + ' · ' + item.target);
+  for (const item of result.skipped_sources) targets.set(sourceKey(item), t('skippedFile'));
+  for (const item of result.deferred_sources) targets.set(sourceKey(item), t('guidePending'));
+  return targets;
+}
+
+function ReviewFiles({ files, file, targets, latest, edits, change, skipButton, switchFile }) {
+  const folder = row => row.path.slice(0, row.path.lastIndexOf('/') + 1);
+  const videos = files.filter(row => row.video && row.index != null);
+  return html`<ul class="review-files" aria-label=${t('reviewFiles')}>${files.map(row => {
+    const edit = edits[row.index];
+    const skipped = edit?.ignore ?? row.status === 'skipped';
+    const target = targets?.get(sourceKey(row));
+    const updated = latest?.get(row.id);
+    const owners = !row.video && row.editable && videos.filter(v => row.root === v.root && folder(v) === folder(row));
+    return html`<li key=${row.id} aria-current=${file === row ? 'true' : undefined}>
+      <strong>${row.root}/${row.path}</strong>
+      ${target && html`<div>→ ${target}</div>`}
+      ${target && target !== row.target && html`<small>${row.target ? t('originalTarget') + row.target : t('newDestination')}</small>`}
+      ${!target && targets && html`<div>${row.video ? row.status_text : t('notInTask')}</div>`}
+      ${updated && updated.target !== row.target && html`<div>${t('currentPlan')} ${updated.target || updated.status_text}</div>`}
+      ${updated && updated.video_index !== row.video_index && html`<div>${t('currentPair')} ${files[updated.video_index]?.path || t('autoPair')}</div>`}
+      ${updated && updated.preferred_library !== row.preferred_library && html`<div>${t('currentLibrary')} ${updated.preferred_library || t('useSettings')}</div>`}
+      ${updated?.source_revision && updated.source_revision !== row.source_revision && html`<div>${t('sourceChanged')}</div>`}
+      ${owners && html`<label>${t('pairedVideo')}<select aria-label=${t('pairedVideo') + ' ' + row.path}
+          value=${edit ? edit.video_index ?? '' : row.video_index ?? ''}
+          onChange=${e => change(row, { video_index: e.target.value ? Number(e.target.value) : null })}>
+        <option value="">${t('autoPair')}</option>
+        ${owners.map(v => html`<option value=${v.index}>${v.path}</option>`)}
+      </select></label>`}
+      ${row.video && row.editable && html`<div class="row-actions">
+        ${row !== file && !skipped && html`<button onClick=${() => switchFile(row)}>${t('correct')}</button>`}
+        ${skipButton(row)}
+      </div>`}
+    </li>`;
+  })}</ul>`;
+}
+
+function MappingPreview({ mappings, job, version, review, busy, close, hint, stale, ...editor }) {
+  const { file } = editor;
+  const at = file?.id;
+  const single = !stale && editor.files.length === 1;
+  const args = { job_id: job.id, expected_plan_id: version, mappings };
+  const key = JSON.stringify(mappings);
+  const preview = useLoad(async signal => mappings && {
+    key, result: await invoke('preview_review', args, signal),
   }, [job, key]);
   useEffect(() => {
     if (preview.code === 'plan_changed' || preview.code === 'source_changed') review.run(null, at);
   }, [preview.code]);
   const result = !preview.loading && preview.value?.key === key && preview.value.result;
+  const targets = result ? previewTargets(result) : null;
+  const previous = useRef(null);
+  if (targets) previous.current = targets;
+  const latest = stale ? new Map(job.work_rows.map(row => [row.id, row])) : null;
+  const target = file && targets?.get(sourceKey(file));
   const conflicts = result && Object.values(result.conflicts).flat();
-  async function save() {
-    let saved;
+  const blocked = busy || !mappings?.length || !result?.review_token || !!conflicts.length || !!result.mount_explanation;
+  const ready = !blocked && result.valid && result.items.length &&
+    !result.deferred_sources.length && !result.unavailable.length;
+  async function save(approve) {
+    let saved, updated;
     await review.run(async signal => {
-      const updated = await invoke('resume_task', { ...args, mappings: [result.mapping] }, signal);
-      saved = t(updated.status === 'NEEDS_INPUT' ? 'jobUpdated' : 'mappingSaved');
-      // A standalone dialog closes into a list that refreshes its own data.
+      updated = await invoke('resume_task', { ...args, approve, review_token: result.review_token,
+        ...(approve && { expected_execution: 'apply' }) }, signal);
+      if (approve && ['FAILED', 'NEEDS_INPUT'].includes(updated.status)) {
+        const data = await review.reload();
+        const job = data.job || data;
+        throw { message: job.explanation?.what || job.status_text };
+      }
+      saved = t(approve ? 'approvedRunning' : updated.status === 'NEEDS_APPROVAL' ? 'mappingSaved' : 'jobUpdated');
       return review.standalone ? false : saved;
     }, at);
-    if (saved) close(saved);
+    if (saved) close(saved, updated.status);
   }
-  return html`<div class="folder-preview" aria-live="polite"><strong>${t('targetPath')}</strong>
+  return html`<div>
+    ${!stale && html`<div class="folder-preview" aria-live="polite"><strong>${t('targetPath')}</strong>
     ${preview.error ? html`<p role="alert" ref=${scrollNear}>${preview.error}</p>`
-      : html`<p ref=${result ? showTarget : null}>${result ? result.target : mapping ? t('loading') : hint}</p>`}
-    ${result && html`${conflicts.length > 0 && html`<p>${t('previewConflict')}${conflicts.join('、')}</p>`}
-      ${result.ambiguous_existing_works.length > 0 && html`<p>${t('previewFolders')}${result.ambiguous_existing_works.join('、')}</p>`}
+      : html`<p ref=${target && mappings.length ? showTarget : null}>${target || (mappings?.length && !result ? t('loading') : hint)}</p>`}
+    ${result && html`${conflicts.length > 0 && html`<p role="alert">${t('previewConflict')}${conflicts.join(t('listSeparator'))}</p>`}
+      ${result.ambiguous_existing_works.length > 0 && html`<p>${t('previewFolders')}${result.ambiguous_existing_works.join(t('listSeparator'))}</p>`}
       ${result.unavailable.map(item => html`<p>${item.path} ${item.explanation.what} ${item.explanation.fix}</p>`)}
-      <${Explanation} explanation=${result.mount_explanation} />`}</div>
-    <div class="form-actions">${children}<button disabled=${review.busy} onClick=${close}>${t('cancel')}</button>
-      <button class="primary" disabled=${busy || !result?.valid} onClick=${save}>${t('submitMapping')}</button></div>`;
+      <${Explanation} explanation=${result.mount_explanation} />`}</div>`}
+    ${!single && html`<fieldset disabled=${busy || stale}><legend>${t('reviewFiles')}</legend>
+      ${stale && previous.current && html`<p>${t('stalePreview')}</p>`}
+      <${ReviewFiles} ...${editor} targets=${stale ? previous.current : targets} latest=${latest} />
+    </fieldset>`}
+    ${result && !ready && !blocked && html`<p>${t('saveWhileReviewing')}</p>`}
+    <div class="form-actions">
+      ${single && html`<div>${editor.skipButton(file)}</div>`}
+      <button disabled=${review.busy} onClick=${close}>${t('cancel')}</button>
+      <button disabled=${blocked} onClick=${() => save(false)}>${t('submitMapping')}</button>
+      ${job.resolved_policy.execution === 'apply' && html`<button class="primary" disabled=${!ready}
+        onClick=${() => save(true)}>${t('confirmOrganize')}</button>`}</div>
+  </div>`;
 }
 
 export function useWorkDialog(review, at) {
@@ -231,9 +370,15 @@ export function useWorkDialog(review, at) {
     review.clearResult();
     setActive({ id, source, action, trigger });
   }
-  function close(notice) {
+  function close(notice, status) {
+    if (status === 'NEEDS_APPROVAL') {
+      // Refresh the list on approval or dismissal. The original edit button may be gone.
+      setActive({ id: active.id, source: active.source, action: 'review', saved: notice });
+      return;
+    }
     setActive(null);
-    if (typeof notice === 'string') review.run(notice, at);
+    const message = typeof notice === 'string' ? notice : active.saved;
+    if (message) review.run(message, at);
     else reveal(active.trigger);
   }
   const dialog = active && (active.action === 'correct'
@@ -351,10 +496,10 @@ export function JobReview({ id, changed, compact }) {
       return t('jobUpdated');
     });
   }
-  function confirm(at, indices) {
+  function confirm(at, index) {
     act(at, async signal => {
       const result = await invoke('confirm_recognition', { job_id: id, expected_plan_id: job.review_version,
-        ...(indices ? { indices } : {}) }, signal);
+        indices: [index] }, signal);
       return t(result.status === 'NEEDS_INPUT' ? 'jobUpdated' : 'recognitionConfirmed');
     });
   }
@@ -377,9 +522,9 @@ export function JobReview({ id, changed, compact }) {
   });
   const buttonText = (at, text, pending) => t(review.busy && review.origin === at ? pending : text);
   const result = at => html`<${ActionResult} review=${review} at=${at} />`;
-  const mainActions = ['replan', 'confirmAll', 'approve', 'retry', 'skipScrape', 'rollback'];
+  const mainActions = ['replan', 'approve', 'retry', 'skipScrape', 'rollback'];
   const approval = job.status === 'NEEDS_APPROVAL' && job.resolved_policy.execution === 'apply' && !replan && html`<button class="primary" disabled=${review.busy || job.can_retry_plan || !!validationError || validation?.valid === false}
-        onClick=${approve}>${buttonText('approve', 'approve', 'approving')}</button>`;
+        onClick=${approve}>${buttonText('approve', placed ? 'approve' : 'confirmOrganize', 'approving')}</button>`;
   const retry = mayRetry && html`<button disabled=${review.busy} onClick=${() => run('retry', 'resume_task', {}, 'retried')}>${buttonText('retry', job.step === 'verify' ? 'reverify' : 'retry', 'retrying')}</button>`;
   if (compact) {
     const row = rows.find(r => r.id === compact.source?.id);
@@ -398,7 +543,7 @@ export function JobReview({ id, changed, compact }) {
           ${conflicts[item.target] && html`<p>${t('targetConflict')}</p>`}</li>`)}</ul>`
         : row && html`<h3>${t('sourceFile')}</h3>${row.root}/${row.path}
         <h3>${t('targetPath')}</h3>${row.target_text}`}
-      <p>${approvalMode(job.resolved_policy, job.mode_override)}${row?.mode && ' · ' + t(row.mode)}</p>
+      <p>${jobApprovalMode(job)}${row?.mode && ' · ' + t(row.mode)}</p>
       <a href=${route('jobs', id)}>${t('fullJob')}</a>
       ${job.worker_busy && html`<p role="status">${t('workerBusy')}</p>`}
       <${Notice} message=${validationError || (!reviewPlan && conflicts[row?.target] && t('targetConflict'))} />
@@ -407,9 +552,9 @@ export function JobReview({ id, changed, compact }) {
         ${correct && html`<button disabled=${review.busy} onClick=${compact.edit}>${t('correct')}</button>`}
         ${taskAction}</div>${result(review.origin)}`;
   }
-  function openMapping(row, trigger) {
+  function openMapping(row, trigger, candidates) {
     review.clearResult();
-    edit({ source: row, close() {
+    edit({ source: row, candidates, close() {
       const parent = editingSource.current?.closest('tr');
       edit(null);
       requestAnimationFrame(() => {
@@ -434,22 +579,25 @@ export function JobReview({ id, changed, compact }) {
         <p class="row-note">${row.status_text}</p>
         ${!row.explanation && html`<p>${row.reason_text}</p>`}<div class="row-actions">
         <${LibraryException} kind=${allowException && row.candidate?.type} tmdbId=${row.candidate?.tmdb_id} review=${review} at=${key} />
-        ${confirmable.has(row.index) && html`<button disabled=${review.busy} onClick=${() => confirm(confirmFile, [row.index])}>
+        ${confirmable.has(row.index) && html`<button disabled=${review.busy} onClick=${() => confirm(confirmFile, row.index)}>
           ${buttonText(confirmFile, 'confirmRecognition', 'confirming')}</button>`}
         ${(row.can_skip || row.action === 'restore') && html`<button disabled=${review.busy || editingBlocked} onClick=${() => toggleSkip(row, skip)}>
           ${buttonText(skip, row.status === 'skipped' ? 'restoreFile' : 'skipFile', 'submitting')}</button>`}
-        ${editable && html`<button disabled=${review.busy || (!recoverable && editingBlocked)} onClick=${event => openMapping(row, event.currentTarget)}>${t('correct')}</button>`}
+        ${editable && html`<button disabled=${review.busy || (!recoverable && editingBlocked)} onClick=${event => openMapping(row, event.currentTarget)}>${row.video ? t('correct') : t('pairSubtitle')}</button>`}
       </div></div>`,
     ] };
   }
   return html`<${ReviewStatus} review=${review} /><section class="panel job-summary">
     <header><h2>${plain(job.title)}</h2></header><small>${t('scrapeHint')}</small>
     <p class="job-status"><${JobProgress} job=${job} />
-      ${job.resolved_policy && ' · ' + approvalMode(job.resolved_policy, job.mode_override)}</p>
+      ${job.resolved_policy && ' · ' + jobApprovalMode(job)}</p>
     ${job.worker_busy && html`<p role="status">${t('workerBusy')}</p>`}
     <div class="review-actions job-actions">
       ${(replan || job.mode_changed) && html`<button class="primary" disabled=${review.busy || !replan} onClick=${() => run('replan', 'replan_job', { expected_plan_id: job.plan, current_settings: true, formal: formalAction }, formalAction ? 'formalPlanReady' : 'replanned')}>${buttonText('replan', formalAction ? 'formalOrganize' : 'replanCurrent', 'replanning')}</button>`}
-      ${confirmable.size > 0 && html`<button class="primary" disabled=${review.busy} onClick=${() => confirm('confirmAll')}>${buttonText('confirmAll', 'confirmAll', 'confirming')}</button>`}
+      ${confirmable.size > 0 && html`<button class="primary" disabled=${review.busy} onClick=${event => {
+        const candidates = rows.filter(row => confirmable.has(row.index));
+        openMapping(candidates[0], event.currentTarget, candidates);
+      }}>${t('confirmAll')}</button>`}
       ${approval}
       ${retryValidation && html`<button disabled=${review.busy} onClick=${() => review.run(null, 'refresh')}>${t('retryValidation')}</button>`}
       ${job.can_skip_scrape && html`<button disabled=${review.busy}
@@ -474,13 +622,13 @@ export function JobReview({ id, changed, compact }) {
     <${Explanation} explanation=${job.explanation}>
       ${manualFile && job.review_version && html`<button disabled=${review.busy}
         onClick=${event => openMapping(manualFile, event.currentTarget)}>${t('correct')}</button>`}
-      ${job.error_details?.folders?.length > 0 && html`<p>发给 TMM 的文件夹：</p><ul aria-label="发给 TMM 的文件夹">${job.error_details.folders.map(folder =>
+      ${job.error_details?.folders?.length > 0 && html`<p>${t('tmmFolders')}</p><ul aria-label=${t('tmmFolders')}>${job.error_details.folders.map(folder =>
         html`<li><code>${folder}</code></li>`)}</ul>`}</${Explanation}>
     ${mountWarning && job.explanation?.code !== mountWarning.code && html`<${Explanation}
       explanation=${validation?.mount_explanation || plan?.mount_explanation} />`}
     <${TechnicalDetails} rows=${[[t('jobId'), id], [t('planId'), plan?.id], [t('statusCode'), job.status], [t('stepCode'), job.step],
       [t('errorCode'), job.explanation?.code], [t('errorMessage'), metadataDiagnostic(job.explanation?.code, rawError) || job.review_error],
-      ['挂载检查', mountWarning?.message !== job.error ? mountWarning?.message : null]]}>
+      [t('mountCheck'), mountWarning?.message !== job.error ? mountWarning?.message : null]]}>
       <h2>${t('evidence')}</h2>
       ${[[t('ruleHints'), decision.rule_hints], [t('aiDecision'), { ...decision, rule_hints: undefined, warnings: job.warnings }],
         [t('libraryMatches'), [...new Set((plan?.items || []).map(item => item.existing_work).filter(Boolean)),
@@ -492,7 +640,7 @@ export function JobReview({ id, changed, compact }) {
       html`<div><dt>${key}</dt><dd>${count}</dd></div>`)}</dl>
       <${Rows} columns=${['sourceFile', 'recognition', 'targetPath', 'status']} caption=${t('fileReview')}
         rows=${rows.map(reviewRow)} /></section>
-    ${editing && html`<${Correction} job=${job} source=${editing.source} review=${actionReview} close=${editing.close} />`}
+    ${editing && html`<${Correction} job=${job} review=${actionReview} ...${editing} />`}
     <${Notice} message=${validationError || (job.plan_staleness && browseReason(job.plan_staleness)) || job.review_error && t('reviewUnavailable')} />
     ${Object.keys(paths).length > 0 && html`<section class="panel"><h2>${t('fileConflict')}</h2><${Rows} caption=${t('fileConflict')}
       columns=${['targetPath', 'existingFile']} rows=${Object.entries(paths).map(([target, files]) =>

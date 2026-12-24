@@ -1,14 +1,6 @@
-import json
 from enum import StrEnum
-from functools import cache
-from pathlib import Path
 
-
-@cache
-def settings_catalog():
-    """Shared field labels and diagnostics used by settings and integration errors."""
-    path = Path(__file__).parent / "interfaces/web/static/settings-catalog.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+from .i18n import msg, settings_catalog
 
 
 class ErrorCode(StrEnum):
@@ -103,23 +95,21 @@ class PlanImpact(AgentError):
 
 class HardlinkCrossMount(AgentError):
     def __init__(self, source_root, library, *, exdev=False):
-        cause = "创建硬链接时系统返回 EXDEV。" if exdev else "预检发现两端的挂载 ID 不同。"
+        cause = msg("exdev") if exdev else msg("mount_id")
         super().__init__(ErrorCode.HARDLINK_CROSS_MOUNT,
-                         f"下载源 {source_root}，媒体库 {library}。{cause}"
-                         "硬链接要求源文件和媒体库在同一个挂载中。请将共同的上级目录整体可写挂载到容器。"
-                         "若已整体挂载，请确认两端位于同一文件系统。使用 Btrfs 时还须位于同一子卷。"
-                         '也可改用软链接（[library] link_mode = "symlink"）。')
+                         msg("cross_mount", source_root=source_root, library=library, cause=cause))
 
 
 class SettingError(AgentError):
     """A setting key and a diagnostic safe to display without its value."""
 
-    def __init__(self, code, location, reason):
-        super().__init__(code, f"{location}: {reason}")
+    def __init__(self, code, location, reason, *, details=None):
+        super().__init__(code, f"{location}: {reason}", details=details)
+        self.reason = reason
         self.location = location
 
 
 class RedirectConfirmation(SettingError):
     def __init__(self, key, acknowledgement):
-        super().__init__("permission_denied", key, "更改地址将向新端点发送现有凭据，请明确确认。")
+        super().__init__("permission_denied", key, msg("confirm_redirect"))
         self.acknowledgement = acknowledgement

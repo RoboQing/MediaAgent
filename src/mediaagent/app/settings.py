@@ -11,9 +11,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..capabilities import OFFSET, PAGE_100, capability
+from ..i18n import msg, language
 from ..config.libraries import apply_plex_choices, library_layout, plex_assignments, plex_sections_include, requires_legacy_routing, validate_layout
 from ..config.catalog import SETTINGS_CATALOG, TMM_PENDING_MINUTES, LIBRARY_MESSAGES, PERMISSIONS, backend_selection, default_model_url, model_provider, display, lookup, visible_entries, key_parts, setting_label
-from ..config.file_service import (CALL_AUDIENCE, HISTORY, INVALID, MIXED_LAYOUT, PLEX_PROVISIONAL, PRIVATE_PENDING, SNAPSHOT, assign, file_error,
+from ..config.file_service import (CALL_AUDIENCE, HISTORY, INVALID, PLEX_PROVISIONAL, PRIVATE_PENDING, SNAPSHOT, assign, file_error,
                                    flattened, hardlink_storage_error, instance_guards, public_history, require_confirmation)
 from ..config.proposals import (CREDENTIALS, allocate_references, can_rollback, check_reference_ownership, effective_endpoint, endpoint_subjects,
                                 endpoints_match, integration_path, integration_settings, proposal_heads, recorded_endpoint,
@@ -25,8 +26,8 @@ from ..errors import AgentError, RedirectConfirmation, SettingError
 from ..library.files import DEFAULT_LIBRARY_MARKER, Files, stage_library_marker, stage_library_folders
 from ..paths.directories import open_directory
 from ..paths.topology import absolute, remote_key
-from .explanations import AI_SETTINGS_CHANGE, PAGE_MESSAGES, web_change_note
-from .inspection import PLEX_LIBRARY_OMITTED, plex_endpoint_stamp, plex_section_choices, provisional_record
+from .explanations import PAGE_MESSAGES, web_change_note
+from .plex_paths import PLEX_LIBRARY_OMITTED, plex_endpoint_stamp, plex_section_choices, provisional_record
 from .secrets import private_file_identity, private_entry, private_write, retry_private_cleanup
 from ..integrations.scrapers.tmm import local_tmm_ready, tmm_busy_message, tmm_probe_timeout
 from ..integrations.http import read_secret_file, secret
@@ -182,12 +183,9 @@ def tmm_source_mapping(config, value):
     raise AgentError("invalid_path", SETTINGS_CATALOG["taskMessages"]["invalidSource"])
 
 
-TMM_VIEW_MESSAGE = "TMM 路径由部署配置提供。请在「媒体库 → 高级 · 挂载详情 → 路径证据与部署设置」核对 TMM 的路径。"
-
-
 def tmm_sources_mapping(config, sources):
     if config.path_space.has_view("tmm"):
-        raise AgentError("invalid_path", TMM_VIEW_MESSAGE)
+        raise AgentError("invalid_path", msg("tmm_view"))
     if isinstance(sources, str):
         return tmm_source_mapping(config, sources)
     messages = SETTINGS_CATALOG["taskMessages"]
@@ -268,37 +266,37 @@ def setting_override(data, path):
 def verification_reason(exc, kind):
     # Only return fixed diagnostics. Adapters and HTTP responses can quote candidate values.
     if (isinstance(exc, TimeoutError) or getattr(exc, "timed_out", False) or
-            kind == "tmm" and isinstance(exc, SettingError) and "超时" in str(exc)):
-        return "连接超时，请确认服务已启动，并检查 MediaAgent 与服务之间的网络。"
+            kind == "tmm" and isinstance(exc, SettingError) and (exc.details or {}).get("reason") == "timeout"):
+        return msg("service_timeout")
     if isinstance(exc, AgentError):
-        if exc.code == "authentication" or getattr(exc, "http_status", None) in {401, 403} or str(exc) in {
-                "Service returned HTTP 401", "Service returned HTTP 403"}:
+        if exc.code == "authentication" or getattr(exc, "http_status", None) in {401, 403}:
             if kind == "qbittorrent":
-                return "qBittorrent 登录失败，请检查用户名和密码，并在 qBittorrent 的 Web UI 设置中检查 IP 白名单。"
-            return "服务拒绝登录，请到服务设置中核对令牌或 API 密钥及其访问权限。"
+                return msg("qbit_auth")
+            return msg("service_auth")
         if exc.code == "remote_unavailable":
-            return "无法连接服务，请在服务设置中核对地址和端口，并确认服务已启动。"
+            return msg("service_unreachable")
         if exc.code == "tmm_busy":
             return tmm_busy_message()
-        if exc.code == "configuration" and str(exc) == "Invalid HTTP header value":
-            return "凭据含有不能用于 HTTP 请求头的字符"
-        if kind == "plex" and str(exc) == "Provided Plex libraries are unavailable":
-            return "Plex 未返回已选择的媒体库，请重新选择影片或剧集媒体库。"
-    return "服务未通过连接验证，请核对服务地址、凭据和访问权限。"
+        if exc.code == "configuration" and (exc.details or {}).get("reason") == "invalid_header":
+            return msg("invalid_header")
+        if kind == "plex" and (exc.details or {}).get("reason") == "plex_not_found":
+            return msg("plex_not_found")
+    return msg("connection_failed")
 
 
 @contextmanager
-def credential_locks(store, wait_timeout):
+def settings_locks(store, wait_timeout=None, *, setup_held=False):
     deadline = time.monotonic() + wait_timeout if wait_timeout is not None else None
     with ExitStack() as locks:
-        for name in ("setup", "worker", "execution"):
+        names = ("worker", "execution") if setup_held else ("setup", "worker", "execution")
+        for name in names:
             # SQLite retries the exclusive lock until the timeout expires.
             timeout = 1 if deadline is None else max(0, deadline - time.monotonic())
             try:
                 locks.enter_context(store.lock(name, timeout=timeout))
             except AgentError as exc:
                 if deadline is not None and exc.code == "busy":
-                    raise SettingError("verification_failed", "tmm", "等待本地任务锁超时，请稍后再试。") from None
+                    raise SettingError("verification_failed", "tmm", msg("lock_timeout"), details={"reason": "timeout"}) from None
                 raise
         yield
 
@@ -306,6 +304,117 @@ def credential_locks(store, wait_timeout):
 LIBRARY_FIELDS = {"library.path", "mount_markers.library", "library.libraries", "library.exceptions",
                   "library.defaults.movie", "library.defaults.tv", "library.language", "tmdb.language", "library.link_mode",
                   "library.seed_nfo", "recognition.verify", "anidb.enabled", "anidb.local_port"}
+
+
+def _check_revert(base, current, changes, expected, undo_removal):
+    """Check the saved section and field fingerprints against this attempt's input."""
+    for subject, states in expected.get("sections", {}).items():
+        if subject_hash(base, subject, resolve_endpoint=False) != states["after"]["fingerprint"]:
+            raise AgentError("configuration_changed", msg("service_changed"))
+    if "sections" not in expected and not expected.get("section_after"):
+        # Older field-level history could only say that no catalogued fields remained.
+        empty = instance_guards(changes, {})
+        ambiguous = {key_parts(prefix[:-1]) for prefix, digest in expected.get("instance_guards", {}).items()
+                     if digest == empty.get(prefix)}
+        if ambiguous.intersection(table_paths(base)):
+            raise AgentError("configuration_changed", msg("service_changed"))
+    if undo_removal:
+        subject = expected["credential_subject"]
+        guard = expected.get("section_after")
+        if guard is None:
+            # Older removals always deleted the section, including empty tables.
+            guard = subject_hash({}, subject, resolve_endpoint=False)
+        if subject_hash(base, subject, resolve_endpoint=False) != guard:
+            raise AgentError("configuration_changed", msg("service_changed"))
+    if (any(current.get(key) != value for key, value in expected["after"].items())
+            or instance_guards(changes, current) != expected.get("instance_guards", {})):
+        raise AgentError("configuration_changed", msg("app_history_mismatch"))
+
+
+def _check_redirect(before, after, changes, expected, confirm_redirect, operator):
+    """Require confirmation before sending a retained credential to another destination."""
+    redirected = False
+    destinations = set()
+    for subject in endpoint_subjects(changes):
+        kind, name = subject.split(":", 1)
+        old = integration_settings(before, kind, name)
+        new = integration_settings(after, kind, name)
+        if not any(old.get(ref) and old[ref] == new.get(ref)
+                   for field in CREDENTIALS[kind] for ref in (field + "_file", field + "_env")):
+            continue
+        if kind == "model" and not operator and any(
+                old.get(k) != new.get(k) for k in ("url", "url_env", "provider", "preset")):
+            redirected = True
+        destination = effective_endpoint(after, subject)
+        if effective_endpoint(before, subject) != destination:
+            key = display((*integration_path(kind, name), "url"))
+            if destination is None:
+                raise SettingError("configuration", key, msg("invalid_endpoint"))
+            destinations.add(resolved_endpoint(after, subject))
+    if destinations:
+        if expected:
+            operation = {"action": "revert", "entry_id": expected["id"]}
+            location = "settings_revert"
+        else:
+            location, value = next(iter(changes.items()))
+            operation = {"action": "unset" if value is None else "set", "key": location}
+        acknowledgement = {**operation, "endpoints": sorted(destinations)}
+        if confirm_redirect != acknowledgement:
+            raise RedirectConfirmation(location, acknowledgement)
+        return True
+    return redirected
+
+
+def _prune_empty_tables(target, changes, changed):
+    # TOML can omit implicit parents once their last backend is removed.
+    removing_model = any(key.startswith("intelligence.backends.") and key.endswith(".type") and changes[key] is None
+                         for key in changed)
+    # Undo an add (or remove an instance) without leaving empty tables.
+    for path in sorted(map(key_parts, changed), key=len, reverse=True):
+        model_route = removing_model and path[:2] == ("intelligence", "routing")
+        if path[0] not in CREDENTIALS and path[:2] != ("intelligence", "backends") and not model_route:
+            continue
+        for depth in range(len(path) - 1, 0, -1):
+            if not removing_model and path[:depth] in {("intelligence",), ("intelligence", "backends")}:
+                break
+            parent = target
+            for part in path[:depth - 1]:
+                parent = parent.get(part, {})
+            if parent.get(path[depth - 1]) == {}:
+                del parent[path[depth - 1]]
+
+
+def _prepare_library_form(config, current, parsed, requested, changes):
+    current["library.libraries"] = parsed.layout["libraries"]
+    library = config.library
+    selected = requested.get("library.path")
+    if selected and (selected == current.get("library.path") or same_library_selection(selected, library)):
+        changes.pop("library.path")
+    new_library = "library.path" in changes
+    existing_marker = config.mount_markers.get("library")
+    marker = requested.get("mount_markers.library", existing_marker)
+    if new_library or "mount_markers.library" in requested:
+        marker = marker or DEFAULT_LIBRARY_MARKER
+    if not new_library and "library.libraries" in requested:
+        marker = existing_marker
+    if marker != existing_marker:
+        changes["mount_markers.library"] = marker
+    else:
+        changes.pop("mount_markers.library", None)
+
+
+def _prepare_removal(base, current, changes, remove, removed_hash):
+    require_confirmation()
+    fingerprint = subject_hash(base, ":".join(remove))
+    if removed_hash is not None and removed_hash != fingerprint:
+        raise AgentError("configuration_changed", msg("service_stale"))
+    prefix = display(integration_path(*remove)) + "."
+    changes.clear()
+    changes.update({k: None for k in current if k.startswith(prefix)
+                    and not (remove == ("tmm", "default") and k == "tmm.executable")})
+    if not changes and not (remove == ("tmm", "default") and "tmm.executable" in current):
+        raise AgentError("not_found", msg("service_missing"))
+    return fingerprint
 
 
 class SettingsCapabilities:
@@ -337,7 +446,7 @@ class SettingsCapabilities:
         elif action == "set-default":
             layout["defaults"][row["type"]] = name
         else:
-            raise AgentError("invalid_arguments", "未知媒体库操作。")
+            raise AgentError("invalid_arguments", msg("library_action"))
         validate_layout(layout)
         changes = {"library.libraries": rows, "library.exceptions": layout["exceptions"],
                    **{"library.defaults." + k: v for k, v in layout["defaults"].items()}}
@@ -346,12 +455,13 @@ class SettingsCapabilities:
 
     @capability("read")
     def model_presets(self):
-        return [asdict(preset) for preset in MODEL_PRESETS.values()]
+        return [{**asdict(preset), "display_name": msg("preset_" + preset.id)}
+                for preset in MODEL_PRESETS.values()]
 
     def model_backend(self, name):
         backend = self.config.data.get("intelligence", {}).get("backends", {}).get(name)
         if not backend or backend.get("type") != "model_api":
-            raise AgentError("not_found", "找不到模型 API 后端。")
+            raise AgentError("not_found", msg("model_missing"))
         return backend
 
     @capability("read")
@@ -372,7 +482,7 @@ class SettingsCapabilities:
     def qbit_mapping_keys(self, remotes: list[str]):
         """Return the runtime identity of each draft prefix, or None for an unfinished path."""
         if not isinstance(remotes, list) or len(remotes) > 32 or any(not isinstance(item, str) for item in remotes):
-            raise AgentError("invalid_arguments", "请提供最多 32 个远程路径。")
+            raise AgentError("invalid_arguments", msg("remote_limit"))
         keys = {}
         for value in remotes:
             try:
@@ -386,7 +496,8 @@ class SettingsCapabilities:
         if self.store is None:
             return {"settings": {}, "file": self.settings_file.state()}
         config = self.config
-        data = {**config.data, "automation": {**asdict(config.automation), **config.data.get("automation", {})},
+        data = {**config.data, "ui": {"language": config.ui_language},
+                "automation": {**asdict(config.automation), **config.data.get("automation", {})},
                 "permissions": {**dict.fromkeys(PERMISSIONS, False), **config.permissions}, "web": {"locked": [], **config.web},
                 "uploads": config.uploads, "recognition": {"verify": config.verify_rules},
                 "library": {**config.data.get("library", {}), "link_mode": config.link_mode,
@@ -436,7 +547,7 @@ class SettingsCapabilities:
                 row["remote_keys"] = self.qbit_mapping_keys([mapping["remote"] for mapping in value or []])
             settings[path] = row
         if selected and not settings:
-            raise AgentError("not_found", "Unknown setting or instance")
+            raise AgentError("not_found", msg("app_unknown_setting"))
         state = self.settings_file.state()
         with self.store.connect() as db:
             edit = db.execute("SELECT json_extract(value, '$.time') FROM memory WHERE scope GLOB 'settings:history:*' "
@@ -446,10 +557,10 @@ class SettingsCapabilities:
         if chat and selected and (label := setting_label(selected)):
             row = settings[selected]
             row.update(label=label, change=web_change_note(selected, row, state["writable"], config.data))
-        return {"legacy_routing": requires_legacy_routing(config.data),
+        return {"language": language(), "legacy_routing": requires_legacy_routing(config.data),
                 "chat_backend": backend_selection(config.data.get("intelligence", {}), "chat"),
                 "revision": config.fingerprint[2], "settings": settings, "file": state, "locked_paths": sorted(locked),
-                **({"ai_change": AI_SETTINGS_CHANGE} if chat else {}), **self.settings_file.private_status()}
+                **({"ai_change": msg("ai_proposal")} if chat else {}), **self.settings_file.private_status()}
 
     @capability("read", audiences=("mcp", "chat"))
     def settings_check(self):
@@ -464,8 +575,7 @@ class SettingsCapabilities:
                 kind = row["type"]
                 if (kind in legacy and row["name"] == candidate.layout["defaults"][kind]
                         and row["plex_section"] != str(legacy[kind])):
-                    warnings.append(f"旧设置 plex.sections.{kind} 指定了分区 {legacy[kind]}，"
-                                    f"媒体库「{row['name']}」当前使用分区 {row['plex_section']}。")
+                    warnings.append(msg("legacy_section", kind=kind, previous=legacy[kind], name=row['name'], current=row['plex_section']))
             for name, settings in data.get("qbittorrent", {}).items():
                 key = display(("qbittorrent", name, "mappings"))
                 warnings.extend(f"{key}：{message}" for message in mapping_warnings(settings.get("mappings", [])))
@@ -474,8 +584,8 @@ class SettingsCapabilities:
         state = writer.state()
         if error:
             error = {"path": str(writer.path), **error}
-            if error["message"] == MIXED_LAYOUT:
-                state["read_only_reason"] = MIXED_LAYOUT
+            if error.pop("mixed_layout", False):
+                state["read_only_reason"] = error["message"]
             # Keep the link mode editable when the mounts cannot create hardlinks.
             if error.get("code") != "hardlink_cross_mount":
                 state.update(last_load_error=error, writable=False)
@@ -497,7 +607,7 @@ class SettingsCapabilities:
             """
         else:
             if not 1 <= len(prefixes) <= 32:
-                raise AgentError("invalid_arguments", "请选择设置范围。")
+                raise AgentError("invalid_arguments", msg("settings_scope"))
             args.append(json.dumps([display(key_parts(p)) for p in prefixes]))
             query += """
                 AND EXISTS (SELECT 1 FROM json_each(memory.value, '$.keys') k, json_each(?) p
@@ -522,26 +632,26 @@ class SettingsCapabilities:
     def credential_fields(kind, requested=None):
         available = CREDENTIALS.get(kind)
         if not available:
-            raise AgentError("invalid_arguments", "Unknown credential integration")
+            raise AgentError("invalid_arguments", msg("app_credential_integration"))
         if requested is None:
             return available
         if not requested or set(requested) - set(available) or len(set(requested)) != len(requested):
-            raise AgentError("invalid_arguments", "Invalid credential fields")
+            raise AgentError("invalid_arguments", msg("app_credential_fields"))
         return requested
 
     @staticmethod
     def provider_settings(preset=None, provider=None, url=None):
         if preset is not None and (not isinstance(preset, str) or preset not in MODEL_PRESETS):
-            raise AgentError("invalid_arguments", "未知模型预设。")
+            raise AgentError("invalid_arguments", msg("unknown_preset"))
         selected = MODEL_PRESETS.get(preset)
         if selected and provider is not None and provider != selected.provider:
-            raise AgentError("invalid_arguments", "接口与预设不匹配。")
+            raise AgentError("invalid_arguments", msg("preset_mismatch"))
         interface = selected.provider if selected else provider
         if not isinstance(interface, str) or interface not in MODEL_URLS:
-            raise AgentError("invalid_arguments", "请选择模型接口。")
+            raise AgentError("invalid_arguments", msg("choose_api"))
         address = url if url is not None else selected.url if selected else MODEL_URLS[interface]
         if not isinstance(address, str) or not address:
-            raise AgentError("invalid_arguments", "请填写模型服务地址。")
+            raise AgentError("invalid_arguments", msg("model_url"))
         return {"type": "model_api", "provider": interface, "url": address, **({"preset": preset} if preset else {})}
 
     def preview_requires_key(self, **options):
@@ -551,17 +661,17 @@ class SettingsCapabilities:
                                expected_revision=None, confirm_redirect=None):
         require_confirmation()
         if not isinstance(key, str) or len(key.encode()) > 8192:
-            raise AgentError("invalid_arguments", "无效的模型凭据。")
+            raise AgentError("invalid_arguments", msg("model_credentials"))
         if name is not None:
             self.reload_setup(read_only=True)
             config = self.config
             if config.fingerprint[2] != expected_revision:
-                raise AgentError("configuration_changed", "配置已更改，请重新加载。")
+                raise AgentError("configuration_changed", msg("reload_settings"))
             if not isinstance(name, str):
-                raise AgentError("invalid_arguments", "请检查模型设置字段。")
+                raise AgentError("invalid_arguments", msg("model_fields"))
             saved = integration_settings(config.data, "model", name)
             if not saved:
-                raise AgentError("not_found", "找不到模型 API 后端。")
+                raise AgentError("not_found", msg("model_missing"))
             if preset is None and provider is None and url is None:
                 return list_models(saved, key or None)
             candidate = {**saved, **self.provider_settings(preset, provider, url)}
@@ -592,20 +702,20 @@ class SettingsCapabilities:
         require_confirmation()
         settings = self.provider_settings(preset=preset, url=url)
         if not isinstance(model, str) or not model.strip() or not isinstance(key, str) or len(key.encode()) > 8192:
-            raise AgentError("invalid_arguments", "请检查模型名称和凭据。")
+            raise AgentError("invalid_arguments", msg("model_name_key"))
         return test_connection({**settings, "model": model}, key)
 
     def add_backend(self, name, *, model, key="", preset=None, provider=None, url=None, limits=None, expected_revision=None, use_for_chat=False):
         require_confirmation()
         settings = self.provider_settings(preset, provider, url)
         if type(use_for_chat) != bool or use_for_chat and not isinstance(expected_revision, str):
-            raise AgentError("invalid_arguments", "请重新加载模型设置后再保存。")
+            raise AgentError("invalid_arguments", msg("reload_model"))
         if not isinstance(model, str) or not model.strip():
-            raise AgentError("invalid_arguments", "请填写模型名称。")
+            raise AgentError("invalid_arguments", msg("model_name"))
         if limits is not None and (not isinstance(limits, dict) or set(limits) - (MODEL_DEFAULTS.keys() - {"provider"})):
-            raise AgentError("invalid_arguments", "未知模型限制。")
+            raise AgentError("invalid_arguments", msg("model_limit"))
         if not isinstance(key, str) or not key and settings["provider"] != "ollama":
-            raise AgentError("invalid_arguments", "请填写模型密钥。")
+            raise AgentError("invalid_arguments", msg("model_key"))
         return self.write_credentials("model", name, {"key": key} if key else {},
                                       new_section={**settings, "model": model, **(limits or {})},
                                       expected_revision=expected_revision, use_for_chat=use_for_chat)
@@ -615,9 +725,9 @@ class SettingsCapabilities:
         if not isinstance(expected_revision, str) or not isinstance(settings, dict) or (
                 settings.keys() - {"model", "url", "preset"} or
                 any(not isinstance(v, str) or not v.strip() for v in settings.values())):
-            raise AgentError("invalid_arguments", "请核对模型设置并重新加载。")
+            raise AgentError("invalid_arguments", msg("model_reload"))
         if not isinstance(key, str) or len(key.encode()) > 8192:
-            raise AgentError("invalid_arguments", "无效的模型凭据。")
+            raise AgentError("invalid_arguments", msg("model_credentials"))
         return self.write_credentials("model", name, {"key": key} if key else {}, model_edits=settings,
                                       expected_revision=expected_revision, confirm_redirect=confirm_redirect, use_for_chat=True)
 
@@ -625,7 +735,7 @@ class SettingsCapabilities:
         require_confirmation()
         if (not isinstance(kind, str) or kind not in CREDENTIALS or kind == "model"
                 or not isinstance(name, str) or not isinstance(settings, dict)):
-            raise AgentError("invalid_arguments", "请选择支持的服务。")
+            raise AgentError("invalid_arguments", msg("choose_service"))
         if kind == "resource_source" and values == {"token": ""}:
             values = {}
         anonymous = kind in {"resource_source", "qbittorrent"} and values == {}
@@ -638,10 +748,10 @@ class SettingsCapabilities:
             spec = lookup((*prefix, *parts))
             if (not spec or spec.credential or spec.tier == "read_only" or field.endswith("_env")
                     or value is None):
-                raise AgentError("invalid_arguments", "未知的公开服务设置。")
+                raise AgentError("invalid_arguments", msg("public_setting"))
             public[field] = value
         if not public.get("url"):
-            raise SettingError("invalid_arguments", display((*prefix, "url")), "请填写服务地址。")
+            raise SettingError("invalid_arguments", display((*prefix, "url")), msg("service_url"))
         return self.write_credentials(kind, name, values, new_section=public, expected_revision=expected_revision)
 
     def save_service_card(self, kind, name, settings, values, expected_revision, confirm_redirect=None):
@@ -649,7 +759,7 @@ class SettingsCapabilities:
         if (not isinstance(expected_revision, str) or not isinstance(kind, str) or kind not in CREDENTIALS
                 or kind == "model" or not isinstance(name, str) or not isinstance(settings, dict)
                 or not isinstance(values, dict)):
-            raise AgentError("invalid_arguments", "请重新打开服务设置。")
+            raise AgentError("invalid_arguments", msg("reopen_service"))
         self.reload_setup(read_only=True)
         if self.config.fingerprint[2] != expected_revision:
             raise AgentError("configuration_changed", PAGE_MESSAGES["revision"])
@@ -662,12 +772,12 @@ class SettingsCapabilities:
             spec = lookup((*prefix, key))
             if (not spec or spec.credential or spec.tier == "read_only" or key.endswith("_env")
                     or value is None or key == "url" and current.get("url_env")):
-                raise AgentError("invalid_arguments", "请检查服务设置字段。")
+                raise AgentError("invalid_arguments", msg("service_fields"))
             if current.get(key) != value:
                 edits[key] = value
         if values:
             if "url" in edits and set(values) != set(CREDENTIALS[kind]):
-                raise AgentError("invalid_arguments", "更改地址时请重新输入全部凭据，或先单独保存地址。")
+                raise AgentError("invalid_arguments", msg("new_url_credentials"))
             return self.write_credentials(kind, name, values, edits=edits, expected_revision=expected_revision)
         if edits:
             return self.save_settings({display((*prefix, key)): value for key, value in edits.items()},
@@ -683,13 +793,13 @@ class SettingsCapabilities:
     @capability("read")
     def test_service(self, kind: str, name: str = "default"):
         if kind not in CREDENTIALS or kind == "model":
-            raise AgentError("invalid_arguments", "请选择支持的服务。")
+            raise AgentError("invalid_arguments", msg("choose_service"))
         settings = integration_settings(self.config.data, kind, name)
         if not settings:
-            raise AgentError("not_found", "服务尚未配置。")
+            raise AgentError("not_found", msg("service_missing"))
         if kind == "tmm" and settings.get("executable") and not (settings.get("url") or settings.get("url_env")):
             if not local_tmm_ready(settings):
-                raise SettingError("verification_failed", "tmm.executable", "找不到 TMM 程序或没有执行权限。")
+                raise SettingError("verification_failed", "tmm.executable", msg("tmm_executable"))
             return {"status": "local"}
         try:
             _, stamp = self.check_connection(self.config, kind, name, settings)
@@ -720,15 +830,15 @@ class SettingsCapabilities:
                           expected_revision=None, confirm_redirect=None):
         writer = self.settings_file
         wait_timeout = min(3, tmm_probe_timeout(new_section)) if new_section and kind == "tmm" else None
-        with credential_locks(self.store, wait_timeout):
+        with settings_locks(self.store, wait_timeout):
             require_confirmation()
             fields = [] if not values and (new_section or model_edits is not None) else self.credential_fields(kind, list(values))
             needs_identifier = bool(fields) or model_edits is None
             if not isinstance(name, str) or (needs_identifier and not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", name)) or (
                     kind not in {"qbittorrent", "model"} and name != "default"):
-                raise AgentError("invalid_arguments", "实例名需为 1 至 32 个字母、数字、下划线或短横线，单实例服务使用 default。")
+                raise AgentError("invalid_arguments", msg("instance_name"))
             if any(not isinstance(value, str) for value in values.values()):
-                raise AgentError("invalid_arguments", "Expected credential text")
+                raise AgentError("invalid_arguments", msg("app_credential_text"))
             writer.refresh_locked()
             writer.check_writable()
             if expected_revision is not None and writer.fingerprint[2] != expected_revision:
@@ -737,23 +847,23 @@ class SettingsCapabilities:
             section = integration_settings(effective, kind, name)
             language_only = kind == "tmdb" and section.keys() == {"language"}
             if new_section and not language_only and (section or kind == "qbittorrent" and name in effective.get(kind, {})):
-                raise AgentError("invalid_state", "服务或模型后端名称已存在。")
+                raise AgentError("invalid_state", msg("instance_exists"))
             if not section and not new_section and not (kind == "tmdb" and kind in effective):
-                raise AgentError("not_found", "Unknown integration")
+                raise AgentError("not_found", msg("app_integration"))
             if kind not in {"tmdb", "model"} and not new_section and not (section.get("url") or section.get("url_env")):
-                raise AgentError("configuration", "An HTTP service endpoint is required")
+                raise AgentError("configuration", msg("app_http_endpoint"))
             updates = dict(new_section or edits or {})
             if model_edits is not None:
                 if "key" in values and section.get("key_env") and not section.get("key_file"):
-                    raise AgentError("permission_denied", "密钥由部署环境提供。请在高级设置中更换密钥。")
+                    raise AgentError("permission_denied", msg("environment_key"))
                 updates.update(model_edits)
                 for field in ("url", "model"):
                     if field in updates and setting_override(effective, (*integration_path(kind, name), field)):
-                        raise AgentError("permission_denied", "此字段由部署环境提供。")
+                        raise AgentError("permission_denied", msg("environment_field"))
                 if "preset" in updates:
                     preset = MODEL_PRESETS.get(updates["preset"])
                     if preset is None:
-                        raise AgentError("invalid_arguments", "未知模型预设。")
+                        raise AgentError("invalid_arguments", msg("unknown_preset"))
                     updates["provider"] = preset.provider
                 elif "url" in updates and "provider" not in section and model_provider(section) != "openai":
                     updates["provider"] = model_provider(section)
@@ -779,7 +889,7 @@ class SettingsCapabilities:
                 if expected_revision is not None and writer.fingerprint[2] != expected_revision:
                     raise AgentError("configuration_changed", PAGE_MESSAGES["revision"])
                 if subject_hash(parsed.base, subject) != original:
-                    raise AgentError("configuration_changed", "Integration changed during credential verification")
+                    raise AgentError("configuration_changed", msg("app_service_changed"))
                 changes.clear()
                 changes.update(backend_changes)
                 if new_section and kind == "model":
@@ -891,7 +1001,7 @@ class SettingsCapabilities:
                     or page == "account" and key not in {"web.allowed_hosts", "web.https_reverse_proxy"}
                     or path[0] not in groups[page] and not (page == "media" and key == "permissions.refresh_plex")):
                 raise AgentError("invalid_arguments", PAGE_MESSAGES["fields"])
-        with credential_locks(self.store, 3):
+        with settings_locks(self.store, 3):
             writer = self.settings_file
             writer.refresh_locked()
             if expected_revision != writer.fingerprint[2]:
@@ -1031,9 +1141,123 @@ class SettingsCapabilities:
         for row in target["library"]["libraries"]:
             if row["name"] in unavailable:
                 section = row.pop("plex_section")
-                notices.append(f"媒体库「{row['name']}」的原分区 {section} 在此 Plex 服务器上不可用。"
-                               "已清除该选择，请在「媒体库」中重新选择分区。")
+                notices.append(msg("section_cleared", name=row['name'], section=section))
         return result
+
+    def _prepare_plex_choices(self, changes, parsed, plex_choices, plex_endpoint, reviewed_detection):
+        writer = self.settings_file
+        choices = {}
+        if plex_choices or "library.libraries" in changes:
+            choices = apply_plex_choices(changes, parsed.layout["libraries"], plex_choices or {})
+        if choices:
+            writer.authorize(["library.libraries"])
+            if writer.config.data.get("plex") and not plex_endpoint:
+                raise AgentError("configuration_changed", PAGE_MESSAGES["plex_connection"])
+        if plex_endpoint is not None and plex_endpoint != plex_endpoint_stamp(writer.config):
+            raise AgentError("configuration_changed", PAGE_MESSAGES["plex_connection"])
+        if reviewed_detection is not None:
+            mark = self.provisional_plex_path(writer.config)
+            if not mark or mark.get("detected") != reviewed_detection:
+                raise AgentError("configuration_changed", msg("plex_review_changed"))
+        return choices
+
+    def _check_credential_edits(self, changes, expected, private_bindings):
+        subject = expected.get("credential_subject") if expected else None
+        if expected and expected.get("source") == "proposal" and expected.get("proposal_id"):
+            draft = self.store.recall("setup:draft:" + expected["proposal_id"])
+            subject = draft["key"] if draft else None
+        for key in changes:
+            path = key_parts(key)
+            spec = lookup(path)
+            if spec and spec.credential:
+                name = path[1] if path[0] == "qbittorrent" else "default"
+                owner = f"model:{path[2]}" if path[:2] == ("intelligence", "backends") else f"{path[0]}:{name}"
+                if (subject != owner and key not in (private_bindings or {})
+                        and owner not in (expected or {}).get("credential_subjects", ())):
+                    raise AgentError("permission_denied", msg("app_verify_credentials"))
+
+    def _apply_settings_edits(self, parsed, target, current, changes, expected, remove, undo_removal,
+                              private_bindings, check_tmm):
+        writer = self.settings_file
+        removing = bool(remove) or undo_removal
+        if expected:
+            _check_revert(parsed.base, current, changes, expected, undo_removal)
+        for key, value in changes.items():
+            assign(target, key, value)
+        if expected:
+            guards = expected.get("endpoints", {})
+            if endpoint_subjects(changes) - guards.keys() or not endpoints_match(parsed.base, target, guards):
+                raise AgentError("configuration_changed", msg("app_endpoint_mismatch"))
+        if CALL_AUDIENCE.get() != "operator" and not remove:
+            self._check_credential_edits(changes, expected, private_bindings)
+        changed = {k for k, v in changes.items() if current.get(k) != v}
+        notices = writer.authorize(changes, changed=changed, removing_service=removing)
+        if check_tmm:
+            writer.authorize(["tmm.visible_root"])
+        effective = {**target, "pathspace": writer.config.data.get("pathspace", {})}
+        for key in changes:
+            source = setting_override(effective, key_parts(key))
+            if source and not removing:
+                raise SettingError("permission_denied", key, msg("setting_provider", source=source))
+        if not expected:
+            for key in changed:
+                path = key_parts(key)
+                if changes[key] is not None and (path[0] == "sources" or path == ("library", "path")):
+                    try:
+                        validate_storage_root(path, changes[key], existing_sources=parsed.base.get("sources", {}))
+                    except SettingError as exc:
+                        raise SettingError(exc.code, key, msg("source_path")) from None
+        _prune_empty_tables(target, changes, changed)
+        remaining = integration_settings(target, *remove) if remove else {}
+        local_tmm = remove == ("tmm", "default") and set(remaining) == {"executable"}
+        if remaining and not local_tmm:
+            raise AgentError("permission_denied", msg("unmanaged_settings"))
+        if "library.libraries" in changes or "library.path" in changes:
+            self.recheck_library_sections(parsed, target)
+        return changed, notices, local_tmm
+
+    def _verify_tmm_path(self, candidate, sources, notices):
+        if sources:
+            mapping = tmm_sources_mapping(candidate, sources)
+            mappings = mapping.get("mappings", [mapping])
+        else:
+            root = candidate.data.get("tmm", {}).get("visible_root")
+            if not root and not candidate.path_space.has_view("tmm"):
+                raise SettingError("invalid_path", "tmm.visible_root", SETTINGS_CATALOG["taskMessages"]["invalidSource"])
+            mappings = [{"library": row["name"], "type": row["type"], "source": str(
+                candidate.path_space.library_path("tmm", candidate.library, row["folder"], root))}
+                for row in candidate.layout["libraries"]]
+            sources = {row["type"]: row["source"] for row in mappings}
+        evidence = self.verify_tmm_sources(candidate, mappings)
+        if evidence["marker_used"]:
+            notices.append(SETTINGS_CATALOG["taskMessages"]["markerEntry"])
+        notices.extend(evidence.get("cleanup_notices", []))
+        if evidence["cleanup_paths"]:
+            notices.append(SETTINGS_CATALOG["taskMessages"]["markerCleanup"].format(
+                paths="、".join(evidence["cleanup_paths"])))
+        return {"stamp": tmm_path_stamp(candidate), "source": sources, "nfo_verified": True, **evidence}
+
+    def _verify_library_form(self, candidate, changes, choices, plex_endpoint, verified, staged):
+        existing_marker = self.settings_file.config.mount_markers.get("library")
+        marker = changes.get("mount_markers.library", existing_marker)
+        self.check_library_choices(candidate, choices, plex_endpoint, verified)
+        if "library.path" in changes or marker and not existing_marker:
+            staged.enter_context(stage_library_marker(candidate.library, marker))
+        elif existing_marker and marker != existing_marker:
+            Files(self.settings_file.config).root("library")
+        folders = staged if "library.libraries" in changes else None
+        return {"storage:default": self.check_library_storage(candidate, verified, folders)}
+
+    def _verify_source_folder(self, candidate, source_folder, changes, checks, parsed, verified, staged):
+        name, path = source_folder
+        listing = self.browse_storage(str(path))
+        if changes.get(display(("mount_markers", name))):
+            staged.enter_context(stage_library_marker(path, DEFAULT_LIBRARY_MARKER, source=True))
+        if not listing["readable"]:
+            raise AgentError("storage_unavailable", msg("read_folder"))
+        Files(candidate).verify_source(name)
+        return self.verify_settings(candidate, [key for key in checks if key_parts(key)[0] == "qbittorrent"],
+                                    parsed.base, verified=verified)
 
     def save_settings(self, changes, expected=None, *, confirm_redirect=None, remove=None, storage_batch=False,
                       expected_revision=None, source_folder=None, test_subject=None, guide_records=None,
@@ -1052,7 +1276,7 @@ class SettingsCapabilities:
                         and ("library.path" not in changes or bool(changes["library.path"])))
         impact_scope = {"source": "guide" if guide_records else (expected or {}).get("id")}
         requested = changes
-        changes = requested.copy()
+        changes = {}
         plex_verification = None
 
         @contextmanager
@@ -1066,165 +1290,34 @@ class SettingsCapabilities:
                 yield
 
         def prepare(target, parsed):
-            nonlocal removed_hash
+            nonlocal removed_hash, notices
             if expected_revision is not None and writer.fingerprint[2] != expected_revision:
                 raise AgentError("configuration_changed", PAGE_MESSAGES["revision"])
-            choices = {}
-            if library_form:
-                changes.clear()
-                changes.update(requested)
-            if plex_choices or "library.libraries" in changes:
-                choices = apply_plex_choices(changes, parsed.layout["libraries"], plex_choices or {})
-            # Explicit clears also write omission records outside the TOML document.
+            # write_locked retries on concurrent edits. Rebuild each attempt from the original request.
+            verified.clear()
+            changes.clear()
+            changes.update(requested)
+            choices = self._prepare_plex_choices(changes, parsed, plex_choices, plex_endpoint, reviewed_detection)
             impact_scope["plex_choices"] = choices
-            if choices:
-                writer.authorize(["library.libraries"])
-                if writer.config.data.get("plex") and not plex_endpoint:
-                    raise AgentError("configuration_changed", PAGE_MESSAGES["plex_connection"])
-            if plex_endpoint is not None and plex_endpoint != plex_endpoint_stamp(writer.config):
-                raise AgentError("configuration_changed", PAGE_MESSAGES["plex_connection"])
-            if reviewed_detection is not None:
-                mark = self.provisional_plex_path(writer.config)
-                if not mark or mark.get("detected") != reviewed_detection:
-                    raise AgentError("configuration_changed", "Plex 设置或检测结果已更改，请重新检查。")
             current = flattened(parsed.base)
             if library_form:
-                current["library.libraries"] = parsed.layout["libraries"]
-                library = writer.config.library
-                selected = requested.get("library.path")
-                if selected and (selected == current.get("library.path") or same_library_selection(selected, library)):
-                    changes.pop("library.path")
-                new_library = "library.path" in changes
-                existing_marker = writer.config.mount_markers.get("library")
-                marker = requested.get("mount_markers.library", existing_marker)
-                if new_library or "mount_markers.library" in requested:
-                    marker = marker or DEFAULT_LIBRARY_MARKER
-                if not new_library and "library.libraries" in requested:
-                    marker = existing_marker
-                if marker != existing_marker:
-                    changes["mount_markers.library"] = marker
-                else:
-                    changes.pop("mount_markers.library", None)
+                _prepare_library_form(writer.config, current, parsed, requested, changes)
             if remove:
-                require_confirmation()
-                fingerprint = subject_hash(parsed.base, ":".join(remove))
-                if removed_hash is not None and removed_hash != fingerprint:
-                    raise AgentError("configuration_changed", "服务设置已更改，请刷新后重试。")
-                removed_hash = fingerprint
-                prefix = display(integration_path(*remove)) + "."
-                changes.clear()
-                changes.update({k: None for k in current if k.startswith(prefix)
-                                and not (remove == ("tmm", "default") and k == "tmm.executable")})
-                if not changes and not (remove == ("tmm", "default") and "tmm.executable" in current):
-                    raise AgentError("not_found", "服务尚未配置。")
-            for subject, states in (expected or {}).get("sections", {}).items():
-                if subject_hash(parsed.base, subject, resolve_endpoint=False) != states["after"]["fingerprint"]:
-                    raise AgentError("configuration_changed", "服务段已更改，无法撤回。")
-            if expected and "sections" not in expected and not expected.get("section_after"):
-                # Older field-level history could only say that no catalogued fields remained.
-                empty = instance_guards(changes, {})
-                ambiguous = {key_parts(prefix[:-1]) for prefix, digest in expected.get("instance_guards", {}).items()
-                             if digest == empty.get(prefix)}
-                if ambiguous.intersection(table_paths(parsed.base)):
-                    raise AgentError("configuration_changed", "服务段已更改，无法撤回。")
-            if undo_removal:
-                subject = expected["credential_subject"]
-                guard = expected.get("section_after")
-                if guard is None:
-                    # Older removals always deleted the section, including empty tables.
-                    guard = subject_hash({}, subject, resolve_endpoint=False)
-                if subject_hash(parsed.base, subject, resolve_endpoint=False) != guard:
-                    raise AgentError("configuration_changed", "服务段已更改，无法撤回。")
-            if expected and (any(current.get(key) != value for key, value in expected["after"].items())
-                             or instance_guards(changes, current) != expected.get("instance_guards", {})):
-                raise AgentError("configuration_changed", "The current values differ from the history entry")
-            for key, value in changes.items():
-                assign(target, key, value)
-            if expected:
-                guards = expected.get("endpoints", {})
-                if endpoint_subjects(changes) - guards.keys() or not endpoints_match(parsed.base, target, guards):
-                    raise AgentError("configuration_changed", "The service endpoint differs from the history entry")
-            if not operator:
-                subject = expected.get("credential_subject") if expected else None
-                if expected and expected.get("source") == "proposal" and expected.get("proposal_id"):
-                    draft = self.store.recall("setup:draft:" + expected["proposal_id"])
-                    subject = draft["key"] if draft else None
-                for key in changes:
-                    path = key_parts(key)
-                    spec = lookup(path)
-                    if spec and spec.credential:
-                        name = path[1] if path[0] == "qbittorrent" else "default"
-                        owner = f"model:{path[2]}" if path[:2] == ("intelligence", "backends") else f"{path[0]}:{name}"
-                        if (subject != owner and not remove and key not in (private_bindings or {})
-                                and owner not in (expected or {}).get("credential_subjects", ())):
-                            raise AgentError("permission_denied", "Use verified credential replacement for this integration")
-            changed = {k for k, v in changes.items() if current.get(k) != v}
-            notices[:] = writer.authorize(changes, changed=changed, removing_service=bool(remove) or undo_removal)
-            if tmm_view_action or tmm_source:
-                writer.authorize(["tmm.visible_root"])
-            for key in changes:
-                source = setting_override({**target, "pathspace": writer.config.data.get("pathspace", {})}, key_parts(key))
-                if source and not remove and not undo_removal:
-                    raise SettingError("permission_denied", key, "此设置由 " + source + " 提供。")
-            if not expected:
-                for key in changed:
-                    path = key_parts(key)
-                    if changes[key] is not None and (path[0] == "sources" or path == ("library", "path")):
-                        try:
-                            validate_storage_root(path, changes[key], existing_sources=parsed.base.get("sources", {}))
-                        except SettingError as exc:
-                            raise SettingError(exc.code, key, "请提供有效的源标识和绝对目录路径。") from None
-            # TOML can omit implicit parents once their last backend is removed.
-            removing_model = any(key.startswith("intelligence.backends.") and key.endswith(".type") and changes[key] is None
-                                 for key in changed)
-            # Undo an add (or remove an instance) without leaving empty tables.
-            for path in sorted(map(key_parts, changed), key=len, reverse=True):
-                model_route = removing_model and path[:2] == ("intelligence", "routing")
-                if path[0] not in CREDENTIALS and path[:2] != ("intelligence", "backends") and not model_route:
-                    continue
-                for depth in range(len(path) - 1, 0, -1):
-                    if not removing_model and path[:depth] in {("intelligence",), ("intelligence", "backends")}:
-                        break
-                    parent = target
-                    for part in path[:depth - 1]:
-                        parent = parent.get(part, {})
-                    if parent.get(path[depth - 1]) == {}:
-                        del parent[path[depth - 1]]
-            remaining = integration_settings(target, *remove) if remove else {}
-            local_tmm = remove == ("tmm", "default") and set(remaining) == {"executable"}
-            if remaining and not local_tmm:
-                raise AgentError("permission_denied", "服务包含未受设置目录管理的字段，无法整体移除。")
-            if "library.libraries" in changes or "library.path" in changes:
-                self.recheck_library_sections(parsed, target)
+                removed_hash = _prepare_removal(parsed.base, current, changes, remove, removed_hash)
+            changed, notices, local_tmm = self._apply_settings_edits(
+                parsed, target, current, changes, expected, remove, undo_removal, private_bindings,
+                tmm_view_action or tmm_source)
             checks = changes.keys() if storage_batch else changed
             if local_tmm:
                 checks = set()  # Removing HTTP leaves the installation-managed local program in place.
-            if library_form:
-                def check_library(candidate):
-                    self.check_library_choices(candidate, choices, plex_endpoint, verified)
-                    if new_library or marker and not existing_marker:
-                        staged.enter_context(stage_library_marker(candidate.library, marker))
-                    elif existing_marker and marker != existing_marker:
-                        Files(writer.config).root("library")
-                    folders = staged if "library.libraries" in changes else None
-                    return {"storage:default": self.check_library_storage(candidate, verified, folders)}
-                return check_library
-            if source_folder:
-                def check_source(candidate):
-                    name, path = source_folder
-                    listing = self.browse_storage(str(path))
-                    if changes.get(display(("mount_markers", name))):
-                        staged.enter_context(stage_library_marker(path, DEFAULT_LIBRARY_MARKER, source=True))
-                    if not listing["readable"]:
-                        raise AgentError("storage_unavailable", "无法读取此文件夹，请检查挂载和读取权限。")
-                    Files(candidate).verify_source(name)
-                    return self.verify_settings(candidate, [key for key in checks if key_parts(key)[0] == "qbittorrent"],
-                                                parsed.base, verified=verified)
-                return check_source
 
             def verify_candidate(candidate):
-                result = self.verify_settings(candidate, checks, parsed.base,
-                                              expected.get("bindings", {}) if expected else private_bindings, verified, test_subject,
+                if library_form:
+                    return self._verify_library_form(candidate, changes, choices, plex_endpoint, verified, staged)
+                if source_folder:
+                    return self._verify_source_folder(candidate, source_folder, changes, checks, parsed, verified, staged)
+                bindings = expected.get("bindings", {}) if expected else private_bindings
+                result = self.verify_settings(candidate, checks, parsed.base, bindings, verified, test_subject,
                                               plex_verification=plex_verification, plex_choices=choices)
                 self.check_library_choices(candidate, choices, plex_endpoint, verified, checked=result, restoring=bool(expected))
                 if plex_suggestion:
@@ -1234,81 +1327,34 @@ class SettingsCapabilities:
                 if "tmm.visible_root" in changes or tmm_view_action:
                     verified["settings:tmm-path"] = None
                     if tmm_source or tmm_view_action == "verify":
-                        sources = tmm_source
-                        if sources:
-                            mapping = tmm_sources_mapping(candidate, sources)
-                            mappings = mapping.get("mappings", [mapping])
-                        else:
-                            root = candidate.data.get("tmm", {}).get("visible_root")
-                            if not root and not candidate.path_space.has_view("tmm"):
-                                raise SettingError("invalid_path", "tmm.visible_root", SETTINGS_CATALOG["taskMessages"]["invalidSource"])
-                            mappings = [{"library": row["name"], "type": row["type"], "source": str(
-                                candidate.path_space.library_path("tmm", candidate.library, row["folder"], root))}
-                                for row in candidate.layout["libraries"]]
-                            sources = {row["type"]: row["source"] for row in mappings}
-                        evidence = self.verify_tmm_sources(candidate, mappings)
-                        verified["settings:tmm-path"] = {"stamp": tmm_path_stamp(candidate), "source": sources,
-                                                         "nfo_verified": True, **evidence}
-                        if evidence["marker_used"]:
-                            notices.append(SETTINGS_CATALOG["taskMessages"]["markerEntry"])
-                        notices.extend(evidence.get("cleanup_notices", []))
-                        if evidence["cleanup_paths"]:
-                            notices.append(SETTINGS_CATALOG["taskMessages"]["markerCleanup"].format(
-                                paths="、".join(evidence["cleanup_paths"])))
+                        verified["settings:tmm-path"] = self._verify_tmm_path(candidate, tmm_source, notices)
                 if guide_records:
                     verified.update(guide_records(candidate))
                 return result
 
             return verify_candidate
 
-        def redirect_requires_confirmation(before, after):
-            redirected = False
-            destinations = set()
-            for subject in endpoint_subjects(changes):
-                kind, name = subject.split(":", 1)
-                old = integration_settings(before, kind, name)
-                new = integration_settings(after, kind, name)
-                if not any(old.get(ref) and old[ref] == new.get(ref)
-                           for field in CREDENTIALS[kind] for ref in (field + "_file", field + "_env")):
-                    continue
-                if not operator and kind == "model" and any(old.get(k) != new.get(k) for k in ("url", "url_env", "provider", "preset")):
-                    redirected = True
-                destination = effective_endpoint(after, subject)
-                if effective_endpoint(before, subject) != destination:
-                    key = display((*integration_path(kind, name), "url"))
-                    if destination is None:
-                        raise SettingError("configuration", key, "无法解析服务端点。")
-                    destinations.add(resolved_endpoint(after, subject))
-            if destinations:
-                if expected:
-                    operation = {"action": "revert", "entry_id": expected["id"]}
-                    location = "settings_revert"
-                else:
-                    location, value = next(iter(changes.items()))
-                    operation = {"action": "unset" if value is None else "set", "key": location}
-                acknowledgement = {**operation, "endpoints": sorted(destinations)}
-                if confirm_redirect != acknowledgement:
-                    raise RedirectConfirmation(location, acknowledgement)
-                return True
-            return redirected
+        def confirm_write(before, after):
+            redirected = _check_redirect(before, after, changes, expected, confirm_redirect, operator)
+            return redirected or storage_batch or removing
 
-        confirm_sync = (CALL_AUDIENCE.get() in {"operator", "web"} and expected is None
-                        and changes.get("automation.sync_downloads") is True)
+        removing = bool(remove) or undo_removal
+        forget = [PRIVATE_PENDING] if private_bindings else []
+        if guide_records or (CALL_AUDIENCE.get() in {"operator", "web"} and expected is None
+                             and requested.get("automation.sync_downloads") is True):
+            forget.append("download-sync:fresh-setup")
         # Guide completion holds setup while checking the reviewed fingerprints.
-        setup_lock = nullcontext() if guide_records else self.store.lock("setup")
-        with ExitStack() as locks:
-            if not locks_held:
-                locks.enter_context(setup_lock)
-                locks.enter_context(self.store.lock("worker"))
-                locks.enter_context(self.store.lock("execution"))
-            entry, verification = writer.write_locked(prepare, "cli" if operator else "web", setting_paths=changes, stage=stage_page if private_bindings else lambda _: staged,
-                                          credential_subjects=sorted(endpoint_subjects(private_bindings or {})),
-                                          forget=([PRIVATE_PENDING] if private_bindings else []) + (["download-sync:fresh-setup"] if confirm_sync or guide_records else []),
-                                          impact_scope=impact_scope,
-                                          removing_service=bool(remove) or undo_removal,
-                                          skip_unchanged=storage_batch or plex_choices is not None or remove == ("tmm", "default"),
-                                          extra=verified, credential_subject=":".join(remove) if remove else (expected or {}).get("credential_subject"),
-                                          confirm_write=lambda before, after: redirect_requires_confirmation(before, after) or storage_batch or bool(remove) or undo_removal)
+        locks = nullcontext() if locks_held else settings_locks(self.store, setup_held=bool(guide_records))
+        language_only = requested.keys() == {"ui.language"}
+        with locks:
+            entry, verification = writer.write_locked(
+                prepare, "cli" if operator else "web", setting_paths=changes, preserve_layout=language_only,
+                stage=stage_page if private_bindings else lambda _: staged,
+                credential_subjects=sorted(endpoint_subjects(private_bindings or {})),
+                credential_subject=":".join(remove) if remove else (expected or {}).get("credential_subject"),
+                skip_unchanged=language_only or storage_batch or plex_choices is not None or remove == ("tmm", "default"),
+                extra=verified, forget=forget, impact_scope=impact_scope, removing_service=removing,
+                confirm_write=confirm_write)
             if entry is None and (plex_choices is not None or library_form):
                 self.store.remember_many(verified.items())
             if library_form and entry is None:
@@ -1349,12 +1395,12 @@ class SettingsCapabilities:
             endpoint_keys = [key for key in changes if key_parts(key)[:-1] == integration_path(kind, name)
                              and key_parts(key)[-1] in {"url", "url_env"}]
             if kind == "tmm" and endpoint_keys and not (settings.get("url") or settings.get("url_env")):
-                raise SettingError("configuration", endpoint_keys[0], "请保留 HTTP 服务地址，或移除整个服务。")
+                raise SettingError("configuration", endpoint_keys[0], msg("keep_url"))
             if kind == "storage":
                 for key in changes:
                     path = key_parts(key)
                     if path[0] == "mount_markers" and path[1] in config.mount_markers and path[1] not in config.path_space.roots:
-                        raise SettingError("configuration", key, "挂载标记需要对应一个已配置的根目录。")
+                        raise SettingError("configuration", key, msg("marker_root"))
             try:
                 stamp = verification_stamp(config, kind, name) if kind in CREDENTIALS else None
                 retained = {}
@@ -1374,18 +1420,18 @@ class SettingsCapabilities:
                 raise
             except Exception as exc:
                 keys = endpoint_keys or sorted(changes)
-                reason = "存储目录或挂载标记不可用。" if kind == "storage" else verification_reason(exc, kind)
+                reason = msg("marker_unavailable") if kind == "storage" else verification_reason(exc, kind)
                 raise SettingError("verification_failed", ", ".join(keys), reason) from None
 
         return results
 
     def save_automation(self, changes, revision, *, guide_records=None):
         if not isinstance(changes, dict) or not revision:
-            raise AgentError("invalid_arguments", "请提交自动化设置和页面读取的配置版本。")
+            raise AgentError("invalid_arguments", msg("automation_revision"))
         for key in changes:
             path = key_parts(key)
             if len(path) != 2 or path[0] not in {"automation", "permissions"} or display(path) != key or not lookup(path):
-                raise AgentError("invalid_arguments", "此表单只接受自动化设置和文件操作权限。")
+                raise AgentError("invalid_arguments", msg("automation_fields"))
         result = self.save_settings(changes, expected_revision=revision, guide_records=guide_records)
         if CALL_AUDIENCE.get() == "web" and not guide_records:
             result["effective"] = self.settings_show()
@@ -1396,19 +1442,19 @@ class SettingsCapabilities:
                              expected_revision: str | None = None):
         """Adopt a browsable folder and, when requested, its downloader path in one verified edit."""
         if not isinstance(path, str) or not path or bool(instance) != bool(remote):
-            raise AgentError("invalid_arguments", "请选择待整理文件夹和对应的下载位置。")
+            raise AgentError("invalid_arguments", msg("choose_mapping"))
         revision = expected_revision if expected_revision is not None else self.config.fingerprint[2]
         if CALL_AUDIENCE.get() == "web" and expected_revision is None:
-            raise AgentError("invalid_arguments", "请提交页面读取的配置版本。")
+            raise AgentError("invalid_arguments", msg("settings_revision"))
         listing = self.browse_storage(path)
         folder = Path(path)
         library = self.config.library
         if library and (folder.is_relative_to(library) or library.is_relative_to(folder)):
-            raise AgentError("invalid_path", "请选择媒体库以外的下载文件夹。")
+            raise AgentError("invalid_path", msg("download_outside"))
         roots = self.config.roots
         parents = download_sources(folder, roots)
         if len(parents) > 1 or any(root != folder and root.is_relative_to(folder) for root in roots.values()):
-            raise AgentError("invalid_path", "此文件夹与其他待整理文件夹重叠，请选择单独的文件夹。")
+            raise AgentError("invalid_path", msg("source_overlap"))
         changes = {}
         if parents:
             name = parents[0]["source"]
@@ -1424,7 +1470,7 @@ class SettingsCapabilities:
         if instance:
             settings = integration_settings(self.config.data, "qbittorrent", instance)
             if not settings:
-                raise AgentError("not_found", "请先连接 qBittorrent。")
+                raise AgentError("not_found", msg("connect_qbit"))
             save = absolute(remote)
             source = roots.get(name, folder)
             mappings = settings.get("mappings", [])
@@ -1434,12 +1480,12 @@ class SettingsCapabilities:
                     route, str(save), {**roots, name: source}, mappings)
             except AgentError as exc:
                 if exc.code != "unmapped_download" or self.config.path_space.has_view(route):
-                    raise AgentError("invalid_path", "现有路径设置与所选文件夹不符，请在高级设置中核对。") from None
+                    raise AgentError("invalid_path", msg("path_mismatch")) from None
                 mapping = {"remote": str(save), **(parents[0] if parents else {"source": name})}
                 changes[display(("qbittorrent", instance, "mappings"))] = [*mappings, mapping]
             else:
                 if mapped_name != name or source / relative != folder:
-                    raise AgentError("invalid_path", "下载位置已有其他对应文件夹，请在高级设置中核对。")
+                    raise AgentError("invalid_path", msg("mapped_elsewhere"))
         return self.save_settings(changes, expected_revision=revision, storage_batch=True, source_folder=(name, folder))
 
     @capability("mutate", confirmation="by_setting_tier")
@@ -1448,13 +1494,13 @@ class SettingsCapabilities:
                             endpoint: str | None = None):
         """Save the selected libraries or an explicitly reviewed global path."""
         if self.config.fingerprint[2] != expected_revision:
-            raise AgentError("configuration_changed", "配置已更改，请重新检查。")
+            raise AgentError("configuration_changed", msg("settings_stale"))
         if not sections and endpoint != plex_endpoint_stamp(self.config):
             raise AgentError("configuration_changed", PAGE_MESSAGES["plex_connection"])
         if apply_detected:
             sections = plex_section_choices(sections, self.config.layout["libraries"])
             if sections or accept_suggestion or not reviewed_path:
-                raise AgentError("invalid_arguments", "请单独提交已核对的 Plex 检测结果。")
+                raise AgentError("invalid_arguments", msg("separate_plex"))
             library = self.config.library
             root = None if library and reviewed_path == str(library.resolve()) else reviewed_path
             return self.save_settings({"plex.visible_root": root}, expected_revision=expected_revision,
@@ -1465,7 +1511,7 @@ class SettingsCapabilities:
     def plex_library_update(self, sections, reviewed_path, accept_suggestion, reviewed_sections=None):
         sections = plex_section_choices(sections, self.config.layout["libraries"])
         if sections and accept_suggestion:
-            raise AgentError("invalid_arguments", "请先保存媒体库选择，再单独确认 Plex 路径。")
+            raise AgentError("invalid_arguments", msg("save_library_selection"))
         if sections:
             return {}, {"plex_choices": sections}
         report = self.detect_plex_paths()
@@ -1475,14 +1521,14 @@ class SettingsCapabilities:
                                   or reviewed_sections != report["reviewed_sections"]):
             raise AgentError("configuration_changed", SETTINGS_CATALOG["taskMessages"]["plexSuggestionChanged"])
         if not accept_suggestion and reviewed_path != detected_path:
-            raise AgentError("configuration_changed", "Plex 中的文件夹已变化，请重新检查后再保存。")
+            raise AgentError("configuration_changed", msg("plex_folder_changed"))
         changes = {}
         if suggestion:
             changes["plex.visible_root"] = suggestion["visible_root"]
         elif report["status"] == "matched" and not self.provisional_plex_path():
             changes["plex.visible_root"] = None if report["same_path"] else report["visible_root"]
         if not changes:
-            raise AgentError("invalid_arguments", "请选择需要保存的媒体库或文件夹。")
+            raise AgentError("invalid_arguments", msg("select_destination"))
         return changes, {"plex_suggestion": suggestion, "plex_choices": sections,
                          "test_subject": ("plex", "default")}
 
@@ -1490,12 +1536,12 @@ class SettingsCapabilities:
     def settings_update(self, key: str, value=None, unset: bool = False, confirm_redirect: dict | None = None,
                         expected_revision: str | None = None, plex_endpoint: str | None = None):
         if (value is None) != unset:
-            raise AgentError("invalid_arguments", "Supply a TOML value or request unset")
+            raise AgentError("invalid_arguments", msg("app_toml_value"))
         if key == "automation" and not unset:
             return self.save_automation(value, expected_revision)
         if key == "libraries" and not unset:
             if not expected_revision or not isinstance(value, dict) or not value or value.keys() - LIBRARY_FIELDS:
-                raise AgentError("invalid_arguments", "请提交媒体库设置和已读取的配置版本。")
+                raise AgentError("invalid_arguments", msg("library_revision"))
             for field in value.keys() & LANGUAGE_KEYS:
                 validate_language(field, value[field])
             return self.save_settings(value, storage_batch=True, expected_revision=expected_revision, plex_endpoint=plex_endpoint)
@@ -1531,7 +1577,7 @@ class SettingsCapabilities:
     def settings_revert(self, entry_id: str, confirm_redirect: dict | None = None, expected_revision: str | None = None):
         entry = self.store.recall(HISTORY + entry_id)
         if not entry:
-            raise AgentError("not_found", "Unknown or legacy settings entry")
+            raise AgentError("not_found", msg("app_setting_entry"))
         for side, values in (self.store.recall("settings:undo_urls:" + entry_id) or {}).items():
             entry[side].update(values)
         return self.save_settings(entry["before"], expected=entry, plex_endpoint=entry.get("plex_endpoint"),

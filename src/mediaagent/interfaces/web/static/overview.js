@@ -1,5 +1,5 @@
 import { createContext, html, useCallback, useContext, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
-import { guideSteps, approvalMode, healthMessages, label, libraryCopy, plain, settingsPages, t } from './strings.js';
+import { locale, guideSteps, approvalMode, healthMessages, label, libraryCopy, plain, settingsPages, t } from './strings.js';
 import { errorText, invoke } from './api.js';
 import { Icon, Notice, reveal, settingsHref } from './ui.js';
 import { useLoad } from './settings/fields.js';
@@ -8,12 +8,10 @@ import { WorkList } from './job-review.js';
 import { ListMonitor, useListPage } from './list-monitor.js';
 import { ReviewStatus, route, useReview } from './review-ui.js';
 
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
-
 function formatTime(seconds) {
   if (!Number.isFinite(seconds)) return null;
   const date = new Date(seconds * 1000);
-  return Number.isFinite(date.getTime()) ? dateFormat.format(date) : null;
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }) : null;
 }
 
 const Health = createContext(null);
@@ -96,7 +94,7 @@ export function HealthList({ home }) {
     const settings = item ? item.settings : focused.settings;
     return html`<article key=${key} class=${item ? 'explanation' : 'explanation waiting'}>
       <div>${item ? html`<h3>${item.title}</h3><p class="instance">${item.subject_text}</p>
-        <p>${item.what}${item.impact}</p><p>${item.fix}</p>
+        <p>${item.what} ${item.impact}</p><p>${item.fix}</p>
         <small>${(failed || !item.complete) && healthMessages.incomplete + ' · '}
           ${healthMessages.confirmed} ${formatTime(item.last_seen)}</small>` : t('healthRetired')}</div>
       <div class="explanation-links"><a class="instance" href=${settingsHref(settings)}
@@ -180,10 +178,10 @@ export function Workbench({ onVersionChange, overview, changed, file, banner, di
     ${completedSync === 'no_mapping' ? html`<a href=${settingsHref({page: 'downloader'})}>${settingsPages.downloader}</a>` :
       html`<a href="#/workbench/history">${t('viewProgress')}</a>`}</aside>`}
   ${file?.last_load_error && html`<${Notice} message=${t('configProblem') + ' ' + fileError(file.last_load_error)} />`}
-  ${file?.read_only_reason && html`<${Notice} message=${t('readonlyConfig') + ' · ' + label('message', file.read_only_reason)} />`}
+  ${file?.read_only_reason && html`<${Notice} message=${t('readonlyConfig') + ' · ' + plain(file.read_only_reason)} />`}
   ${banner && html`<aside class="guide-banner"><p>${t('guideBanner')} <a href="#/setup">${t('resumeGuide')}</a></p>
-    <button disabled=${action?.pending} onClick=${() => run('dismiss', dismiss, '提示已关闭。')}>
-      ${action?.at === 'dismiss' && action.pending ? '正在关闭…' : t('dismiss')}</button></aside>`}
+    <button disabled=${action?.pending} onClick=${() => run('dismiss', dismiss, t('dismissed'))}>
+      ${action?.at === 'dismiss' && action.pending ? t('dismissing') : t('dismiss')}</button></aside>`}
   ${result('dismiss')}
   <${ListMonitor} onVersionChange=${onVersionChange}><${WorkPanels} changed=${changed} /></${ListMonitor}>
   <${HealthList} home />
@@ -192,7 +190,7 @@ export function Workbench({ onVersionChange, overview, changed, file, banner, di
 }
 
 function fileError(error) {
-  return [error.path, error.location, label('message', error.message)].filter(Boolean).join(' · ');
+  return [error.path, error.location, plain(error.message)].filter(Boolean).join(' · ');
 }
 
 function Facts({ rows }) {
@@ -205,7 +203,7 @@ function About({ file, version }) {
     [t('version'), plain(version)], [t('configPath'), file.path],
     [t('fileAccess'), t(file.writable ? 'writable' : 'readonly')],
     [t('lastLoadError'), file.last_load_error ? fileError(file.last_load_error) : t('noError')],
-    [t('lastEdit'), file.last_hand_edit ? new Date(file.last_hand_edit * 1000).toLocaleString('zh-CN') : t('unrecorded')],
+    [t('lastEdit'), file.last_hand_edit ? new Date(file.last_hand_edit * 1000).toLocaleString(locale) : t('unrecorded')],
   ]} />`;
 }
 

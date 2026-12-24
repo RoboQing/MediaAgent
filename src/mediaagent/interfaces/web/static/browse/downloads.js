@@ -26,7 +26,7 @@ function ConfirmFile({ file, cancel, submit }) {
   const dialog = useModal();
   return html`<dialog class="task-detail" ref=${dialog} aria-label=${t('organizeFile')} onCancel=${cancel}>
     <h2>${t('organizeFile')}</h2><strong>${file.name}</strong>
-    <p>${downloadFiles.subtitles} · ${file.selection.subtitles.join('、') || downloadFiles.none}</p>
+    <p>${downloadFiles.subtitles} · ${file.selection.subtitles.join(t('listSeparator')) || downloadFiles.none}</p>
     <p>${t('policyTitle')} · ${approvalMode(file.selection.policy)}</p>
     <div class="review-actions"><button class="primary" onClick=${submit}>${t('confirmFile')}</button>
       <button onClick=${cancel}>${t('cancel')}</button></div>
@@ -105,7 +105,8 @@ function Torrent({ instance, item, changed, counted }) {
   }
   return html`<details ref=${group} class="download-group" open=${expanded ?? (summary?.remaining > 0 || !!failed)}
     onToggle=${e => expand(e.currentTarget.open)}>
-    <summary><strong>${item.name || item.hash}</strong>
+    <summary><span class="download-name"><strong>${item.name || item.hash}</strong>
+      ${item.save_path && html`<small>${item.source && item.source + ' · '}<code>${item.save_path}</code></small>`}</span>
       <span>${failed ? t('browseFailed') : summary ? downloadFiles.summary.replace(/\{(\w+)\}/g, (_, key) => summary[key]) :
         t('loading')}</span></summary>
     ${(!data || failed) && html`<${ReviewStatus} review=${review} />`}
@@ -137,14 +138,16 @@ function Torrent({ instance, item, changed, counted }) {
   </details>`;
 }
 
-async function list(instance, state, query, offset, signal) {
-  const limit = query ? 100 : pageSize + 1;
+async function list(instance, state, source, { query, path }, offset, signal) {
+  const limit = query || path || source ? 100 : pageSize + 1;
   const items = [];
   // Bound each search even if a provider ignores its offset. The next page resumes at the cursor.
   for (let batch = 0; batch < 5; batch++) {
     const rows = await call('list_downloads', { instance, state, offset, limit }, signal);
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
+      if (source && row.source !== source) continue;
+      if (path && !row.save_path?.toLocaleLowerCase().includes(path)) continue;
       if (query && !row.name.toLocaleLowerCase().includes(query)) continue;
       if (items.length === pageSize) return { items, next: offset + i };
       items.push(row);
@@ -155,14 +158,14 @@ async function list(instance, state, query, offset, signal) {
   return { items, next: offset };
 }
 
-function DownloadPages({ instance, state, query, changed, searched }) {
+function DownloadPages({ instance, state, source, filter, changed, searched }) {
   const panel = useRef(null);
   const [offsets, setOffsets] = useState([0]);
   const [counts, setCounts] = useState({});
   const page = offsets.length - 1;
   const offset = offsets[page];
   const review = useReview(async signal => {
-    const { items, next } = await list(instance, state, query, offset, signal);
+    const { items, next } = await list(instance, state, source, filter, offset, signal);
     return { rows: items.map(item => ({ ...item, id: item.hash })), offset, next };
   }, null, offset);
   const sorted = useMemo(() => review.data && { ...review.data,
@@ -188,31 +191,41 @@ function DownloadPages({ instance, state, query, changed, searched }) {
 function Instances({ changed }) {
   const [selected, setSelected] = useState('');
   const [state, setState] = useState('completed');
+  const [root, setRoot] = useState('');
+  const [path, setPath] = useState('');
   const [keyword, setKeyword] = useState('');
-  const [filter, setFilter] = useState({ query: '', version: 0 });
+  const [filter, setFilter] = useState({ query: '', path: '', version: 0 });
   const setup = useReview(async signal => {
-    const status = await call('setup_status', {}, signal);
-    return { rows: status.integrations.filter(row => row.kind === 'qbittorrent').map(row => ({ id: row.name })) };
+    const [status, sources] = await Promise.all([call('setup_status', {}, signal), call('list_sources', {}, signal)]);
+    return { sources, rows: status.integrations.filter(row => row.kind === 'qbittorrent').map(row => ({ id: row.name })) };
   });
   const data = useListPage('changes', setup);
   const instance = data?.rows.some(row => row.id === selected) ? selected : '';
+  const source = data?.sources.some(row => row.id === root) ? root : '';
   const instances = data?.rows.filter(row => !instance || row.id === instance);
   return html`<section class="panel"><${ReviewStatus} review=${setup} />
-    ${data && (instances.length ? html`<form onSubmit=${e => {
-      e.preventDefault(); setFilter({ query: keyword.trim().toLocaleLowerCase(), version: filter.version + 1 });
+    ${data && (instances.length ? html`<form class="download-filters" onSubmit=${e => {
+      e.preventDefault();
+      setFilter({ query: keyword.trim().toLocaleLowerCase(), path: path.trim().toLocaleLowerCase(), version: filter.version + 1 });
     }}><label class="field">${t('instance')}<select aria-label=${t('instance')} value=${instance}
       onChange=${e => setSelected(e.currentTarget.value)}>
       <option value="">${t('browseAll')}</option>
       ${data.rows.map(({ id }) => html`<option value=${id}>${id}</option>`)}</select></label>
+      <label class="field">${t('downloadSource')}<select aria-label=${t('downloadSource')} value=${source}
+        onChange=${e => setRoot(e.currentTarget.value)}>
+        <option value="">${t('browseAll')}</option>
+        ${data.sources.map(({ id }) => html`<option value=${id}>${id}</option>`)}</select></label>
       <label class="field">${t('status')}<select aria-label=${t('status')} value=${state}
         onChange=${e => setState(e.currentTarget.value)}>
         ${states.map(value => html`<option value=${value}>${t(value === 'all' ? 'browseAll' : value)}</option>`)}</select></label>
+      <label class="field">${t('savePath')}<input value=${path} maxLength="2048"
+        onInput=${e => setPath(e.currentTarget.value)} /></label>
       <label class="field">${t('keyword')}<input value=${keyword} maxLength="300"
         onInput=${e => setKeyword(e.currentTarget.value)} /></label><button>${t('search')}</button></form>`
       : html`<p>${t('noInstances')}</p>`)}
   </section>
-  ${instances?.map(({ id }, i) => html`<${DownloadPages} key=${[id, state, filter.version].join('/')} instance=${id}
-    state=${state} query=${filter.query} searched=${!i && filter.version} changed=${changed} />`)}`;
+  ${instances?.map(({ id }, i) => html`<${DownloadPages} key=${[id, state, source, filter.version].join('/')} instance=${id}
+    state=${state} source=${source} filter=${filter} searched=${!i && filter.version} changed=${changed} />`)}`;
 }
 
 export function Downloads({ changed }) {

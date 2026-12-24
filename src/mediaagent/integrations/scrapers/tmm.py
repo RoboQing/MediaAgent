@@ -7,6 +7,7 @@ import subprocess
 import time
 from functools import partial
 from pathlib import Path
+from ...i18n import msg
 from ...errors import AgentError, SettingError, settings_catalog
 from ..http import HTTP, endpoint, secret
 from ..probe_http import PROBE_TIMEOUT, ProbeHTTP
@@ -26,11 +27,10 @@ def tmm_language(language):
 def tmm_probe_timeout(settings):
     timeout = settings.get("request_timeout", 20)
     if type(timeout) not in (float, int) or timeout <= 0 or (isinstance(timeout, float) and not math.isfinite(timeout)):
-        raise SettingError("configuration", "tmm.request_timeout", "请填写大于零的超时秒数。")
+        raise SettingError("configuration", "tmm.request_timeout", msg("positive_seconds"))
     return min(timeout, PROBE_TIMEOUT)
 
 
-TMM_PROBE_TIMEOUT_MESSAGE = "TMM 连接测试超时，请稍后再试。"
 
 
 def tmm_busy_message():
@@ -50,14 +50,14 @@ def probe_tmm(scraper, timeout):
     for attempt in range(3):
         if time.monotonic() >= deadline:
             if attempt == 0:
-                raise SettingError("verification_failed", "tmm", TMM_PROBE_TIMEOUT_MESSAGE)
+                raise SettingError("verification_failed", "tmm", msg("tmm_timeout"), details={"reason": "timeout"})
             break
         try:
             if not busy():
                 return
         except AgentError as exc:
             if exc.code == "remote_unavailable" and time.monotonic() >= deadline:
-                raise SettingError("verification_failed", "tmm", TMM_PROBE_TIMEOUT_MESSAGE) from None
+                raise SettingError("verification_failed", "tmm", msg("tmm_timeout"), details={"reason": "timeout"}) from None
             if exc.code != "busy":
                 raise
         remaining = deadline - time.monotonic()
@@ -82,7 +82,7 @@ class TMMHTTP:
         if self.deadline is not None:
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
-                raise AgentError("busy", "测试刮削等待超时。")
+                raise AgentError("busy", msg("scrape_test_timeout"))
             self.http.timeout = min(self.timeout, remaining)
 
     def busy(self):
@@ -93,7 +93,7 @@ class TMMHTTP:
         result = client.json("/api/system", headers=self.headers)
         data = result.get("data") if isinstance(result, dict) else None
         if not isinstance(data, dict) or data.get("state") != "RUNNING" or type(data.get("busy")) is not bool:
-            raise AgentError("scrape_failed", "TMM HTTP status is unavailable or TMM is shutting down")
+            raise AgentError("scrape_failed", msg("provider_tmm_status"))
         return data["busy"]
 
     def submit(self, kind: str, targets: list[ScrapeTarget], library: Path, retry: bool = False):
@@ -114,12 +114,12 @@ class TMMHTTP:
 
     def _submit(self, kind, targets, library, *, by_path, read_nfo):
         if kind not in {"tv", "movie"} or not targets:
-            raise AgentError("scrape_failed", "TMM requires planned video targets")
+            raise AgentError("scrape_failed", msg("provider_tmm_targets"))
         scoped = self.folder_scope
         folders = set()
         for target in targets:
             if target.identity.kind != kind:
-                raise AgentError("scrape_failed", "Scrape target identity conflicts with its media type")
+                raise AgentError("scrape_failed", msg("provider_tmm_type"))
             folder = target.folder
             if not scoped:
                 continue
@@ -127,7 +127,7 @@ class TMMHTTP:
                 visible = self.path_space.library_path("tmm", library, folder, self.visible_root)
             except AgentError as exc:
                 setting = "pathspace" if self.path_space.has_view("tmm") else "tmm.visible_root"
-                raise SettingError(exc.code, setting, "请修正 TMM 的媒体库路径视图，使其覆盖所选文件夹。") from exc
+                raise SettingError(exc.code, setting, msg("tmm_paths")) from exc
             folders.add(str(visible))
         module = "tvshow" if kind == "tv" else "movie"
         paths = {"name": "path", "args": sorted(folders)}
@@ -155,13 +155,13 @@ def local_tmm_ready(settings):
 def scrape_cli(settings, kinds):
     executable = settings.get("executable")
     if not executable:
-        raise AgentError("configuration", "未配置 TMM，请填写服务地址或可执行文件路径。")
+        raise AgentError("configuration", msg("tmm_setup"))
     for kind in sorted(kinds):
         command = [executable, "movie" if kind == "movie" else "tvshow", "-u", "-n"]
         try:
             subprocess.run(command, check=True, capture_output=True, timeout=settings.get("timeout", 600))
         except (OSError, subprocess.SubprocessError) as exc:
-            raise AgentError("scrape_failed", f"TMM CLI failed for {kind}") from exc
+            raise AgentError("scrape_failed", msg("provider_tmm_cli", kind=kind)) from exc
 
 
 class LocalTMM:
@@ -175,9 +175,9 @@ class LocalTMM:
 
     def submit(self, kind: str, targets: list[ScrapeTarget], library: Path, retry: bool = False):
         if any(target.identity.kind != kind for target in targets):
-            raise AgentError("scrape_failed", "Scrape target identity conflicts with its media type")
+            raise AgentError("scrape_failed", msg("provider_tmm_type"))
         scrape_cli(self.settings, (kind,))
         return []  # local TMM scans the entire library
 
     def submit_one(self, target, library):
-        raise AgentError("invalid_state", "本地命令模式无法只刮削单个条目")
+        raise AgentError("invalid_state", msg("tmm_local"))

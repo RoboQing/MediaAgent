@@ -1,22 +1,21 @@
 import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { errorText, invoke } from './api.js';
-import { taskError, plain, t, label } from './strings.js';
+import { locale, taskError, plain, t, label } from './strings.js';
 import { Explanation, followRow, reveal, PlanInfo, TechnicalDetails, useModal } from './ui.js';
 
 export const route = (group, id) => '#/workbench/' + group + '/' + encodeURIComponent(id);
-export const when = seconds => Number.isFinite(seconds) ? new Date(seconds * 1000).toLocaleString('zh-CN') : t('missing');
+export const when = seconds => Number.isFinite(seconds) ? new Date(seconds * 1000).toLocaleString(locale) : t('missing');
 export const describe = value => value == null ? t('missing') : typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
 export function failureText(err) {
+  if (!err.code && !(err instanceof Error) && err.message) return err.message;
   if (err.code === 'busy') return t('workerBusy');
   if (err.explanation) return explainedFailure(err.explanation, err.message);
   if (err.code === 'rollback_changed') return t('rollbackChanged');
   if (err.code === 'plan_changed') return t('planChanged');
   if (err.code === 'configuration_changed') return t('configurationChanged');
-  const text = errorText(err);
-  if (!/[㐀-鿿]/.test(text) || /\b\w+_\w+\b|\b[a-z]+\.[a-z_]+\b|[a-z]+(?: [a-z]+){2}/i.test(text)) {
-    return taskError(err.code);
-  }
-  return text;
+  if (err.code === 'invalid_state' && err.message) return errorText(err);
+  if (err.field || ['rate_limited', 'network_error', 'invalid_response', 'tmm_busy'].includes(err.code)) return errorText(err);
+  return taskError(err.code);
 }
 
 function explainedFailure(explanation, message) {
@@ -199,7 +198,7 @@ export function PlanDecision({ plan, confirmation, actions = [], busy, blocked }
 }
 
 export function JobProgress({ job }) {
-  return html`<strong>${job.status_text}</strong> · ${t('currentStep')}：${label('step', job.step)}`;
+  return html`<strong>${job.status_text}</strong> · ${t('currentStep')}${t('colon')}${label('step', job.step)}`;
 }
 
 export function WorkEntry({ job = {}, row, problem, open, actions, children }) {

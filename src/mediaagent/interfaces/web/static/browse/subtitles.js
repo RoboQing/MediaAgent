@@ -3,8 +3,8 @@ import { t } from '../strings.js';
 import { ReviewStatus, Rows, useReview } from '../review-ui.js';
 import { call, Pager, pageSize, planPath, size, UploadForm } from './shared.js';
 
-function Discovery({ source, page, move, choose }) {
-  const review = useReview(signal => call('discover_subtitles', { source, offset: page * pageSize, limit: pageSize + 1 }, signal));
+function Discovery({ source, video, page, move, choose }) {
+  const review = useReview(signal => call('discover_subtitles', { source, video, offset: page * pageSize, limit: pageSize + 1 }, signal));
   const rows = review.data || [];
   return html`<${ReviewStatus} review=${review} />
     ${review.data && html`<${Rows} caption=${t('discoverSubs')} columns=${['sourceFile','action']}
@@ -46,7 +46,7 @@ function SubtitleItem({ item }) {
   const [page, move] = useState(0);
   const [discoveryPage, moveDiscovery] = useState(0);
   const [source, setSource] = useState('');
-  const [discovering, discover] = useState(false);
+  const [discovery, discover] = useState(null);
   const review = useReview(async signal => {
     const key = 'uploads.max_file_bytes';
     const [settings, sources] = await Promise.all([call('settings_show', { key }, signal), call('list_sources', {}, signal)]);
@@ -69,10 +69,15 @@ function SubtitleItem({ item }) {
   return html`<section class="panel"><h3>${item.video}</h3><${ReviewStatus} review=${review} />
     ${review.data && html`<${UploadForm} review=${review} limit=${review.data.limit} accept=".ass,.ssa,.srt,.vtt,.zip,.7z" onUploadStart=${startUpload} />
       ${root ? html`<label class="field">${t('sourceRoot')}<select aria-label=${t('sourceRoot')} value=${root}
-        onChange=${e => { setSource(e.currentTarget.value); discover(false); moveDiscovery(0); }}>
+        onChange=${e => { setSource(e.currentTarget.value); discover(null); moveDiscovery(0); }}>
         ${review.data.sources.map(name => html`<option value=${name}>${name}</option>`)}</select></label>
-        <button disabled=${review.busy} onClick=${() => discover(true)}>${t('discoverSubs')}</button>` : html`<p>${t('noSources')}</p>`}
-      ${discovering && html`<${Discovery} key=${root + '/' + discoveryPage} source=${root} page=${discoveryPage}
+        <button disabled=${review.busy} onClick=${() => { discover('matching'); moveDiscovery(0); }}>${t('discoverSubs')}</button>` : html`<p>${t('noSources')}</p>`}
+      ${discovery && html`<button onClick=${() => {
+        discover(discovery === 'matching' ? 'all' : 'matching');
+        moveDiscovery(0);
+      }}>${t(discovery === 'matching' ? 'allSubtitleInputs' : 'matchingSubtitleInputs')}</button>
+        <${Discovery} key=${[root, discovery, discoveryPage].join('/')} source=${root}
+        video=${discovery === 'matching' ? item.video : undefined} page=${discoveryPage}
         move=${moveDiscovery} choose=${choose} />`}`}
     ${file && html`<p><code>${file.path}</code></p><button disabled=${review.busy || inspected}
       onClick=${() => setInspected(true)}>${t('inspectSubs')}</button>
@@ -88,7 +93,7 @@ function Inventory({ page, move }) {
   return html`<section class="panel"><h2>${t('missingTracks')}</h2><${ReviewStatus} review=${review} />
     ${review.data && html`<${Rows} caption=${t('missingTracks')} columns=${['video','missingTracks','action']}
       rows=${rows.slice(0, pageSize).filter(row => row.missing_external.length).map(row => ({ key: row.video, cells: [row.video,
-        row.missing_external.join('、'), html`<button disabled=${!row.accessible}
+        row.missing_external.join(t('listSeparator')), html`<button disabled=${!row.accessible}
           onClick=${() => select(row)}>${t('attachSubtitle')}</button>`] }))} />`}
     <${Pager} page=${page} move=${move} more=${rows.length > pageSize} busy=${review.busy} />
     ${item && html`<${SubtitleItem} key=${item.video} item=${item} />`}</section>`;

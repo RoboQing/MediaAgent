@@ -1,43 +1,33 @@
 import { useDraftBase } from './draft-base.js';
-import { fieldLabels, healthMessages, libraryCopy, metadataFile, metadataText, settingsCopy, tmmSourceCopy } from '../strings.js';
+import { t, fieldLabels, healthMessages, libraryCopy, metadataFile, metadataText, sectionOptions, settingsCopy, tmmSourceCopy } from '../strings.js';
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { Notice, reveal } from '../ui.js';
 import { invoke, request } from '../api.js';
 import { useContribution } from './page-draft.js';
 import { Feedback, lockReason, useAction, useLoad } from './fields.js';
 
-const remoteLabel = 'qBittorrent 看到的路径';
-const sourceLabel = 'MediaAgent 下载源';
-
 export function MappingTable({ rows, roots, edit, disabled }) {
+  const remoteLabel = t('qbitRemote');
+  const sourceLabel = t('agentSource');
   const change = (index, field, value) => edit(rows.map((row, i) =>
     index === i ? { ...row, [field]: value } : row));
-  return html`<fieldset disabled=${disabled}><legend>路径映射</legend>
-    ${rows.length > 0 && html`<table class="review-table" aria-label="路径映射"><thead><tr>
-      <th scope="col">${remoteLabel}</th><th scope="col">${sourceLabel}</th><th scope="col">操作</th>
+  return html`<fieldset disabled=${disabled}><legend>${t('pathMappings')}</legend>
+    ${rows.length > 0 && html`<table class="review-table" aria-label=${t('pathMappings')}><thead><tr>
+      <th scope="col">${remoteLabel}</th><th scope="col">${sourceLabel}</th><th scope="col">${t('action')}</th>
     </tr></thead><tbody>${rows.map((row, i) => html`<tr>
       <td data-label=${remoteLabel}><input required aria-label=${remoteLabel} value=${row.remote}
         onInput=${e => change(i, 'remote', e.target.value)} /></td>
       <td data-label=${sourceLabel}><select required aria-label=${sourceLabel} value=${row.source}
-        onChange=${e => change(i, 'source', e.target.value)}><option value="">请选择</option>
+        onChange=${e => change(i, 'source', e.target.value)}><option value="">${t('selectOne')}</option>
         ${roots.map(id => html`<option key=${id} value=${id}>${id}</option>`)}
-      </select>${row.subfolder && html`<small>子文件夹：${row.subfolder}</small>`}</td>
-      <td data-label="操作"><button type="button" onClick=${() => edit(rows.filter((_, n) => n !== i))}>移除映射</button></td>
+      </select>${row.subfolder && html`<small>${t('subfolderLabel')}${row.subfolder}</small>`}</td>
+      <td data-label=${t('action')}><button type="button" onClick=${() => edit(rows.filter((_, n) => n !== i))}>${t('removeMapping')}</button></td>
     </tr>`)}</tbody></table>`}
-    ${!roots.length && html`<p>请先在存储设置中添加下载源。</p>`}
+    ${!roots.length && html`<p>${t('needSource')}</p>`}
     <button type="button" disabled=${!roots.length || rows.length >= 32}
-      onClick=${() => edit([...rows, { remote: '', source: roots.length === 1 ? roots[0] : '' }])}>添加映射</button>
+      onClick=${() => edit([...rows, { remote: '', source: roots.length === 1 ? roots[0] : '' }])}>${t('addMapping')}</button>
   </fieldset>`;
 }
-
-const conflicts = {
-  remote_multiple_sources: '同一路径匹配了多个下载源',
-  file_multiple_locations: '同一文件在多个位置匹配',
-  overlapping_suggestions: '同时采用这些建议会改变部分文件的匹配路径',
-  unverified_roots: '部分下载源无法核对',
-  invalid_resolution: '无法核对样本的解析路径',
-  shadowed_by_current: '更长的现有路径会优先生效',
-};
 
 function groupMappings(rows, keys) {
   const groups = new Map();
@@ -77,6 +67,14 @@ function refreshMappingDraft(draft, previous, current, keys) {
 }
 
 function Suggestion({ row, rows, keys, edit, disabled }) {
+  const conflicts = {
+    remote_multiple_sources: t('multipleSources'),
+    file_multiple_locations: t('multipleLocations'),
+    overlapping_suggestions: t('overlappingSuggestions'),
+    unverified_roots: t('unverifiedSources'),
+    invalid_resolution: t('invalidSample'),
+    shadowed_by_current: t('shadowed'),
+  };
   const [previous, setPrevious] = useState(null);
   const sameRemote = item => keys.get(item.remote) === row.remote_key;
   const affected = rows.filter(sameRemote);
@@ -98,13 +96,13 @@ function Suggestion({ row, rows, keys, edit, disabled }) {
   }
   return html`<li><label><input type="checkbox" checked=${selected} disabled=${disabled || blocked}
     onChange=${e => toggle(e.target.checked)} />
-    ${replacing ? '替换为' : '采用'} ${row.remote} → ${row.source}</label>
-    <div>${row.matched_files} 个文件匹配，其中 ${row.qualifying_files} 个视频计入置信度 · ${row.confidence === 'high' ? '可信' : '低置信度'} ·
-      ${{ missing: '缺少映射', overrides_current: '将改变现有文件的解析路径', matches_current: '与现有映射一致', current_suspect: '现有映射可能有误' }[row.status]}</div>
-    ${replacing && html`<p>勾选后将替换表中此路径的下载源（${affected.map(item => item.source).join('、')}）。</p>`}
-    ${row.conflicts.length > 0 && html`<p>映射冲突：${row.conflicts.map(code => conflicts[code]).join('、')}
-      ${row.shadowing.join('、')}。请核对后手动填写。</p>`}
-    <small>示例：<code>${row.example.qbittorrent}</code> → <code>${row.example.mediaagent}</code></small></li>`;
+    ${replacing ? t('replaceWith') : t('adoptMapping')} ${row.remote} → ${row.source}</label>
+    <div>${t('matchCount')(row.matched_files, row.qualifying_files)} · ${row.confidence === 'high' ? t('highConfidence') : t('lowConfidence')} ·
+      ${{ missing: t('mappingNeeded'), overrides_current: t('changesMapping'), matches_current: t('matchesMapping'), current_suspect: t('suspectMapping') }[row.status]}</div>
+    ${replacing && html`<p>${t('replaceSources')(affected.map(item => item.source).join(t('listSeparator')))}</p>`}
+    ${row.conflicts.length > 0 && html`<p>${t('mappingConflict')}${row.conflicts.map(code => conflicts[code]).join(t('listSeparator'))}
+      ${row.shadowing.join(t('listSeparator'))}${t('manualCorrection')}</p>`}
+    <small>${t('samplePath')}<code>${row.example.qbittorrent}</code> → <code>${row.example.mediaagent}</code></small></li>`;
 }
 
 // The connection card and the manual editor share the same loaded setting row.
@@ -123,9 +121,8 @@ export function useFolderView(setting) {
   return view;
 }
 
-const locations = healthMessages.locations;
-
 export function DownloadLocations({ report, retry, action, choices }) {
+  const locations = healthMessages.locations;
   // Keep the keyed editor and its review baseline if a location drops out of a check.
   const missing = new Map(choices);
   const folders = report.folders.map(folder => {
@@ -152,6 +149,7 @@ export function DownloadLocations({ report, retry, action, choices }) {
 }
 
 function MappingDetection({ mapping, rows, keys, edit, disabled, keysReady, report, setReport }) {
+  const locations = healthMessages.locations;
   const action = useAction();
   const ranInGuide = useRef(false);
   const folders = useFolderView(mapping.setting);
@@ -174,24 +172,24 @@ function MappingDetection({ mapping, rows, keys, edit, disabled, keysReady, repo
   useEffect(() => { if (report || action.error) reveal(resultRef.current); }, [report, action.error]);
   const stale = report && mapping.revision !== report.revision;
   return html`<button type="button" disabled=${action.busy} onClick=${detect}>${settingsCopy.detectMappings}</button>
-    ${action.busy && html`<p role="status">正在核对已完成的下载…</p>`}
-    ${(report || action.error) && html`<div class="mapping-report" ref=${resultRef} tabindex="-1" aria-label="路径映射检测结果" role="group">
+    ${action.busy && html`<p role="status">${t('checkingCompleted')}</p>`}
+    ${(report || action.error) && html`<div class="mapping-report" ref=${resultRef} tabindex="-1" aria-label=${t('mappingResults')} role="group">
       ${folders.report && html`<${DownloadLocations} report=${folders.report} retry=${retry} />`}
       <strong>${locations.samples}</strong>
       <${Notice} message=${action.error} />
       ${report && html`
-      ${stale && html`<p>配置已更改。要继续采用建议，请重新检测。</p>`}
-      ${!report.complete && html`<p>检测结果不完整，仅显示已核对的文件。</p>`}
-      ${report.unverified_roots.length > 0 && html`<p>无法核对的下载源：${report.unverified_roots.join('、')}。</p>`}
-      ${report.mode === 'pathspace' && html`<p>此实例使用 PathSpace 视图，映射表不会生效。</p>`}
+      ${stale && html`<p>${t('rerunDetection')}</p>`}
+      ${!report.complete && html`<p>${t('partialResults')}</p>`}
+      ${report.unverified_roots.length > 0 && html`<p>${t('uncheckedSources')}${report.unverified_roots.join(t('listSeparator'))}${t('stop')}</p>`}
+      ${report.mode === 'pathspace' && html`<p>${t('usesPathspace')}</p>`}
       ${report.reason && html`<p>${{
         no_completed_torrents: locations.noSamples,
-        unverified_roots: '部分下载源无法核对，暂时无法确定映射。',
+        unverified_roots: t('uncertainMapping'),
         no_matches: locations.noMatches,
-        time_budget: '检测已超时，可重试或手动填写映射。',
+        time_budget: t('detectionTimeout'),
       }[report.reason]}</p>`}
       ${report.suggestions.length > 0 && html`${report.mode === 'mappings' && !disabled && !stale &&
-        html`<p>勾选建议填入表格，核对后点击保存。</p>`}
+        html`<p>${t('reviewMappings')}</p>`}
         <ul>${report.suggestions.map(row => html`<${Suggestion} key=${JSON.stringify([row.remote, row.source])}
           row=${row} rows=${rows} keys=${keys} edit=${edit} disabled=${disabled || !keysReady || stale || report.mode === 'pathspace'} />`)}</ul>`}
       `}
@@ -282,7 +280,7 @@ export function MappingEditor({ mapping, rows, edit, syncRows, disabled, needsRe
   return html`${mapping.connectionEdited ? html`<button type="button" disabled>${settingsCopy.detectMappings}</button>` :
       html`<${MappingDetection} mapping=${mapping} rows=${rows} keys=${keys} edit=${selectSuggestion}
       disabled=${disabled} keysReady=${!pending && !missing.length} report=${report} setReport=${setReport} />`}
-    ${keyError && html`<p>暂时无法核对草稿中的远程路径。<button type="button" onClick=${() => retry(attempt + 1)}>重新核对路径</button></p>`}
+    ${keyError && html`<p>${t('remotePathUnavailable')}<button type="button" onClick=${() => retry(attempt + 1)}>${t('recheckPaths')}</button></p>`}
     ${needsReview && html`<p>${settingsCopy.draftConflict}</p>
       ${conflicts.length > 0 && html`<p>${settingsCopy.mappingConflictPaths(conflicts)}</p>`}
       ${current.value.length ? html`<ul>${current.value.map(item =>
@@ -300,7 +298,7 @@ export function SectionChoice({ row, catalog, value, locked, onChange, hint, man
       value=${value} onInput=${change} /></label>`;
   const kind = row.type === 'movie' ? 'movie' : 'show';
   const options = catalog?.sections.filter(s => s.type === kind) || [];
-  const labels = libraryCopy.sectionOption(options);
+  const labels = sectionOptions(options);
   const selected = options.find(s => s.id === value);
   return html`${!value && catalog?.candidates?.[row.name]?.length > 1 && html`<p>${libraryCopy.pickSection}</p>`}
     <label class="field">${caption}
@@ -314,24 +312,11 @@ export function SectionChoice({ row, catalog, value, locked, onChange, hint, man
     </label>`;
 }
 
-const plexTypes = { movie: '电影', show: '剧集' };
 function sectionLabel(row) {
+  const plexTypes = { movie: t('movie'), show: t('tv') };
   const type = plexTypes[row.type] || row.type;
-  return row.id + ' · ' + (row.title ? row.title + '（' + type + '）' : type);
+  return row.id + ' · ' + (row.title ? row.title + t('parentheses')(type) : type);
 }
-const plexMessages = {
-  sensitive_location: '路径未核对。Plex 返回的目录含访问令牌，已排除该路径。',
-  missing_sections: '路径未核对。请选择可访问的 Plex 媒体库。',
-  conflict: '已匹配的文件对应多个 Plex 媒体库根目录，请按示例核对分区挂载。',
-  not_indexed: 'Plex 尚未收录 MediaAgent 整理的文件。请先整理一个条目后重新检测，或手动填写路径。',
-  no_items: '没有找到对应的文件夹。请在「高级」中手动填写 Plex 看到的媒体库文件夹。',
-  limit: '检测结果不完整，路径未核对。可重新检测或手动填写。',
-  no_library: '路径未核对。请先设置 MediaAgent 媒体库。',
-  storage_unavailable: '检测结果不完整。无法读取本地媒体库，路径未核对。',
-  pathspace_incomplete: '路径未核对。PathSpace 的 Plex 视图未覆盖媒体库根目录，请核对挂载配置。',
-  pathspace: 'Plex 路径由 PathSpace 提供，无需设置 visible_root。',
-};
-
 export function PlexPathReview({ data, provisional, suggestion, accepted, onAccept, disabled }) {
   const action = useAction();
   const [detected, selectDetected] = useState(null);
@@ -345,19 +330,31 @@ export function PlexPathReview({ data, provisional, suggestion, accepted, onAcce
   }, () => selectDetected(null), false, null, 'plex');
   const pair = provisional || suggestion;
   if (!pair) return null;
-  return html`<p ref=${accepted ? reveal : undefined}>${provisional || accepted ? (provisional ? libraryCopy.pathAccepted : data.batch ? libraryCopy.pathSelected : libraryCopy.pathSaving) : libraryCopy.pathProposed} <code>${pair.visible_root}</code> → MediaAgent 看到 <code>${pair.library}</code>${provisional?.warning || provisional?.note ? '' : '（整理后自动复查）'}</p>
+  return html`<p ref=${accepted ? reveal : undefined}>${provisional || accepted ? (provisional ? libraryCopy.pathAccepted : data.batch ? libraryCopy.pathSelected : libraryCopy.pathSaving) : libraryCopy.pathProposed} <code>${pair.visible_root}</code> ${t('mediaagentSees')} <code>${pair.library}</code>${provisional?.warning || provisional?.note ? '' : t('autoRecheck')}</p>
     ${provisional?.note && html`<p role="status">${provisional.note}</p>`}
     ${provisional?.warning ? html`<p role="status">${provisional.warning}</p>
       <button type="button" disabled=${disabled || action.busy || !data.file.writable || provisional.revision !== data.revision}
         onClick=${() => data.batch ? selectDetected({ endpoint: provisional.endpoint, apply_detected: true, reviewed_path: provisional.detected }) : action.run(async signal => {
           await data.save(expected_revision => invoke('save_plex_libraries', { sections: {}, expected_revision,
             endpoint: provisional.endpoint, apply_detected: true, reviewed_path: provisional.detected }, signal), { reviewedRevision: provisional.revision, check: base.guard({}, { keys: ['plex.visible_root'] }), signal });
-          return '已保存检测结果。';
-        })}>改用检测结果</button><${Feedback} action=${action} />` :
+          return t('detectedSaved');
+        })}>${t('switchDetection')}</button><${Feedback} action=${action} />` :
       !provisional && !accepted && html`<button type="button" disabled=${disabled || !data.file.writable} onClick=${onAccept}>${libraryCopy.acceptPath}</button>`}`;
 }
 
 export function PlexSettings({ data, report, loading, canAdopt, editing }) {
+  const plexMessages = {
+    sensitive_location: t('pathExcludesToken'),
+    missing_sections: t('selectPlex'),
+    conflict: t('multiplePlexRoots'),
+    not_indexed: t('notIndexed'),
+    no_items: t('noPlexFolder'),
+    limit: t('incompletePlex'),
+    no_library: t('needLibrary'),
+    storage_unavailable: t('storageOffline'),
+    pathspace_incomplete: t('pathspacePlex'),
+    pathspace: t('pathspaceManaged'),
+  };
   const key = 'plex.visible_root';
   const [review, setReview] = useState(null);
   useEffect(() => { if (editing) setReview(null); }, [editing]);
@@ -368,14 +365,14 @@ export function PlexSettings({ data, report, loading, canAdopt, editing }) {
     options.plex_review = { endpoint: review.endpoint, sections: {}, reviewed_path: review.path, accept_suggestion: false };
     return base.guard({}, { keys: [key] });
   } : null, () => setReview(null), !ready);
-  return html`<div role="group" aria-label="Plex 路径检测结果" data-dirty=${Boolean(review)}>
-    <button type="button" disabled=${editing || loading} onClick=${data.refresh}>检测 Plex 媒体库路径</button>
-    <p role="status">${loading ? '正在读取 Plex 分区…' :
-      report?.status === 'matched' ? `已用 ${report.matched_files} 个 Plex 已收录的文件确认路径对应关系。每次整理任务都会再次核对 Plex 是否已收录本次整理的文件。` :
-      report?.suggestion ? '媒体库还没有已收录的条目。' : plexMessages[report?.reason === 'empty_section' ? 'no_items' : report?.status || report?.reason] || 'Plex 媒体库路径未核对。'}</p>
-    ${report?.status === 'matched' && html`<p>${report.same_path ? '路径相同，无需设置 visible_root' : '建议的媒体库根目录'}：<code>${report.visible_root}</code></p>`}
+  return html`<div role="group" aria-label=${t('plexResults')} data-dirty=${Boolean(review)}>
+    <button type="button" disabled=${editing || loading} onClick=${data.refresh}>${t('detectPlex')}</button>
+    <p role="status">${loading ? t('readingSections') :
+      report?.status === 'matched' ? t('verifiedPlex')(report.matched_files) :
+      report?.suggestion ? t('emptyLibrary') : plexMessages[report?.reason === 'empty_section' ? 'no_items' : report?.status || report?.reason] || t('unknownPlexPath')}</p>
+    ${report?.status === 'matched' && html`<p>${report.same_path ? t('samePath') : t('suggestedRoot')}${t('colon')}<code>${report.visible_root}</code></p>`}
     ${report?.status === 'conflict' && html`<ul>${report.conflicts.map(row => html`<li>
-      <code>${row.visible_root}</code>（示例：<code>${row.example}</code>）</li>`)}</ul>`}
+      <code>${row.visible_root}</code> ${t('samplePath')}<code>${row.example}</code></li>`)}</ul>`}
     ${report && !report.complete && html`<p>${report.reason === 'timeout' ? libraryCopy.sectionTimeout : libraryCopy.incompleteSections}</p>`}
     ${Object.entries(report?.libraries || {}).map(([name, match]) => html`<p>${name} → ${match.title}</p>`)}
     ${(data.settings['library.libraries']?.value || []).filter(row => row.plex_section).map(row => {
@@ -450,7 +447,7 @@ export function TmmSource({ onOpen, data, connection, connectionEdited }) {
     onOpen?.(e.currentTarget.open);
     if (e.currentTarget.open) form.current?.scrollIntoView({block: 'nearest'});
   }}>
-    <summary>${tmmSourceCopy.advanced} · ${fieldLabels[key]} ${(storedRoot || item?.path_managed) && html`<span>${Object.values(saved || {}).join('、') || storedRoot || item.path_managed} · ${item?.path_confirmed ? tmmSourceCopy.confirmed : tmmSourceCopy.unverified}</span>`}</summary>
+    <summary>${tmmSourceCopy.advanced} · ${fieldLabels[key]} ${(storedRoot || item?.path_managed) && html`<span>${Object.values(saved || {}).join(t('listSeparator')) || storedRoot || item.path_managed} · ${item?.path_confirmed ? tmmSourceCopy.confirmed : tmmSourceCopy.unverified}</span>`}</summary>
     <form ref=${form} aria-label=${fieldLabels[key]} onSubmit=${confirm} data-key=${key} data-dirty=${draft !== null} aria-busy=${action.busy}><fieldset><legend>${fieldLabels[key]}</legend>
     <p>${tmmSourceCopy.help}</p>
     ${!item?.path_managed && kinds.map(kind => html`<label class="field">${tmmSourceCopy.sourceLabel[kind]}
@@ -512,7 +509,7 @@ export function TestScrape({ onMetadata, explained, availability, allowed, draft
     ${confirming && html`<div ref=${reveal} class="panel" role="group" aria-label=${settingsCopy.confirmTestScrape}>
       <p>${metadataText(question, explained)}</p>
       <button type="button" disabled=${draftPending || !!reason} onClick=${run}>${settingsCopy.confirmTestScrape}</button>
-      <button type="button" onClick=${() => confirm(false)}>取消</button></div>`}
+      <button type="button" onClick=${() => confirm(false)}>${t('cancel')}</button></div>`}
     ${latest && html`<p role="status" key=${latest.status} ref=${opened.current ? reveal : undefined}>${message ? metadataText(message, explained || confirming) : latest.message} ${latest.folder}
       ${latest.status === 'queued' && latest.owner && html`<a href=${'#/workbench/jobs/' + encodeURIComponent(latest.owner)}>${settingsCopy.openQueuedTask}</a>`}</p>`}
     <${Feedback} action=${action} /></div>`;

@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from ..errors import AgentError
+from ..i18n import msg
 
 
 @dataclass(frozen=True)
@@ -20,5 +21,5 @@ CHAT_TURN: ContextVar[OperatorTurn | None] = ContextVar("mediaagent_operator_tur
 def active_turn():
     turn = CHAT_TURN.get()
     if turn is None:
-        raise AgentError("permission_denied", "This tool requires an active operator chat turn")
+        raise AgentError("permission_denied", msg("chat_active_turn"))
     return turn

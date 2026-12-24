@@ -1,16 +1,13 @@
 import { DraftReview, changedValues, equalValue, useDraftBase } from './draft-base.js';
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
-import { fieldLabels, libraryCopy, settingsCopy, t } from '../strings.js';
+import { fieldLabels, libraryCopy, settingExamples, settingsCopy, t } from '../strings.js';
 import { Notice, TmdbLink } from '../ui.js';
 import { SectionChoice } from './services.js';
 import { Language } from './language.js';
 import { FolderChoice } from './folder-browser.js';
 import { Feedback, Fields, useAction, useLoad } from './fields.js';
 
-const kinds = { movie: '电影', tv: '剧集' };
-const modes = { hardlink: '硬链接', symlink: '软链接' };
-const langs = { 'zh-CN': '简体中文', 'zh-TW': '繁體中文', 'en-US': '英语', 'ja-JP': '日语', 'ko-KR': '韩语' };
 const compose = `services:
   mediaagent:
     volumes:
@@ -30,6 +27,9 @@ function checksFor(checks, mode, root) {
   });
 }
 export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits = {}, version, roots, leaveGuard, onSaved, onAdvanced }) {
+  const kinds = { movie: t('movie'), tv: t('tv') };
+  const modes = { hardlink: t('hardlink'), symlink: t('softLink') };
+  const langs = { 'zh-CN': t('simplifiedChinese'), 'zh-TW': t('traditionalChinese'), 'en-US': t('english'), 'ja-JP': t('japanese'), 'ko-KR': t('korean') };
   const saved = key => data.settings['library.' + key]?.value;
   const [draft, setDraft] = useState(null);
   const [editor, setEditor] = useState(null);
@@ -142,13 +142,13 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
   const options = obj => Object.entries(obj).map(([value, label]) => html`<option value=${value}>${label}</option>`);
   const counts = folder => report?.counts?.[folder];
   function add(type) {
-    const base = type === 'movie' ? '电影' : '电视剧';
+    const base = settingExamples.defaultFolder(type, lang);
     let name = base;
     for (let i = 2; rows.some(row => row.name === name || row.folder === name); i++) name = base + ' ' + i;
     setEditor({ action: 'add', type, name, folder: name });
   }
-  const folderInput = () => html`<label class="field">文件夹<input value=${editor.folder} onInput=${e => setEditor({ ...editor, folder: e.target.value })} /></label>
-    <${FolderChoice} base=${path} value=${path + '/' + editor.folder} caption="选择子文件夹" writable
+  const folderInput = () => html`<label class="field">${t('folder')}<input value=${editor.folder} onInput=${e => setEditor({ ...editor, folder: e.target.value })} /></label>
+    <${FolderChoice} base=${path} value=${path + '/' + editor.folder} caption=${t('chooseSubfolder')} writable
       onChoose=${p => setEditor({ ...editor, folder: p.slice(path.length + 1) })} />`;
   const targetRow = editor?.original && rows.find(row => row.name === editor.original.name);
   function dialogEdits() {
@@ -196,7 +196,7 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
       }
       if (!Object.keys(changes).length) {
         clear();
-        return '媒体库设置已是最新。';
+        return t('libraryCurrent');
       }
       // A section number in the submitted library list belongs to the displayed Plex server.
       const sections = changes['library.libraries'] &&
@@ -205,20 +205,20 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
         plex_endpoint: sections ? draftEndpoint.current ?? catalog?.endpoint : undefined,
         expected_revision: revision }, signal), { check: base.guard(changes, { tables: sections ? ['plex'] : [] }), signal });
       clear();
-      return languageOnly ? settingsCopy.languageSaved : '媒体库已保存，可以写入。';
+      return languageOnly ? settingsCopy.languageSaved : t('libraryWritable');
     });
   }
-  return html`<form aria-label="媒体库" class="library-editor" id="library-editor" data-dirty=${dirty} onSubmit=${submit}>
+  return html`<form aria-label=${t('library')} class="library-editor" id="library-editor" data-dirty=${dirty} onSubmit=${submit}>
     ${data.legacy_routing && html`<p>${t('legacyLibraryNotice')}</p>`}
-    ${!guideStep && html`<section class="library-flow" aria-label="文件流向">
-      <div><strong>下载目录</strong><p>${Object.values(report?.link_checks || {}).map(c => html`<code>${c.source}</code>`)}</p>
-      <small>${Object.keys(data.settings).some(k => k.startsWith('qbittorrent.')) ? 'qBittorrent 下载完成的文件' : '请选择要整理的文件夹'}</small></div>
-      <div><strong>${modes[mode]} →</strong>${checkList()}</div><div><strong>媒体库目录</strong><p>${path || '尚未选择'}</p></div></section>`}
-    ${guideStep && html`<strong>媒体库目录</strong><${FolderChoice} value=${path} caption=${!baseRoot ? "选择文件夹" : "更改"} onChoose=${moveRoot} writable />`}
+    ${!guideStep && html`<section class="library-flow" aria-label=${t('fileFlow')}>
+      <div><strong>${t('downloadFolder')}</strong><p>${Object.values(report?.link_checks || {}).map(c => html`<code>${c.source}</code>`)}</p>
+      <small>${Object.keys(data.settings).some(k => k.startsWith('qbittorrent.')) ? t('completedQbit') : t('pickDownloads')}</small></div>
+      <div><strong>${modes[mode]} →</strong>${checkList()}</div><div><strong>${t('libraryRoot')}</strong><p>${path || t('noneSelected')}</p></div></section>`}
+    ${guideStep && html`<strong>${t('libraryRoot')}</strong><${FolderChoice} value=${path} caption=${!baseRoot ? t('chooseFolder') : t('change')} onChoose=${moveRoot} writable />`}
     <${Notice} message=${scan.error || feasibility.error || plex.error} />
-    ${path && html`<section data-key="library.libraries"><h3>${guideStep ? '选择媒体库' : '媒体库'}</h3>
-      ${guideStep && html`<p>可直接使用已有文件夹。保存时创建选中的新文件夹，已有影片和附属文件保留原位。</p>`}
-      ${report?.truncated && html`<p>仅显示部分文件夹。</p>`}
+    ${path && html`<section data-key="library.libraries"><h3>${guideStep ? t('chooseLibraries') : t('library')}</h3>
+      ${guideStep && html`<p>${t('safeFolders')}</p>`}
+      ${report?.truncated && html`<p>${t('someFolders')}</p>`}
       ${(!guideStep || report) && rows.map((row, i) => {
         const count = counts(row.folder);
         const persisted = saved('libraries')?.find(lib => lib.name === row.name && lib.folder === row.folder);
@@ -226,12 +226,12 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
         const match = path === baseRoot && persisted && row.plex_section === persisted.plex_section && catalog?.libraries[row.name];
         const suggested = suggestion(row);
         const value = row.plex_section || match?.section || suggested;
-        return html`<article class="library-card" aria-label=${'媒体库 ' + row.name}>
-        ${guideStep ? html`<label><input type="checkbox" checked=${!row.off} onChange=${e => updateRow(i, { off: !e.target.checked })} /> 使用此文件夹</label>
-          <label class="field">内容类型<select aria-label=${'内容类型 ' + row.folder} value=${row.type} onChange=${e => updateRow(i, { type: e.target.value })}>${options(kinds)}</select></label>
-          <label class="field">名称<input aria-label=${'名称 ' + row.folder} value=${row.name} onInput=${e => updateRow(i, { name: e.target.value })} /></label>` :
-          html`<header><strong>${row.name}</strong> <small>${kinds[row.type]} ${defaults[row.type] === row.name ? ' · 默认' : ''}</small></header>`}
-        <code>${row.folder}/</code> <small>${count ? `检测到 ${count[row.type]} 部${kinds[row.type]}${report.partial_counts.includes(row.folder) ? " · " + t("partialLibraryCount") : ""}` : report?.truncated ? '数量待核对' : '新文件夹'}</small>
+        return html`<article class="library-card" aria-label=${t('library') + ' ' + row.name}>
+        ${guideStep ? html`<label><input type="checkbox" checked=${!row.off} onChange=${e => updateRow(i, { off: !e.target.checked })} /> ${t('includeFolder')}</label>
+          <label class="field">${t('contentType')}<select aria-label=${t('contentType') + ' ' + row.folder} value=${row.type} onChange=${e => updateRow(i, { type: e.target.value })}>${options(kinds)}</select></label>
+          <label class="field">${t('browseName')}<input aria-label=${t('browseName') + ' ' + row.folder} value=${row.name} onInput=${e => updateRow(i, { name: e.target.value })} /></label>` :
+          html`<header><strong>${row.name}</strong> <small>${kinds[row.type]} ${defaults[row.type] === row.name ? t('defaultLibrary') : ''}</small></header>`}
+        <code>${row.folder}/</code> <small>${count ? t('detectedTitles')(count[row.type], row.type) + (report.partial_counts.includes(row.folder) ? ' · ' + t('partialLibraryCount') : '') : report?.truncated ? t('countPending') : t('newDirectory')}</small>
         ${!guideStep && html`<p>${match?.section ? libraryCopy.plexMatch(match) : !connected ? t('plexDisconnected') : moving ? t('plexRecheckFolder') : t('plexCheckMatch')}</p>
           ${connected && !moving && !match?.indexed && html`<${SectionChoice} row=${row}
             manualEntry catalog=${catalog} value=${value} hint=${suggested && libraryCopy.unsavedSection}
@@ -240,34 +240,34 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
               updateRow(i, { plex_section: value || null });
             }} />`}
           ${(match?.mismatch || !moving && !match && plex.value?.sections.some(s => s.id === String(row.plex_section) && s.type !== (row.type === 'movie' ? 'movie' : 'show'))) && html`<p>${t('plexTypeMismatch')}</p>`}
-          ${rules.map((rule, n) => rule.library === row.name && html`<p>例外 · ${rule.source}${rule.source && rule.tmdb_id && ' · '}
+          ${rules.map((rule, n) => rule.library === row.name && html`<p>${t('exceptionLabel')} ${rule.source}${rule.source && rule.tmdb_id && ' · '}
             ${rule.tmdb_id ? html`<${TmdbLink} kind=${rule.type || row.type} id=${rule.tmdb_id} />` : !rule.source && kinds[row.type]}
-            <button type="button" onClick=${() => change({ 'library.exceptions': rules.filter((_, j) => j !== n) })}>移除例外</button></p>`)}
-          <div class="form-actions">${[['rename','重命名'],['folder','更改文件夹']].map(([action,title]) => html`<button type="button"
+            <button type="button" onClick=${() => change({ 'library.exceptions': rules.filter((_, j) => j !== n) })}>${t('removeException')}</button></p>`)}
+          <div class="form-actions">${[['rename',t('renameSession')],['folder',t('switchFolder')]].map(([action,title]) => html`<button type="button"
             onClick=${() => {setIssue(''); setEditor({ ...row, original:row, action });}}>${title}</button>`)}
-          <button type="button" onClick=${() => remove(i)}>删除</button>
-          ${defaults[row.type] !== row.name && html`<button type="button" onClick=${() => change({ ['library.defaults.' + row.type]: row.name })}>设为默认</button>`}</div>`}</article>`;
+          <button type="button" onClick=${() => remove(i)}>${t('delete')}</button>
+          ${defaults[row.type] !== row.name && html`<button type="button" onClick=${() => change({ ['library.defaults.' + row.type]: row.name })}>${t('makeDefault')}</button>`}</div>`}</article>`;
       })}
       ${guideStep && Object.keys(kinds).filter(k => selected.filter(row => row.type === k).length > 1).map(k =>
-        html`<label class="field">新${kinds[k]}放入哪个媒体库<select aria-label=${'新' + kinds[k] + '放入哪个媒体库'} value=${defaults[k]}
+        html`<label class="field">${t('defaultDestination')(k)}<select aria-label=${t('defaultDestination')(k)} value=${defaults[k]}
           onChange=${e => change({ ['library.defaults.' + k]: e.target.value })}>${selected.filter(row => row.type === k).map(row => html`<option value=${row.name}>${row.name}</option>`)}</select></label>`)}
-      ${!guideStep && html`<small>更改文件夹只影响今后的整理。删除媒体库会保留磁盘上的文件。</small>
-        <p><button type="button" onClick=${() => add('movie')}>添加媒体库</button></p>`}
+      ${!guideStep && html`<small>${t('libraryChangeHelp')}</small>
+        <p><button type="button" onClick=${() => add('movie')}>${t('addLibrary')}</button></p>`}
       ${editor?.review ? html`<${DraftReview} conflict=${{
         changed: ['library.libraries'], current: { 'library.libraries': { value: rows } }, edits: dialogEdits(),
         keep: acceptEdit, discard: () => setEditor(null),
-      }} />` : editor && html`<fieldset ref=${editRegion}><legend>${{add:'添加媒体库',rename:'重命名',folder:'更改文件夹'}[editor.action]}</legend>
-        ${editor.action === 'add' && html`<label class="field">内容类型<select aria-label="内容类型" value=${editor.type} onChange=${e => add(e.target.value)}>${options(kinds)}</select></label>`}
-        ${editor.action !== 'folder' && html`<label class="field">名称<input value=${editor.name} onInput=${e => setEditor({ ...editor, name:e.target.value,
+      }} />` : editor && html`<fieldset ref=${editRegion}><legend>${{add:t('addLibrary'),rename:t('renameSession'),folder:t('switchFolder')}[editor.action]}</legend>
+        ${editor.action === 'add' && html`<label class="field">${t('contentType')}<select aria-label=${t('contentType')} value=${editor.type} onChange=${e => add(e.target.value)}>${options(kinds)}</select></label>`}
+        ${editor.action !== 'folder' && html`<label class="field">${t('browseName')}<input value=${editor.name} onInput=${e => setEditor({ ...editor, name:e.target.value,
           folder:editor.folder === editor.name ? e.target.value : editor.folder })} /></label>`}
         ${editor.action !== 'rename' && folderInput()}
-        <button type="button" onClick=${acceptEdit}>确定</button> <button type="button" onClick=${() => setEditor(null)}>取消</button></fieldset>`}
+        <button type="button" onClick=${acceptEdit}>${t('okay')}</button> <button type="button" onClick=${() => setEditor(null)}>${t('cancel')}</button></fieldset>`}
     </section>`}
     <${Notice} message=${issue} />
     <label class="field">${fieldLabels["library.language"]}<select aria-label=${fieldLabels["library.language"]} value=${lang} disabled=${['library.language', 'tmdb.language'].some(key => data.settings[key]?.locked)}
       onChange=${e => change({ 'library.language': e.target.value, 'tmdb.language': e.target.value })}>
       ${!langs[lang] && html`<option value=${lang}>${lang}</option>`}${options(langs)}</select></label>
-    ${path && html`<details><summary>命名预览</summary>${Object.keys(kinds).map(k => html`<p>${selected.find(r => r.name === defaults[k])?.folder}/${k === 'tv' ? '片名 (2024)/Season 01/片名 (2024) - S01E01.mkv' : '片名 (2024)/片名 (2024).mkv'}</p>`)}</details>`}
+    ${path && html`<details><summary>${t('namingPreview')}</summary>${Object.keys(kinds).map(k => html`<p>${selected.find(r => r.name === defaults[k])?.folder}/${k === 'tv' ? t('sampleShow') : t('sampleMovie')}</p>`)}</details>`}
     <fieldset class="link-modes" data-key="library.link_mode" disabled=${data.settings['library.link_mode']?.locked}>
       <legend>${fieldLabels['library.link_mode']}</legend>
       ${Object.entries(modes).map(([key, name]) => html`<label><input type="radio" name="link_mode" value=${key}
@@ -276,30 +276,30 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
     </fieldset>
     ${feasibility.loading ? html`<p role="status">${settingsCopy.checkFolders}</p>` : checkList()}
     <details><summary>${t('technicalDetails')}</summary><p>${settingsCopy.folderLayoutExample}</p><pre>${compose}</pre></details>
-    ${!guideStep && html`<details><summary>更换硬盘</summary><p>选择新媒体库目录后，今后的整理将使用新位置。</p>
+    ${!guideStep && html`<details><summary>${t('replaceDisk')}</summary><p>${t('newRootHint')}</p>
       <${FolderChoice} writable value=${path} onChoose=${moveRoot} /></details>`}
-    ${!guideStep && html`<details class="library-advanced" onToggle=${onAdvanced}><summary>高级</summary>
+    ${!guideStep && html`<details class="library-advanced" onToggle=${onAdvanced}><summary>${t('advanced')}</summary>
       ${[['library.language', settingsCopy.libraryLanguage], ['tmdb.language', settingsCopy.tmdbLanguage]].map(([key, title]) =>
         html`<${Language} field=${key} title=${title} value=${languageValue(key)} disabled=${data.settings[key]?.locked}
           onChange=${code => change({ [key]: code })} />`)}
       ${languageValue('library.language') && languageValue('tmdb.language') && languageValue('library.language') !== languageValue('tmdb.language') &&
-        html`<small>${settingsCopy.languagePrecedence}${lang}。</small>`}
+        html`<small>${settingsCopy.languagePrecedence}${lang}${t('stop')}</small>`}
       <h3>${settingsCopy.identification}</h3>
       ${['library.seed_nfo', 'anidb.enabled'].map(key =>
         html`<label data-key=${key}><input type="checkbox" checked=${draft?.[key] ?? data.settings[key]?.value}
           onChange=${e => change({[key]: e.target.checked})} /> ${fieldLabels[key]}</label>`)}
       <label class="field" data-key="recognition.verify">${fieldLabels["recognition.verify"]}<select aria-label=${fieldLabels["recognition.verify"]} value=${draft?.['recognition.verify'] ?? data.settings['recognition.verify']?.value}
         onChange=${e => change({'recognition.verify': e.target.value})}>
-        ${options({auto:'自动',always:'始终核验',never:'无需核验'})}</select></label>
+        ${options({auto:t('automatic'),always:t('alwaysVerify'),never:t('skipVerification')})}</select></label>
       <label class="field" data-key="anidb.local_port">${fieldLabels["anidb.local_port"]}<input type="number" min="1" max="65535" value=${draft?.['anidb.local_port'] ?? data.settings['anidb.local_port']?.value ?? ''}
         onInput=${e => change({'anidb.local_port': e.target.value ? Number(e.target.value) : null})} /></label>
       <${Fields} data=${data} credentialStates matches=${(key, row) => key.startsWith("anidb.") && row.credential} />
     </details>`}
     <div class="form-actions"><button class="primary" type="submit" disabled=${!data.file.writable || action.busy || !!editor || !languageOnly && (!path || !report || !linkReport || scan.loading)}>
-      ${guideStep ? '保存并检查' : '保存媒体库'}</button></div><${Feedback} action=${action} />
-    ${!guideStep && html`<p data-key="library.defaults">当前生效 · 电影放入 ${saved('defaults.movie')} · 剧集放入 ${saved('defaults.tv')}</p>`}
-    ${pending && html`<div ref=${discardRegion} role="group" aria-label="未保存的修改"><p>媒体库设置有未保存的修改。</p>
-      <button type="button" onClick=${() => setPending(null)}>继续编辑</button>
-      <button type="button" onClick=${() => { leaveGuard.current = null; pending.leave(); }}>放弃修改并继续</button></div>`}
+      ${guideStep ? t('saveCheck') : t('saveLibrary')}</button></div><${Feedback} action=${action} />
+    ${!guideStep && html`<p data-key="library.defaults">${t('currentDefaults')(saved('defaults.movie'), saved('defaults.tv'))}</p>`}
+    ${pending && html`<div ref=${discardRegion} role="group" aria-label=${settingsCopy.discardTitle}><p>${t('unsavedLibrary')}</p>
+      <button type="button" onClick=${() => setPending(null)}>${settingsCopy.keepEditing}</button>
+      <button type="button" onClick=${() => { leaveGuard.current = null; pending.leave(); }}>${settingsCopy.discardAndContinue}</button></div>`}
   </form>`;
 }

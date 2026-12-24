@@ -13,8 +13,9 @@ import stat
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from ..i18n import msg
 from .explanations import explain, status_text
-from .secrets import public_diagnostic_path
+from .secrets import credential_values, public_diagnostic_path
 from .worker import collect_busy
 from ..capabilities import OFFSET, PAGE_100, capability
 from ..config import AgentError
@@ -22,6 +23,7 @@ from ..config.catalog import SETTINGS_CATALOG
 from ..config.file_service import CALL_AUDIENCE
 from ..config.settings import DOWNLOAD_DEFAULTS
 from ..integrations.downloaders.qbittorrent import completion_snapshot, ready, reported_file_path, selected_media
+from ..integrations.http import contains_secret
 from ..integrations.resources import resource_object
 from ..paths.directories import open_directory
 from ..paths.topology import absolute
@@ -39,7 +41,7 @@ TORRENT_STATES = frozenset({"all", "downloading", "seeding", "completed", "pause
                             "stalled", "errored"})
 
 
-def torrent_summary(raw):
+def torrent_summary(raw, secrets=()):
     """Keep the listed fields of one untrusted torrent entry, or None when it has no valid hash."""
     if not isinstance(raw, dict) or not isinstance(raw.get("hash"), str) or not re.fullmatch(
             r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", raw["hash"]):
@@ -47,7 +49,9 @@ def torrent_summary(raw):
 
     def text(key):
         value = raw.get(key)
-        return value[:1024] if isinstance(value, str) else ""
+        if not isinstance(value, str) or (secrets and contains_secret(value, secrets)):
+            return ""
+        return value[:1024]
 
     def count(key):
         value = raw.get(key)
@@ -75,7 +79,7 @@ class DownloadService:
         self.bounds(limit, maximum=100)
         items = resource_object(self._resources().search(query, limit)).get("items")
         if not isinstance(items, list) or not all(isinstance(entry, dict) for entry in items):
-            raise AgentError("remote_error", "Resource search requires a list of result objects")
+            raise AgentError("remote_error", msg("app_invalid_search_results"))
         return [{key: entry[key] for key in ("id", "title", "size", "quality") if key in entry}
                 for entry in items[:limit]]
 
@@ -84,22 +88,22 @@ class DownloadService:
 
     def _candidate(self, resource_id, policy):
         if not isinstance(resource_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", resource_id):
-            raise AgentError("invalid_arguments", "Expected a resource identifier")
+            raise AgentError("invalid_arguments", msg("app_resource_id"))
         candidate = resource_object(self._resources().item(resource_id))
         magnet = candidate.get("magnet", "")
         size, quality = candidate.get("size"), candidate.get("quality")
         if candidate.get("id") != resource_id or candidate.get("authorized") is not True:
-            raise AgentError("download_denied", "Resource source has not authorized this candidate")
+            raise AgentError("download_denied", msg("app_unauthorized_resource"))
         if type(size) is not int or not 0 < size <= policy["max_bytes"] or quality not in policy["qualities"]:
-            raise AgentError("download_denied", "Resource size or quality exceeded download policy")
+            raise AgentError("download_denied", msg("app_download_policy"))
         if not isinstance(magnet, str) or len(magnet) > 4096 or not magnet.startswith("magnet:?"):
-            raise AgentError("download_denied", "Expected a magnet for the authorized resource")
+            raise AgentError("download_denied", msg("app_magnet"))
         parameters = parse_qs(urlsplit(magnet).query)
         hashes = parameters.get("xt", [])
         if len(hashes) != 1 or not re.fullmatch(r"urn:btih:[a-fA-F0-9]{40}", hashes[0]):
-            raise AgentError("download_denied", "Only a single hexadecimal BitTorrent v1 identifier is accepted")
+            raise AgentError("download_denied", msg("app_torrent_identifier"))
         if set(parameters) - {"xt", "dn"}:
-            raise AgentError("download_denied", "Configure authorized trackers on qBittorrent")
+            raise AgentError("download_denied", msg("app_tracker_setup"))
         return hashes[0][9:].lower(), size, magnet
 
     @capability('mutate')
@@ -121,10 +125,10 @@ class DownloadService:
         self.config.require("submit_downloads")
         policy = {**DOWNLOAD_DEFAULTS, **self.settings("download_policy")}
         if policy["instance"] != request.instance:
-            raise AgentError("download_changed", "下载器已变化，请核对原下载请求。")
+            raise AgentError("download_changed", msg("downloader_changed"))
         torrent_hash, size, _ = self._candidate(request.resource_id, policy)
         if (torrent_hash, size) != (request.torrent_hash, request.size):
-            raise AgentError("download_changed", "下载资源已变化，请核对原下载请求。")
+            raise AgentError("download_changed", msg("resource_changed"))
         return replace(request, policy_version=self.config.policy_version)
 
     def _download_step(self, job):
@@ -132,7 +136,7 @@ class DownloadService:
         policy = {**DOWNLOAD_DEFAULTS, **self.settings("download_policy")}
         snapshot = job.task.request
         if snapshot is None or snapshot.policy_version != self.config.policy_version:
-            raise AgentError("policy_changed", "Download authorization configuration changed")
+            raise AgentError("policy_changed", msg("app_download_auth_changed"))
         qbit = self.qbit(snapshot.instance)
         torrent_hash = snapshot.torrent_hash
         current = qbit.torrent(torrent_hash)
@@ -140,27 +144,27 @@ class DownloadService:
         root = self.files.root(root_id)
         directory = self.files.path(root, probe).parent
         if not directory.is_dir():
-            raise AgentError("storage_unavailable", "Authorized download directory is unavailable")
+            raise AgentError("storage_unavailable", msg("app_authorized_folder"))
         if current is None and job.step == JobStep.DOWNLOAD:
             resolved_hash, size, magnet = self._candidate(snapshot.resource_id, policy)
             if resolved_hash != torrent_hash or size != snapshot.size:
-                raise AgentError("download_changed", "Authorized candidate changed before submission")
+                raise AgentError("download_changed", msg("app_candidate_changed"))
             if shutil.disk_usage(directory).free < size + policy["reserve_bytes"]:
-                raise AgentError("storage_unavailable", "Insufficient free space for authorized download")
+                raise AgentError("storage_unavailable", msg("app_download_space"))
             qbit.add_magnet(magnet, policy["save_path"])
         if current is not None:
             if qbit.category and current.get("category") != qbit.category:
-                raise AgentError("download_denied", "Existing torrent uses a different category")
+                raise AgentError("download_denied", msg("app_torrent_category"))
             actual_root, actual_path = qbit.map(current["save_path"], "mediaagent-space-check")
             if (actual_root, actual_path) != (root_id, probe):
-                raise AgentError("download_denied", "Existing torrent uses a different storage location")
+                raise AgentError("download_denied", msg("app_torrent_location"))
             event, _ = next(completed_downloads(qbit.completed(torrent_hash)), (None, None))
             if event:
                 self.store.job_files(job.id, replace(job.task, download=event,
                                                      files=tuple(map(MediaRef.from_record, event["files"]))))
                 return Transition(JobStatus.READY, JobStep.PLAN, None)
         if time.time() - job.created >= policy["timeout_hours"] * 3600:
-            raise AgentError("download_timeout", "Timed out waiting for the authorized download")
+            raise AgentError("download_timeout", msg("app_download_timeout"))
         return Transition(JobStatus.WAITING_EVENT, JobStep.DOWNLOAD_WAIT, None, delay=30)
 
     def _may_contain_pending_video(self, instance, save, videos):
@@ -224,14 +228,14 @@ class DownloadService:
 
     def _check_download_file(self, root, relative, size, reported_path, instance):
         if type(size) is not int or size < 0:
-            raise AgentError("invalid_download_data", "Invalid download file size")
+            raise AgentError("invalid_download_data", msg("app_download_size"))
         if not isinstance(root, str) or root not in self.config.roots:
-            raise AgentError("unmapped_download", "Unknown download source")
+            raise AgentError("unmapped_download", msg("app_download_source"))
         try:
             path = self.files.file(self.files.root(root), relative)
             info = readable_stat(path)
             if info.st_size != size:
-                raise AgentError("size_changed", "Local file size differs from the download")
+                raise AgentError("size_changed", msg("app_download_size_changed"))
             return tuple(fingerprint(info))
         except FileNotFoundError as exc:
             message = "File not found at the mapped qBittorrent path"
@@ -240,7 +244,7 @@ class DownloadService:
                 details["reported_path"] = path
             raise AgentError("qbittorrent_file_missing", message, details=details) from exc
         except OSError as exc:
-            raise AgentError("file_unavailable", "Download file is missing or unreadable") from exc
+            raise AgentError("file_unavailable", msg("app_missing_download")) from exc
 
     def _check_download_files(self, event, reported_paths, *, reviewing=False):
         for entry in event["files"]:
@@ -290,15 +294,33 @@ class DownloadService:
         locate = self.store.source_locator()
         evidence = {locate(*key): value for key, value in placements.items()}
 
-        ids = {file["job_id"] or file["original_job_id"] for file in videos} - {None}
-        for identifier in ids - records.keys():
-            job = self.store.job(identifier)
-            records[identifier] = (job, *self._work_sources(job))
-        jobs = self._job_views([records[i] for i in ids], lambda key: evidence.get(locate(*key)), check_targets=True)
-        work = {(job["id"], locate(row["root"], row["path"])): (row, job.get("explanation"))
-                for job in jobs for row in job.get("work_rows", ())}
-        deferred = {(job["id"], locate(ref["root"], ref["path"])) for job, plan, _ in records.values()
-                    if plan for ref in plan.get("notes", {}).get("needs_review", [])}
+        work, deferred = {}, set()
+        # Already placed videos only need their original task position. No need to load
+        # one task, download snapshot and plan per episode in a large torrent.
+        done = {f["job_id"] for f in videos if f["placement"] == "placed" and f["job_id"]}
+        if done:
+            for job_id, root, path, index in self.store.placement_positions(done):
+                location = locate(root, path)
+                placed = evidence.get(location)
+                if placed and placed.state == "placed" and placed.job_id == job_id:
+                    work[job_id, location] = (self._placed_row((root, path), placed, job_id, index), None)
+        pending = {file["job_id"] or file["original_job_id"] for file in videos
+                   if (file["job_id"], locate(file.get("root", ""), file.get("path", file["name"]))) not in work}
+        for identifier in pending - {None}:
+            if identifier not in records:
+                job = self.store.job(identifier)
+                records[identifier] = job, *self._job_records(job)
+            job, plan, files = records[identifier]
+            views = {(r.source.root, r.source.path): evidence[locate(r.source.root, r.source.path)] for r in files
+                     if locate(r.source.root, r.source.path) in evidence}
+            review = dict(job)
+            self._review_job(review, plan, files, views, check_targets=True)
+            problem = self._job_view(review, plan).get("explanation")
+            for row, record in zip(review["work_rows"], files):
+                key = identifier, locate(row["root"], row["path"])
+                work.setdefault(key, (row, problem))
+                if record.review_reason:
+                    deferred.add(key)
         actions = SETTINGS_CATALOG["workRows"]["actions"]
         placed = needs_review = 0
         for file in videos:
@@ -342,29 +364,30 @@ class DownloadService:
     @capability("propose", index={"minimum": 0})
     def organize_download_file(self, instance: str, torrent_hash: str, index: int, review_version: str):
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
+            raise AgentError("permission_denied", msg("app_consult_job"), details={"reason": "consult_mode"})
         if type(index) is not int or index < 0 or not isinstance(review_version, str) or not review_version:
-            raise AgentError("invalid_arguments", "Expected a file index and review version")
+            raise AgentError("invalid_arguments", msg("app_file_revision"))
         detail, tasks = self._download_inspection(instance, torrent_hash, review_index=index)
         row = next((r for r in detail["items"] if r["index"] == index), None)
         if not row or row.get("selection", {}).get("review_version") != review_version:
-            raise AgentError("plan_changed", "文件清单已更新，请重新核对。")
+            raise AgentError("plan_changed", msg("files_updated"))
         if row.get("owner_job_id"):
             return {"id": row["owner_job_id"]}
-        return {"id": self.store.enqueue("organize_and_scrape", tasks[index])["id"]}
+        task, video_indices = tasks[index]
+        return {"id": self.store.enqueue("organize_and_scrape", task, video_indices=video_indices)["id"]}
 
     def _download_inspection(self, instance, torrent_hash, page=(), *, review_index=None):
         if not isinstance(torrent_hash, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", torrent_hash):
-            raise AgentError("invalid_arguments", "Expected a torrent hash")
+            raise AgentError("invalid_arguments", msg("app_torrent_hash"))
         selected = torrent_hash.lower()
         adapter = self.qbit(instance)
         torrent = adapter.torrent(selected)
         if (not torrent or not isinstance(torrent, dict) or torrent.get("hash") != selected
                 or adapter.category and torrent.get("category") != adapter.category):
-            raise AgentError("not_found", "Torrent unavailable in this instance and category")
+            raise AgentError("not_found", msg("app_torrent_scope"))
         files = adapter.files(selected)
         if not isinstance(files, list):
-            raise AgentError("invalid_download_data", "Expected torrent files")
+            raise AgentError("invalid_download_data", msg("app_torrent_files"))
         rows, observed, refs = [], {}, []
         blocked = inaccessible = None
         indices = set()
@@ -432,8 +455,8 @@ class DownloadService:
             detail["owner_job_id"] = conflict.owner_job_id
         if blocked:
             detail["blocked_explanation"] = explain(blocked, instance=instance, reported_path=missing_path,
-                                                    detail=str(conflict) if conflict else None)
-        plan, saved = self._work_sources(original) if original else (None, [])
+                                                    owner_job_id=detail.get("owner_job_id"))
+        plan, saved = self._job_records(original) if original else (None, [])
         records = {original["id"]: (original, plan, saved)} if original else {}
         mapped = {(ref.root, ref.path): ref.fingerprint for ref in observed.values() if ref.fingerprint}
         # A placed sibling locks recognition for its whole job, even outside this torrent.
@@ -441,23 +464,22 @@ class DownloadService:
         if review_index is None:
             for owner in set(owners.values()) - records.keys():
                 job = self.store.job(owner)
-                records[owner] = (job, *self._work_sources(job))
+                records[owner] = (job, *self._job_records(job))
             for _, _, refs in records.values():
-                review_sources.update((ref["root"], ref["path"]) for ref in refs)
+                review_sources.update((ref.source.root, ref.source.path) for ref in refs)
         evidence = self.executor.placements(review_sources, with_times=True)
         # Only the original download's selection inherits its skip decisions.
-        placements = self._file_placements(mapped, original, plan, evidence=evidence)
-        tasks = self._download_selections(rows, observed, (original, plan, saved), owners, blocked or unavailable,
-                                          review_index, event, placements)
+        placements = self._placements(mapped, original, saved, evidence=evidence)
+        if plan:
+            self._conflict_placements(plan, original, mapped, placements)
+        tasks, subtitle_owners = self._download_selections(
+            rows, observed, (original, plan, saved), owners, blocked or unavailable, review_index, event, placements)
         if review_index is None:
             videos = [r for r in rows if r["selected"] and Path(r["name"]).suffix.lower() in VIDEO]
             # A missing file blocks submission for the torrent, but only its video needs attention.
             subtitle_issues = {}
-            if inaccessible and Path(inaccessible["path"]).suffix.lower() in SUBTITLE:
-                candidates = video_candidates((r["root"], r["path"], r["index"]) for r in rows if r.get("path"))
-                owner, _ = subtitle_owner(inaccessible["root"], Path(inaccessible["path"]), candidates)
-                if owner is not None:
-                    subtitle_issues[owner] = detail["blocked_explanation"]
+            if inaccessible and (owner := subtitle_owners.get(inaccessible["index"])) is not None:
+                subtitle_issues[owner] = detail["blocked_explanation"]
             detail["summary"] = self._download_work(instance, videos, evidence, subtitle_issues, records)
         return detail, tasks
 
@@ -469,14 +491,20 @@ class DownloadService:
         if original:
             # Only files in the original snapshot can be submitted, not extra plan items.
             saved = saved[:len(original["body"].get("files") or [])]
-            sources = {(f["root"], f["path"]): MediaRef.from_record(f) for f in saved}
-            pending = self._unverified_files(original, plan, saved) if original["status"] == JobStatus.DRY_RUN else None
+        sources = {(f.source.root, f.source.path): f.source for f in saved}
+        pending = self._unverified(original, plan, saved) if original and original["status"] == JobStatus.DRY_RUN else None
+        paired = {r.source.index: saved[r.video_index].source.index for r in saved
+                  if r.video_index is not None and r.video_index < len(saved) and r.source.index is not None}
         videos = video_candidates((r["root"], r["path"], r["index"]) for r in rows if r.get("path"))
+        subtitle_owners = {}
         subtitles = defaultdict(list)
         available = []
         for row in rows:
             key = row.get("root"), row.get("path")
             index = row["index"]
+            if row["selected"] and key[1] and Path(key[1]).suffix.lower() in SUBTITLE:
+                automatic, _ = subtitle_owner(key[0], Path(key[1]), videos)
+                subtitle_owners[index] = paired.get(index, automatic)
             placement = placements.get(key, Placement())
             row["placement"] = placement.state if row["reason"] == "reachable" else "uncertain"
             row["placement_target"] = placement.target
@@ -502,14 +530,13 @@ class DownloadService:
             elif not owner and row["placement"] != "absent":
                 reason = row["placement"]
                 if reason == "uncertain":
-                    row["job_id"] = placement.job_id or original["id"]
+                    row["job_id"] = placement.job_id or row["original_job_id"]
             elif not (ref := sources.get(key)) or ref.index not in (None, index):
                 reason = "download_not_selected"
             elif ref.source_changed or ref.fingerprint and ref.fingerprint != observed[index].fingerprint:
                 reason = "source_changed"
-            elif Path(ref.path).suffix.lower() in SUBTITLE:
-                owner, _ = subtitle_owner(ref.root, Path(ref.path), videos)
-                if owner is not None:
+            elif index in subtitle_owners:
+                if (owner := subtitle_owners[index]) is not None:
                     subtitles[owner].append(observed[index])
                 reason = "not_video"
             elif pending is not None and key not in pending:
@@ -525,7 +552,7 @@ class DownloadService:
                 row["job_id"] = placement.job_id or row["original_job_id"] or row["job_id"]
 
         if not available:
-            return {}
+            return {}, subtitle_owners
         job = Job.from_record(original)
         policy = self._current_task_policy(replace(self._job_policy(job), explicit=("approval", "execution")),
                                            job.task.download, None, current_settings=False)
@@ -535,12 +562,16 @@ class DownloadService:
         for row in available:
             index = row["index"]
             task = TaskPayload((observed[index], *subtitles[index]), policy, download=event)
+            # The selected video is now at position zero, regardless of its torrent index.
+            video_indices = {i: 0 for i, ref in enumerate(subtitles[index], 1) if ref.index in paired}
             digest = baseline.copy()
             digest.update(encode([index, task.refs()]).encode())
+            if video_indices:
+                digest.update(encode(video_indices).encode())
             row["selection"] = {"subtitles": [names[s.index] for s in subtitles[index]],
                                 "policy": policy.record(), "review_version": digest.hexdigest()}
-            tasks[index] = task
-        return tasks
+            tasks[index] = task, video_indices
+        return tasks, subtitle_owners
 
     @capability('read', audiences=('mcp', 'chat'))
     def inspect_download(self, instance: str, torrent_hash: str):
@@ -550,25 +581,58 @@ class DownloadService:
     def _find_download(self, instance, torrent_hash):
         if not isinstance(torrent_hash, str) or not torrent_hash.isascii() or not all(
                 c in "0123456789abcdefABCDEF" for c in torrent_hash) or len(torrent_hash) not in {40, 64}:
-            raise AgentError("invalid_arguments", "Expected a torrent hash")
+            raise AgentError("invalid_arguments", msg("app_torrent_hash"))
         records = self.qbit(instance).completed(torrent_hash.lower())
         return next(((event, paths) for event, paths in completed_downloads(records)
                      if event.get("hash") == torrent_hash.lower() and event.get("instance") == instance), (None, {}))
 
     @capability('read', audiences=('mcp', 'chat'), state={"enum": sorted(TORRENT_STATES)}, limit=PAGE_100,
                 offset=OFFSET, description="List torrents in a downloader, newest first, with the job ID that "
-                                           "already handles each one")
-    def list_downloads(self, instance: str, state: str = "completed", limit: int = 100, offset: int = 0):
-        """List torrents in one downloader, newest first, with the job that already handles each one."""
+                                           "already handles each one. Optionally filter the requested page by "
+                                           "source name and part of the downloader's save path.")
+    def list_downloads(self, instance: str, state: str = "completed", limit: int = 100, offset: int = 0,
+                       source: str = "", save_path: str = ""):
+        """Use downloader offsets even when a filter leaves the requested page empty."""
         self.bounds(limit, offset, 100)
         if state not in TORRENT_STATES:
-            raise AgentError("invalid_arguments", "Unknown torrent state")
+            raise AgentError("invalid_arguments", msg("app_torrent_state"))
         adapter = self.qbit(instance)
         order = "completion_on" if state == "completed" else "added_on"
+        # A downloader can rotate its session while returning data from the previous one.
+        previous = tuple(adapter.session_secrets()) if hasattr(adapter, "session_secrets") else ()
         torrents = adapter.torrents(filter=state, sort=order, reverse="true", limit=limit, offset=offset)
         if not isinstance(torrents, list):
-            raise AgentError("invalid_download_data", "Downloader returned an unexpected torrent list")
-        items = [item for item in map(torrent_summary, torrents[:limit]) if item]
+            raise AgentError("invalid_download_data", msg("app_torrent_list"))
+        current = adapter.session_secrets() if hasattr(adapter, "session_secrets") else ()
+        # An anonymous session has no password. Only an unreadable configured credential
+        # prevents us from checking whether a folder is safe to display.
+        configured = list(credential_values(self.config.data))
+        secrets = [*configured, *previous, *current]
+        path_secrets = ["://", "@", "?", *secrets]
+        mappings = self.config.data["qbittorrent"][instance].get("mappings", [])
+        items = []
+        for raw in torrents[:limit]:
+            item = torrent_summary(raw, secrets)
+            if not item:
+                continue
+            items.append(item)
+            path = raw.get("save_path")
+            try:
+                absolute(path)
+                if None in configured or contains_secret(path, path_secrets):
+                    continue
+                item["save_path"] = path
+                item["source"], _ = self.config.path_space.download_folder(
+                    f"qbit.{instance}", path, self.config.roots, mappings)
+            except AgentError:
+                # Keep unmapped downloads visible. A folder is not proof that a file exists.
+                continue
+        # Never match the provider's raw data. Hidden paths must not be searchable either.
+        if source:
+            items = [item for item in items if item.get("source") == source]
+        if save_path:
+            pattern = save_path.casefold()
+            items = [item for item in items if pattern in item.get("save_path", "").casefold()]
         jobs = self.store.download_jobs(instance, [item["hash"] for item in items])
         for item in items:
             job = jobs.get(item["hash"])
@@ -638,10 +702,10 @@ class DownloadService:
     @capability('propose', audiences=('mcp',))
     def notify_download(self, instance: str, torrent_hash: str):
         if self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
+            raise AgentError("permission_denied", msg("app_consult_job"), details={"reason": "consult_mode"})
         event, reported_paths = self._find_download(instance, torrent_hash)
         if not event:
-            raise AgentError("download_changed", "The torrent is not ready for archive")
+            raise AgentError("download_changed", msg("app_torrent_not_ready"))
         return self._record_download(event, reported_paths)
 
     @capability('propose', audiences=('mcp',))
@@ -659,15 +723,14 @@ class DownloadService:
     def download_sync_wait(self):
         if not self.store.recall("download-sync:fresh-setup"):
             return None
-        return ("下载同步正在等待首次配置。请完成首次设置的「审批方式」步骤，"
-                "或运行 mediaagent config set automation.sync_downloads true 开启轮询。")
+        return msg("sync_not_ready")
 
     def _sync(self, *, scheduled):
         jobs, errors = [], []
         if reason := self.download_sync_wait():
             return {"jobs": jobs, "errors": errors, "waiting": reason}
         if self.config.mode == "consult" and not scheduled:
-            raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
+            raise AgentError("permission_denied", msg("app_consult_job"), details={"reason": "consult_mode"})
         for instance in self.config.data.get("qbittorrent", {}):
             # Observe confirmation before acquiring the policy snapshot for this instance.
             # A guide finishing during admission must not release a pre-confirmation snapshot.
@@ -737,12 +800,12 @@ class DownloadService:
 
     def _scan(self, source, enqueue, event, errors):
         if enqueue and self.config.mode == "consult":
-            raise AgentError("permission_denied", "Consult mode cannot enqueue jobs")
+            raise AgentError("permission_denied", msg("app_consult_job"), details={"reason": "consult_mode"})
         sources = [source] if source else list(self.config.roots)
         result = []
         for key in sources:
             if key not in self.config.roots:
-                raise AgentError("not_found", "Unknown source root")
+                raise AgentError("not_found", msg("app_source_root"))
             root = self.files.root(key)
             groups = defaultdict(list)
             for path, info in media_files(root):
@@ -775,5 +838,5 @@ class DownloadService:
         if snapshot:
             current, reported_paths = self._find_download(snapshot["instance"], snapshot["hash"])
             if not current or current["files"] != snapshot["files"] or current["added_on"] != snapshot["added_on"]:
-                raise AgentError("download_changed", "Download is incomplete or its location changed")
+                raise AgentError("download_changed", msg("app_download_changed"))
             self._check_download_files(snapshot, reported_paths, reviewing=reviewing)

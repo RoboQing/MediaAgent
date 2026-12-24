@@ -6,6 +6,7 @@ import os
 import subprocess
 
 from ..errors import AgentError
+from ..i18n import msg
 from ..library.files import fingerprint
 
 
@@ -44,13 +45,13 @@ def probe_video(path, timeout=15):
             raise ValueError("oversized ffprobe response")
         data = json.loads(result.stdout)
     except FileNotFoundError as exc:
-        raise AgentError("missing_dependency", "ffprobe is required for media evidence") from exc
+        raise AgentError("missing_dependency", msg("provider_ffprobe")) from exc
     except subprocess.TimeoutExpired as exc:
-        raise AgentError("probe_timeout", "Media probe timed out") from exc
+        raise AgentError("probe_timeout", msg("provider_probe_timeout")) from exc
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise AgentError("probe_failed", "Could not read media container metadata") from exc
+        raise AgentError("probe_failed", msg("provider_media_info")) from exc
     if fingerprint(path.stat()) != before:
-        raise AgentError("source_changed", "Media file changed while it was being probed")
+        raise AgentError("source_changed", msg("provider_media_changed"))
 
     kind_fields = {"video": ("width", "height", "avg_frame_rate"), "audio": ("channels",), "subtitle": ()}
     streams = []

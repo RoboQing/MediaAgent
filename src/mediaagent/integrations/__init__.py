@@ -6,6 +6,7 @@ from typing import Protocol
 
 from ..domain import MediaIdentity
 from ..errors import AgentError
+from ..i18n import msg
 from ..paths.validation import relative
 from ..paths.pathspace import PathSpace
 
@@ -46,7 +47,7 @@ class ScrapeTarget:
         levels = 2 if self.identity.kind == "tv" else 1
         parts = relative(self.path).parts
         if len(parts) <= levels:
-            raise AgentError("scrape_failed", "TMM target has no folder below the library root")
+            raise AgentError("scrape_failed", msg("provider_tmm_folder"))
         return "/".join(parts[:-levels])
 
 
@@ -107,7 +108,7 @@ class BuiltinIntegrations:
         if kind == "tmm" and "url" not in settings and "url_env" not in settings:
             from .scrapers.tmm import local_tmm_ready
             if not local_tmm_ready(settings):
-                raise AgentError("configuration", "TMM executable is missing or not executable")
+                raise AgentError("configuration", msg("tmm_executable"))
             return "local"
         if kind == "model" and "url" not in settings and "url_env" not in settings:
             return "configured"

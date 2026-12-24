@@ -3,13 +3,13 @@ import { ListMonitor, useListPage } from './list-monitor.js';
 import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { invoke } from './api.js';
 import { ConfigGuideLink, reveal, TechnicalDetails } from './ui.js';
-import { approvalMode, goalStatus, label, mentionsScrape, metadataDiagnostic, pageProblems, plain, t } from './strings.js';
+import { jobApprovalMode, goalStatus, label, mentionsScrape, metadataDiagnostic, pageProblems, plain, t } from './strings.js';
 import { ActionResult, failureText, PlanDecision, ReviewStatus, RollbackAction, route, Rows, useReview, when } from './review-ui.js';
 
 function BatchConfirmation({ jobs, invalid, close, approve, busy }) {
   return html`<div role="group" data-batch-confirm tabindex="-1" ref=${reveal} aria-label=${t('approveSelected')}>
     <h2>${t('approveSelected')}</h2><ul>${jobs.map(job => html`<li>${plain(job.title)} · ${job.plan.slice(0, 12)} ·
-      ${approvalMode(job.resolved_policy, job.mode_override)}</li>`)}</ul>
+      ${jobApprovalMode(job)}</li>`)}</ul>
     ${invalid.map(job => html`<p role="status">${t('approvalChanged')(plain(job.title), job.id)}</p>`)}
     <p>${t('writesToLibrary')} · ${jobs.filter(job => job.resolved_policy.execution === 'apply').length}</p>
     <button disabled=${busy} onClick=${close}>${t('cancel')}</button><button disabled=${busy} aria-disabled=${invalid.length > 0} onClick=${() => { if (!invalid.length) approve(); }}>${t(busy ? 'approving' : 'approve')}</button></div>`;

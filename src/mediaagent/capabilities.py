@@ -23,6 +23,7 @@ import types
 import typing
 from dataclasses import dataclass, field
 
+from .i18n import msg
 from .domain import PLEX_SECTION_ID
 from .errors import AgentError
 
@@ -165,7 +166,7 @@ class Registry:
     def get(self, name, audience="operator"):
         item = self.capabilities.get(name)
         if item is None or audience not in item.audiences:
-            raise AgentError("not_found", "Unknown capability")
+            raise AgentError("not_found", msg("app_capability"))
         return item
 
     def schemas(self, audience):
@@ -179,11 +180,11 @@ class Registry:
         """
         item = self.get(name, audience)
         if not isinstance(arguments, dict):
-            raise AgentError("invalid_arguments", "Capability arguments must be an object")
+            raise AgentError("invalid_arguments", msg("app_arguments"))
         unknown = set(arguments) - set(item.properties)
         missing = set(item.required) - set(arguments)
         if unknown or missing:
-            raise AgentError("invalid_arguments", f"Unexpected {sorted(unknown)} or missing {sorted(missing)} arguments")
+            raise AgentError("invalid_arguments", msg("app_argument_names", unknown=sorted(unknown), missing=sorted(missing)))
         for key, value in arguments.items():
             if key not in deferred:
                 check(key, value, item.properties[key])
@@ -199,7 +200,7 @@ def check(name, value, schema):
     expected = schema.get("type")
     if expected and (not isinstance(value, TYPES[expected])
                      or expected in {"integer", "number"} and isinstance(value, bool)):
-        raise AgentError("invalid_arguments", f"{name} must be {expected}")
+        raise AgentError("invalid_arguments", msg("app_argument_type", name=name, expected=expected))
     if "enum" in schema and value not in schema["enum"]:
         reason = f"{name} must be one of {schema['enum']}"
         if schema.get("description"):
@@ -207,9 +208,9 @@ def check(name, value, schema):
         raise AgentError("invalid_arguments", reason)
     if expected in {"integer", "number"}:
         if value < schema.get("minimum", value) or value > schema.get("maximum", value):
-            raise AgentError("invalid_arguments", f"{name} is out of range")
+            raise AgentError("invalid_arguments", msg("app_argument_range", name=name))
     if expected == "array":
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", len(value)):
-            raise AgentError("invalid_arguments", f"{name} has an unsupported length")
+            raise AgentError("invalid_arguments", msg("app_argument_length", name=name))
         for item in value:
             check(name, item, schema.get("items", {}))

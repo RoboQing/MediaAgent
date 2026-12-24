@@ -7,6 +7,7 @@ import os
 import stat
 
 from ..errors import AgentError, ErrorCode, HardlinkCrossMount
+from ..i18n import msg
 
 
 class Safety(StrEnum):
@@ -62,9 +63,9 @@ class Link:
 
     def validate(self):
         if self.mode not in {"hardlink", "symlink"}:
-            raise AgentError(ErrorCode.INVALID_ARGUMENTS, "Unknown link mode")
+            raise AgentError(ErrorCode.INVALID_ARGUMENTS, msg("fs_link_mode"))
         if os.path.lexists(self.target) and not self.verify():
-            raise AgentError(ErrorCode.TARGET_CONFLICT, f"Target already exists: {self.target}")
+            raise AgentError(ErrorCode.TARGET_CONFLICT, msg("fs_target_exists", target=self.target))
 
     def apply(self):
         self.validate()
@@ -100,7 +101,7 @@ class Remove:
 
     def validate(self):
         if os.path.lexists(self.previous.target) and not self.previous.verify():
-            raise AgentError(ErrorCode.TARGET_CHANGED, f"Cannot remove changed link: {self.previous.target}")
+            raise AgentError(ErrorCode.TARGET_CHANGED, msg("fs_remove_link", target=self.previous.target))
 
     def apply(self):
         self.validate()
@@ -132,8 +133,8 @@ class ConvertLink:
 
     def validate(self, recovering=False):
         if not self.original.verify() and not (recovering and self.desired.verify()):
-            kind = "Hard link" if self.original.mode == "hardlink" else "Symbolic link"
-            raise AgentError(ErrorCode.TARGET_CHANGED, f"{kind} changed: {self.desired.target}")
+            key = "fs_hard_link_changed" if self.original.mode == "hardlink" else "fs_symlink_changed"
+            raise AgentError(ErrorCode.TARGET_CHANGED, msg(key, target=self.desired.target))
 
     def verify(self):
         return self.desired.verify()
@@ -142,11 +143,11 @@ class ConvertLink:
         self.validate()
         temporary = self.recovery
         if os.path.lexists(temporary.target) and not temporary.verify():
-            raise AgentError(ErrorCode.TEMPORARY_CONFLICT, f"Unexpected recovery file: {temporary.target}")
+            raise AgentError(ErrorCode.TEMPORARY_CONFLICT, msg("fs_unexpected_recovery", target=temporary.target))
         temporary.apply()
         try:
             if not temporary.verify() or not self.original.verify():
-                raise AgentError(ErrorCode.VERIFICATION_FAILED, f"Link changed before replacement: {self.desired.target}")
+                raise AgentError(ErrorCode.VERIFICATION_FAILED, msg("fs_link_replace", target=self.desired.target))
             os.replace(temporary.target, self.desired.target)
             flush_directory(self.desired.target.parent)
         finally:
@@ -179,7 +180,7 @@ class WriteSidecar:
 
     def validate(self):
         if os.path.lexists(self.target) and not self.verify():
-            raise AgentError(ErrorCode.TARGET_CONFLICT, f"Sidecar already exists: {self.target}")
+            raise AgentError(ErrorCode.TARGET_CONFLICT, msg("fs_sidecar_exists", target=self.target))
 
     def apply(self):
         self.validate()

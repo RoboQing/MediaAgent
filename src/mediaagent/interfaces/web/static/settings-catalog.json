@@ -11,9 +11,9 @@
     "practice": {"mode": "plan", "approval": "manual", "execution": "dry_run"}
   },
   "approvalHelp": {
-    "manual": "列出目标位置和新文件名，批准后才写入媒体库。",
-    "auto": "识别完成后直接放入媒体库。识别不确定或需要覆盖、删除文件时仍需审批。",
-    "dry_run": "只生成整理方案，不移动或重命名文件。适用于初次试用。"
+    "manual": "列出目标位置和新文件名，等你点「确认并整理」才写入媒体库。",
+    "auto": "识别完成后直接放入媒体库。拿不准时停下来等你审阅，保存修正不会开始整理。",
+    "dry_run": "只生成整理方案，完成后保留在整理记录里。不会写入媒体库，也不占用源文件。"
   },
   "skipService": {
     "qbittorrent": "下载完成后不会自动整理",
@@ -156,6 +156,7 @@
     "output": "输出单价",
     "cache_read": "缓存读取单价",
     "cache_write": "缓存写入单价",
+    "ui.language": "界面语言",
     "library.libraries": "媒体库",
     "library.exceptions": "例外",
     "library.path": "媒体库目录",
@@ -230,6 +231,7 @@
       "permissions.refresh_plex"
     ],
     "system": [
+      "ui.language",
       "uploads",
       "goals",
       "goal_mcp",
@@ -401,11 +403,12 @@
     },
     "checkMapping": "请核对作品类型和 TMDB 编号。剧集还需填写季号和一集或连续两集的集号。",
     "mappingErrors": {
-      "TMDB identifier could not be verified": "无法核实这个 TMDB 编号，请核对作品类型和编号，或重新搜索片名。",
-      "TMDB title or release year is unavailable": "TMDB 缺少片名或年份，请重新选择有完整资料的作品。",
-      "Expected a season and one or two consecutive episodes": "季号从 0 开始，集号从 1 开始。请填写一集或连续两集。",
-      "Episodes are missing from TMDB": "TMDB 中这一季没有对应的集号，请核对季号和集号。",
-      "Movie edition must be a non-empty label": "请为电影填写有效的版本名，或清空版本名。"
+      "tmdb_id": "请提供电影或剧集的 TMDB 编号。",
+      "tmdb_unverified": "无法核实这个 TMDB 编号，请核对作品类型和编号，或重新搜索片名。",
+      "tmdb_missing_details": "TMDB 缺少片名或年份，请重新选择有完整资料的作品。",
+      "episode_range": "季号从 0 开始，集号从 1 开始。请填写一集或连续两集。",
+      "tmdb_missing_episodes": "TMDB 中这一季没有对应的集号，请核对季号和集号。",
+      "invalid_edition": "请为电影填写有效的版本名，或清空版本名。"
     },
     "previewUsage": "用 --plan 指定核对版本，用 --mappings 提供一条映射。--preview 不能与 --approve 同用。",
     "previewOnly": "仅预览，尚未保存。核对后去掉 --preview 再运行即可保存。",
@@ -581,7 +584,7 @@
     "confirmation_required": ["需要先确认管理员密码。", ["上次确认密码已经过了有效期。"], "按提示输入管理员密码后再操作。", null, null],
     "configuration": ["设置不完整或有错误。", ["缺少需要的服务或凭据。", "某项设置的取值无效。"], "打开设置检查相关的项目，改好后重试。", null, null],
     "configuration_changed": ["设置在你核对之后变了。", ["你或其他人刚改过设置。"], "刷新页面，重新核对后再操作。", null, null],
-    "database_version": ["数据库来自更新版本的 MediaAgent。", ["运行了比之前更旧的版本。"], "换回原来的版本，或从备份恢复数据库。", null, null],
+    "database_version": ["当前版本无法打开这个状态目录。", ["状态数据库的格式与当前版本不兼容。"], "保留原目录。用原版本查看已有记录，或为当前版本指定一个新的空状态目录。", null, null],
     "recognition_failed": ["AI 这次未能完成识别。", ["识别服务可能暂时不可用，或回复的影片资料不完整。"], "稍后重试，或在文件清单中点击「修正识别」。多次出现时可在 设置 → AI 助手 更换模型。", "models", null],
     "decision_budget": ["识别时超出了模型的处理上限。", ["AI 在可用时间或查询次数内没有确认片名和集数。"], "请重试；多次出现时请在 设置 → {page} 更换模型。", "models", null],
     "download_changed": ["下载内容还没准备好，或已经变了。", ["下载还没完成。", "文件被移动或删除了。"], "等下载完成后再创建整理任务。", null, null],
@@ -651,5 +654,66 @@
     "needs_input": ["任务需要你处理后才能继续。", [], "请打开任务详情，核对需要处理的项目。", null, null],
     "metadata_language": ["TMM 保存的影片资料所用的语言和媒体库设置的语言不同。", ["TMM 和 MediaAgent 选择的影片资料语言不同。"], "在 设置 → {page} 中核对片名和简介的语言，并让 TMM 使用同样的语言。", "storage", "library.language"],
     "unknown": ["任务没有完成。", [], "请查看技术详情了解原因。", null, null]
+  },
+  "pageMessages": {
+    "reopen": "请重新打开设置页。",
+    "language": "请输入语言代码，例如 en-US。",
+    "fields": "请检查此页的设置字段。",
+    "revision": "配置已更改，请重新加载并核对后再保存。",
+    "plex_libraries": "请核对 Plex 媒体库。",
+    "downloader_connection": "下载器连接已更改，请保存连接后重新检测路径映射。",
+    "plex_connection": "Plex 连接已更改，请保存连接后重新检测路径。",
+    "credentials": "请检查服务凭据。",
+    "credential_owner": "请核对服务名称和凭据。",
+    "all_credentials": "请填写此服务的全部凭据。",
+    "model": "请先设置对话模型。",
+    "storage_form": "请提供需要核验的存储路径和标记。",
+    "storage_keys": "存储表单只接受下载目录、媒体库路径、挂载标记和语言设置。",
+    "storage_value": "无效的存储字段。",
+    "address": "请先填写服务地址。",
+    "detect_path": "请重新检测 Plex 路径。",
+    "review_path": "请重新核对 Plex 检测结果。",
+    "manual_path": "请核对手动填写的路径和检测结果。",
+    "empty": "没有需要保存的修改。"
+  },
+  "jobStatus": {
+    "NEEDS_APPROVAL": "待审批",
+    "NEEDS_INPUT": "需要你确认",
+    "READY": "排队中",
+    "RUNNING": "正在整理",
+    "WAITING_EVENT": "等待中",
+    "DRY_RUN": "演练完成",
+    "COMPLETED": "已完成",
+    "FAILED": "失败",
+    "CANCELLED": "已取消"
+  },
+  "waitingStatus": {
+    "tmm_pending": "等待 TMM 刮削",
+    "plex_pending": "等待 Plex 刷新"
+  },
+  "recognitionRisks": {
+    "verification_required": "设置要求每个按文件名识别的结果都经你确认",
+    "specials_numbering": "这是特别篇（第 0 季），编号常与正片不同",
+    "alternate_numbering": "TMDB 还记录了这部剧的其他集数编排，文件名里的集号可能对应另一种编排",
+    "collection_context": "同一批里还有文件需要确认，这一集要和整批一起核对",
+    "rule_error": "按文件名找到的影片没有通过 TMDB 核对",
+    "metadata_language": "影片资料的语言与媒体库选择的语言不同"
+  },
+  "libraryTypes": {
+    "movie": "电影",
+    "tv": "剧集"
+  },
+  "validationMessages": {
+    "anidb_port": "AniDB 本地端口须在 1025 至 65535 之间。",
+    "positive_timeout": "超时时间须大于零。"
+  },
+  "modelMessages": {
+    "ok": "连接成功，模型已调用测试工具。",
+    "auth_failed": "认证失败，请检查密钥和访问权限。",
+    "model_not_found": "找不到模型，请检查模型名称和服务地址。",
+    "no_tool_support": "模型服务拒绝了工具参数，请检查工具调用支持。",
+    "no_tool_call": "模型已回答，但未调用测试工具。模型可能选择了直接回答，请重试或更换模型。",
+    "unreachable": "无法连接模型服务，请检查地址和网络。",
+    "invalid_response": "模型服务返回了无效响应。"
   }
 }
