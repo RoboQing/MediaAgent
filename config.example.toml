@@ -81,6 +81,7 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # retention_days = 30 # 暂存附件的保留天数。
 
 # [qbittorrent.nas1]
+# type = "qbittorrent" # 支持 qbittorrent、transmission 和 deluge。后两种只读已完成任务。
 # url = "http://qbittorrent:8080" # 此下载器的 Web UI 地址。
 # url_env = "QBIT_URL" # 从环境变量读取下载器地址。
 # category = "media" # 只处理这个分类的种子。
@@ -110,6 +111,7 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # timeout = 600 # TMM 命令行进程的超时秒数。
 
 # [plex]
+# type = "plex" # 支持 plex、jellyfin 和 emby。
 # url = "http://plex:32400" # Plex 服务地址。
 # url_env = "PLEX_URL" # 从环境变量读取 Plex 地址。
 # token_env = "PLEX_TOKEN" # 提供 Plex 令牌的环境变量。

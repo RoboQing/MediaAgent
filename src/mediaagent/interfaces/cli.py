@@ -85,7 +85,7 @@ def private_input(service, reference, proposal=None):
 def set_credentials(service, args):
     if sys.stdin is None:
         raise AgentError("invalid_arguments", text("stdin"))
-    fields = service.credential_fields(args.kind, args.field)
+    fields = service.credential_fields(args.kind, args.field, name=args.name)
     values = {}
     for field in fields:
         if is_terminal(sys.stdin):
@@ -624,7 +624,9 @@ def build_parser(parser_type=ArgumentParser):
     detect.add_argument("--accept-suggestion", action="store_true", help=text("accept_help"))
     detect.add_argument("--replace-suspect", action="store_true", help=text("replace_help"))
     create = services.add_parser("add", description=text("interactive"))
-    create.add_argument("kind", choices=["qbittorrent", "tmm", "plex", "tmdb", "resource_source"])
+    create.add_argument("kind", choices=["qbittorrent", "transmission", "deluge", "tmm", "plex",
+                                         "jellyfin", "emby", "tmdb", "resource_source"])
+    create.add_argument("--anonymous", action="store_true", help=text("anonymous_client"))
     create.add_argument("name")
     create.add_argument("--url", required=True)
     create.add_argument("--settings", type=json.loads, default={}, metavar="JSON", help=text("settings_help"))
@@ -1192,7 +1194,8 @@ def format_service_detection(report):
     lines = [text("offline", name=name) for name in report["offline_folders"]]
     labels = {"qbittorrent": "qBittorrent", "plex": "Plex", "tmm": "TMM", "tmdb": "TMDB", "resource_source": text("resources")}
     for row in report["services"]:
-        title = labels[row["kind"]]
+        types = settings_catalog()["serviceTypes"].get(row["kind"], {})
+        title = types.get(row.get("type"), labels[row["kind"]])
         if row["kind"] == "qbittorrent" and row["configured"]:
             title += " (" + row["name"] + ")"
         status = row["status"]
@@ -1209,6 +1212,10 @@ def format_service_detection(report):
         else:
             detail = text("not_configured" if row["kind"] == "tmdb" else "not_found")
         lines.append(label(title, detail))
+        if len(row.get("candidate_types", {})) > 1:
+            lines.extend("  " + types[provider] + "  " + url for url, provider in row["candidate_types"].items())
+        if row.get("features", {}).get("submit") is False:
+            lines.append("  " + text("completed_client"))
     return terminal_lines(lines)
 
 
@@ -1412,6 +1419,13 @@ def run_cli(arguments):
 
     try:
         command = args.command
+        if command_path(args) == "services detect-paths":
+            if args.target == "server":
+                args.target = "plex"
+            elif args.target.startswith("downloader."):
+                args.target = "qbittorrent." + args.target.partition(".")[2]
+        if command_path(args) == "credentials set":
+            args.kind = {"server": "plex", "downloader": "qbittorrent"}.get(args.kind, args.kind)
         if command == "collect-mounts":
             from ..app.host import collect_mounts
             print(output(collect_mounts(args.storage, args.containers, args.docker)))
@@ -1485,9 +1499,20 @@ def run_cli(arguments):
             interactive = is_terminal(sys.stdin)
             if not isinstance(args.settings, dict):
                 raise AgentError("invalid_arguments", text("public_settings"))
-            if not interactive and args.kind != "resource_source":
+            for group, clients in settings_catalog()["serviceTypes"].items():
+                if args.kind not in clients:
+                    continue
+                if args.settings.get("type", args.kind) != args.kind:
+                    raise AgentError("invalid_arguments", text("public_settings"))
+                if args.kind != group:
+                    args.settings["type"] = args.kind
+                    args.kind = group
+                break
+            if args.anonymous and (args.kind != "qbittorrent" or args.settings.get("type") == "deluge"):
+                raise AgentError("invalid_arguments", text("anonymous_client"))
+            if not interactive and args.kind != "resource_source" and not args.anonymous:
                 raise AgentError("invalid_arguments", text("interactive"))
-            fields = service.credential_fields(args.kind) if interactive else ()
+            fields = service.credential_fields(args.kind, settings=args.settings) if interactive and not args.anonymous else ()
             values = {field: hidden_input(text("optional_token") if args.kind == "resource_source"
                                           else credential_prompt(field)) for field in fields}
             result = reviewed_write(args, service.add_service, args.kind, args.name,

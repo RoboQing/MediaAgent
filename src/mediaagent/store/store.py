@@ -30,7 +30,7 @@ def source_revision(ref):
 
 def completion_key(torrent):
     digest = hashlib.sha256(encode([torrent["hash"], torrent["added_on"], torrent["files"]]).encode()).hexdigest()
-    return f"qbit:{torrent['instance']}:{digest}"
+    return f"{torrent.get('client', 'qbit')}:{torrent['instance']}:{digest}"
 
 
 # Keep the same per-request arithmetic before and after daily compaction.
@@ -702,11 +702,12 @@ class Store:
     _download_jobs_sql = """SELECT id, rowid AS sequence, status, created, body, event_key, goal, step,
                                lower(coalesce(json_extract(body, '$.download.hash'), json_extract(body, '$.added.hash'),
                                               json_extract(body, '$.hash'))) AS torrent,
+                               coalesce(json_extract(body, '$.download.client'), 'qbittorrent') AS client,
                                coalesce(json_extract(body, '$.download.instance'), json_extract(body, '$.added.instance'),
                                         json_extract(body, '$.instance')) AS instance
                             FROM jobs"""
 
-    def pending_download_work(self, instance, hashes):
+    def pending_download_work(self, instance, hashes, *, client="qbittorrent"):
         """Collect unresolved snapshots and file-based organization work before probing storage."""
         snapshots, videos = {}, set()
         if not hashes:
@@ -720,9 +721,9 @@ class Store:
                 FROM ({self._download_jobs_sql}) j LEFT JOIN file_records f ON torrent IS NULL AND f.job_id=j.id
                 WHERE status NOT IN ('COMPLETED','CANCELLED','DRY_RUN')
                   AND step IN ('download','download_wait','added_wait','plan','apply')
-                  AND ((goal='organize_and_scrape' AND instance=? AND torrent IN (SELECT value FROM json_each(?)))
+                  AND ((goal='organize_and_scrape' AND instance=? AND client=? AND torrent IN (SELECT value FROM json_each(?)))
                        OR torrent IS NULL)""",
-                              (instance, encode(hashes)))
+                              (instance, client, encode(hashes)))
             for digest, added, category, root, path in rows:
                 if digest:
                     snapshots.setdefault(digest, set()).add((added, category))
@@ -750,18 +751,18 @@ class Store:
             return db.execute("""SELECT job_id,root,path,position FROM file_records
                                  WHERE job_id IN (SELECT value FROM json_each(?))""", (encode(list(job_ids)),)).fetchall()
 
-    def download_job_history(self, instance, torrent_hash, paths, owner=None):
+    def download_job_history(self, instance, torrent_hash, paths, owner=None, *, client="qbittorrent"):
         with self.connect() as db:
             rows = db.execute(f"""
                 SELECT id, status, created, json_extract(body, '$.task_policy') AS policy
                 FROM ({self._download_jobs_sql}) j
-                WHERE id=? OR (instance=? AND torrent=?) OR (event_key GLOB 'chat:*' AND EXISTS (
+                WHERE id=? OR (instance=? AND client=? AND torrent=?) OR (event_key GLOB 'chat:*' AND EXISTS (
                     SELECT root, path FROM file_records WHERE job_id=j.id INTERSECT
                     SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)))
-                ORDER BY created DESC, sequence DESC""", (owner, instance, torrent_hash, encode(paths)))
+                ORDER BY created DESC, sequence DESC""", (owner, instance, client, torrent_hash, encode(paths)))
             return [{**dict(row), "policy": json.loads(row["policy"]) if row["policy"] else None} for row in rows]
 
-    def download_jobs(self, instance, hashes):
+    def download_jobs(self, instance, hashes, *, client="qbittorrent"):
         """Map torrent hashes of one downloader instance to their newest job, whatever event created it."""
         hashes = sorted({value.lower() for value in hashes})
         if not hashes:
@@ -769,8 +770,8 @@ class Store:
         with self.connect() as db:
             rows = db.execute(f"""
                 SELECT id, status, torrent FROM ({self._download_jobs_sql})
-                WHERE instance=? AND torrent IN ({",".join("?" * len(hashes))}) ORDER BY created, sequence""",
-                              (instance, *hashes)).fetchall()
+                WHERE instance=? AND client=? AND torrent IN ({",".join("?" * len(hashes))}) ORDER BY created, sequence""",
+                              (instance, client, *hashes)).fetchall()
         return {row["torrent"]: {"id": row["id"], "status": row["status"]} for row in rows}
 
     def _check_job_change(self, db, job_id, status, body):

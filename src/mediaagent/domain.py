@@ -6,11 +6,18 @@ from typing import Any, NamedTuple, TypedDict
 VIDEO = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".webm", ".mpg", ".wmv", ".m2ts"}
 SUBTITLE = {".ass", ".ssa", ".srt", ".vtt", ".sub", ".idx", ".sup"}
 MEDIA = VIDEO | SUBTITLE
-PLEX_SECTION_ID = r"^[1-9][0-9]{0,17}$"
+NUMERIC_SECTION_ID = r"[1-9][0-9]{0,17}"
+GUID_SECTION_ID = r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+SECTION_ID = rf"^(?:{NUMERIC_SECTION_ID}|{GUID_SECTION_ID})$"
 
 
-def valid_section_id(value):
-    return isinstance(value, str) and re.fullmatch(PLEX_SECTION_ID, value) is not None
+def valid_section_id(value, server_type=None):
+    if not isinstance(value, str):
+        return False
+    if server_type in ("plex", "emby"):
+        return re.fullmatch(NUMERIC_SECTION_ID, value) is not None
+    pattern = GUID_SECTION_ID if server_type == "jellyfin" else SECTION_ID
+    return re.fullmatch(pattern, value) is not None and bool(value.strip("-0"))
 
 
 def matches_tmdb_season(record, tmdb_id, season):

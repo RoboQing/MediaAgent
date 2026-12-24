@@ -1,6 +1,6 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
-import { guideSteps, serviceInfo, settingsCopy, t } from '../strings.js';
+import { guideSteps, serviceInfo, serviceName, serverText, settingsCopy, t } from '../strings.js';
 import { SettingsChat } from '../chat.js';
 import { Notice, reveal } from '../ui.js';
 import { ServiceGuide, serviceSummary, statusText } from './service-guide.js';
@@ -48,10 +48,10 @@ function GuideReview({ state, dirty, detection, reviewServices, finish }) {
     });
   }
   return html`<section class="panel guide-review"><h3>${guideSteps[step - 1][0]}</h3>
-    ${detection.ready && detection.value.services.map(row => html`<p>${serviceInfo[row.kind][0]}
+    ${detection.ready && detection.value.services.map(row => html`<p>${serviceName(row)}
       ${row.kind === 'qbittorrent' && row.name} · ${statusText(row)}
       ${row.download_path && ' · ' + row.download_path}
-      ${row.status !== 'connected' && ' · ' + serviceInfo[row.kind][2]}</p>`)}
+      ${row.status !== 'connected' && ' · ' + serverText(serviceInfo[row.kind][2], serviceName(row))}</p>`)}
     ${step === 4 && html`<h4>${t('savedPolicy')}</h4>
       ${status.automation_summary.map(line => html`<p>${line}</p>`)}`}
     <fieldset class="form-actions" disabled=${!detection.ready || action.busy || !!status.storage_error}>

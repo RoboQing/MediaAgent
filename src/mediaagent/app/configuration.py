@@ -12,6 +12,7 @@ from pathlib import Path
 from ..i18n import msg, CatalogSection
 from ..intelligence import CONNECTION_MESSAGES, keyless_model, model_endpoint, usage_provider
 from ..integrations.http import HTTP, secret
+from ..integrations.downloaders import download_features
 from ..integrations.scrapers.tmm import local_tmm_ready, tmm_language
 from ..capabilities import OFFSET, PAGE_100, SETUP_KINDS, SETUP_SETTINGS, capability
 from ..errors import SettingError
@@ -29,7 +30,7 @@ from .explanations import web_change_note
 from .settings import (credential_status, display_change, download_sources, named_change, verification_stamp, verified_key,
                        tmm_path_stamp, tmm_source_mapping)
 from ..config.proposals import (CREDENTIALS, integration_path, integration_settings, PUBLIC_OPTIONS, PROPOSAL_STATES,
-                                can_rollback, downloader_uses_login, change, file_references, get_proposal, list_proposals,
+                                can_rollback, downloader_uses_login, provider_credentials, change, file_references, get_proposal, list_proposals,
                                 matching_proposals, reviewed_status, proposal_comparison, propose, propose_rotation, live_data, proposal_heads, resolved_endpoint)
 from ..store.store import AUDIT_INTERFACE
 from . import secrets
@@ -37,6 +38,14 @@ from . import secrets
 
 def project(row, *keys):
     return {key: row[key] for key in keys if key in row}
+
+
+def service_details(kind, settings):
+    if kind == "qbittorrent":
+        return {"type": settings.get("type", kind), "features": download_features(settings)}
+    if kind == "plex":
+        return {"type": settings.get("type", kind)}
+    return {}
 
 
 def integration_instances(config, kind):
@@ -171,12 +180,15 @@ class ConfigurationService:
                 anonymous |= kind == "qbittorrent" and not downloader_uses_login(settings)
                 local_scraper = kind == "tmm" and settings.get("executable") and not (settings.get("url") or settings.get("url_env"))
                 for field in fields:
-                    if anonymous or local_scraper or kind == "model" and field == "key" and keyless_model(settings):
+                    if (anonymous or local_scraper or field not in provider_credentials(kind, settings)
+                            or kind == "model" and field == "key" and keyless_model(settings)):
                         credentials[field] = {"status": "not_required", "updated": None}
                         continue
                     key = field + ("_file" if settings.get(field + "_file") else "_env")
                     credentials[field] = credential_status(key, settings.get(key), updated.get(display((*prefix, key))))
                 public = {key: settings[key] for key in ("visible_root", "mappings", "category") if key in settings}
+                if kind in {"plex", "qbittorrent"} and "type" in settings:
+                    public["type"] = settings["type"]
                 if "url_env" in settings:
                     public["url_env"] = settings["url_env"]
                 elif "url" in settings:
@@ -250,6 +262,7 @@ class ConfigurationService:
                     readiness.update({"verification_stamp": stamp, "verified": (local_tmm_ready(settings) if local_scraper
                                 else last_test == stamp)})
                 result["integrations"].append({"kind": kind, "name": name, "credentials": credentials,
+                                               **service_details(kind, settings),
                                                "credentials_ready": {k: v["status"] != "missing" for k, v in credentials.items()},
                                                "settings": public, **readiness})
         if guide:
@@ -447,7 +460,7 @@ class ConfigurationService:
         for row in report.get("services", []):
             kind, name = row["kind"], row["name"]
             prefix = display(integration_path(kind, name))
-            service = project(row, "kind", "name", "configured", "status", "message", "candidates", "complete", "needs_login", "download_path")
+            service = project(row, "kind", "name", "type", "candidate_types", "features", "configured", "status", "message", "candidates", "complete", "needs_login", "download_path")
             if row["status"] == "failed" or not row.get("complete", True):
                 service["retry"] = msg("check_service_settings")
             if page in {"automation", "overview"}:

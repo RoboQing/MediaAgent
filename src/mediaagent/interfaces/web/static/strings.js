@@ -9,6 +9,18 @@ export let libraryCopy, approvalChoices, serviceInfo, credentialHelp, plexReason
 export let navigation, settingsNav;
 let settingsCatalog, strings, labels, refusalNotes, browseReasons, toolLabels;
 export const approvalPresets = zh.settingsCatalog.approvalPresets;
+export const serviceTypes = zh.settingsCatalog.serviceTypes;
+
+export function serviceName({ kind, type }) {
+  return serviceTypes[kind]?.[type || kind] || serviceInfo[kind]?.[0] || label('kind', kind);
+}
+
+export function mediaServer(settings) {
+  return serviceName({ kind: 'plex', type: settings['plex.type']?.value });
+}
+
+// Only use the interface's fixed copy here. Paths, section titles and instance names are supplied separately.
+export const serverText = (copy, name) => copy.replaceAll('Plex', name);
 export const t = key => strings[key] ?? zh.strings[key] ?? String(key);
 
 export function setLanguage(language) {
@@ -98,7 +110,7 @@ export function pageTitle(page) {
   return navigation[page];
 }
 
-export function sectionOptions(options) {
+export function sectionOptions(options, server) {
   const locations = options.flatMap(s => s.locations.map(path => ({ id: s.id, path: path.replaceAll('\\', '/') })));
   function shortPath(id, path) {
     const parts = path.split(/[\\/]+/).filter(Boolean);
@@ -110,7 +122,7 @@ export function sectionOptions(options) {
   }
   const paths = options.map(s => s.locations.map(path => shortPath(s.id, path)).join(' · '));
   return options.map((row, i) => [
-    options.length > 1 && libraryCopy.sectionId(row.id), row.title || row.id, paths[i],
+    options.length > 1 && libraryCopy.sectionId(row.id, [], server), row.title || row.id, paths[i],
   ].filter(Boolean).join(' · '));
 }
 

@@ -2,7 +2,7 @@ import { DraftOwner } from './page-draft.js';
 import { SettingsRows, useDraftBase } from './draft-base.js';
 import { html, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
-import { libraryCopy, serviceInfo, settingsCopy, t } from '../strings.js';
+import { libraryCopy, mediaServer, serverText, serviceInfo, serviceName, settingsCopy, t } from '../strings.js';
 import { Feedback, Field, Fields, mappingInstance, sourceNames, servicePrefix, useAction } from './fields.js';
 import { ServiceCard } from './service-card.js';
 import { statusText, serviceRows } from './service-guide.js';
@@ -13,19 +13,21 @@ function Connection({ data, onMetadata, refresh, recheck, version, connection, d
   const action = useAction();
   const [removing, remove] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
-  const [connectionEdited, setConnectionEdited] = useState(false);
+  const [pendingType, setPendingType] = useState(null);
+  const connectionEdited = Boolean(pendingType);
+  const title = serviceName({ kind: row.kind, type: pendingType || row.type });
   const prefix = servicePrefix(row.kind, row.name);
   const base = useDraftBase(removing, () => remove(false), settings);
   const mappingKey = prefix + '.mappings';
-  const mapping = { Editor: MappingEditor, setting: settings[mappingKey], key: mappingKey,
+  const mapping = { Editor: MappingEditor, service: title, setting: settings[mappingKey], key: mappingKey,
     roots: sourceNames(data), refresh, revision: data.revision, instance: row.name, connectionEdited, batch: data.batch };
   const item = status.integrations.find(i => i.kind === row.kind && i.name === row.name);
   const discovered = row.kind === 'qbittorrent' && !row.configured && row.status === 'found' && !!row.address;
   const keepExecutable = row.kind === 'tmm' && data.settings['tmm.executable']?.value;
-  return html`<section class="settings-block panel"><header><h3>${serviceInfo[row.kind][0]}${row.kind === 'qbittorrent' && row.configured && ' · ' + row.name}</h3>
-    <p>${serviceInfo[row.kind][1]} · ${discovered ? settingsCopy.discoveredDownloader : statusText(row)}</p></header>
-    <${ServiceCard} ...${{row, data, connection, version, discovered}} checking=${discovery.loading || discovery.error || data.loading} onConnectionEdit=${setConnectionEdited} />
-    ${row.kind === 'plex' && html`<p><a href="#/settings/storage?field=library.libraries">${libraryCopy.manageSections}</a></p>`}
+  return html`<section class="settings-block panel"><header><h3>${title}${row.kind === 'qbittorrent' && row.configured && ' · ' + row.name}</h3>
+    <p>${serviceInfo[row.kind][1]} · ${discovered && row.type !== 'deluge' ? settingsCopy.discoveredDownloader : statusText(row)}</p></header>
+    <${ServiceCard} ...${{row, data, connection, version, discovered}} checking=${discovery.loading || discovery.error || data.loading} onConnectionEdit=${setPendingType} />
+    ${row.kind === 'plex' && html`<p><a href="#/settings/storage?field=library.libraries">${serverText(libraryCopy.manageSections, title)}</a></p>`}
     ${data.batch.dirty && html`<small>${settingsCopy.verifyOnSave}</small>`}
     ${row.configured && row.kind === 'qbittorrent' && html`<details><summary>${settingsCopy.manualMappings}</summary>
       <p>${settingsCopy.manualMappingsHelp}</p>
@@ -76,9 +78,10 @@ export function ServicePage(props) {
       <summary class="instance">${serviceInfo.qbittorrent[0]} · ${target || JSON.stringify(target)} · ${settingsCopy.manualMappings}</summary>
       <p class="lock-note" tabindex="-1" data-key=${props.settingField}>${t('missingDownloader')}</p></details>`}
     ${kinds.map(kind => html`${rows.filter(c => c.row.kind === kind).map(connection)}
-    ${kind === 'plex' && html`<section class="panel"><${Field} path="permissions.refresh_plex" title=${settingsCopy.refreshPlex}
+    ${kind === 'plex' && html`<section class="panel"><${Field} path="permissions.refresh_plex" title=${serverText(settingsCopy.refreshPlex, mediaServer(data.settings))}
       row=${data.settings['permissions.refresh_plex']} file=${data.file} batch=${data.batch} /></section>`}`)}
     ${page === 'downloader' && html`<details class="panel"><summary>${settingsCopy.downloadPolicy}</summary>
+      ${configured.some(row => row.features?.submit === false) && html`<p>${t('serviceChoice').readonly}</p>`}
       <${Fields} data=${data} matches=${k => k.startsWith('download_policy.')} />
       ${extra ? connection({ ...manual(extra), onAdded: () => add(null) }) : configured.length > 0 &&
         html`<button onClick=${addDownloader}>${settingsCopy.addDownloader}</button>`}

@@ -83,6 +83,8 @@ class HTTP:
                 raise AgentError("remote_quota", msg("provider_quota")) from exc
             error = AgentError("remote_error", msg("provider_status", status=exc.code))
             error.http_status = exc.code
+            if exc.code == 409 and exc.headers:
+                error.session_id = exc.headers.get("X-Transmission-Session-Id")
             if path in {"/messages", "/chat/completions"} and exc.code in (400, 422):
                 # Only a local classification crosses the transport boundary.
                 try:

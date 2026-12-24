@@ -1460,7 +1460,7 @@ Schema for `settings`
             "type": "string"
           },
           "plex_section": {
-            "pattern": "^[1-9][0-9]{0,17}$",
+            "pattern": "^(?:[1-9][0-9]{0,17}|[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$",
             "type": "string"
           },
           "type": {

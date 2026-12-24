@@ -1,4 +1,4 @@
-import { libraryCopy, serviceInfo, settingsCopy, t } from '../strings.js';
+import { libraryCopy, mediaServer, serverText, serviceInfo, serviceName, settingsCopy, t } from '../strings.js';
 import { html, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { reveal } from '../ui.js';
 import { segment, servicePrefix, sourceNames } from './fields.js';
@@ -12,6 +12,10 @@ export function serviceRows(detection, data, status, registry) {
   const services = detection.value?.services || [];
   const rows = new Map();
   function add(row) {
+    // Several addresses can be discovered without any instance of the default type.
+    if (!row.type && row.candidates?.length && row.candidate_types) {
+      row = { ...row, type: row.candidate_types[row.candidates[0]] };
+    }
     rows.set(servicePrefix(row.kind, row.name), { row, settings: data.settings, status, discoveryRevision: detection.value?.revision });
   }
   for (const kind of Object.keys(serviceInfo)) {
@@ -20,9 +24,9 @@ export function serviceRows(detection, data, status, registry) {
       add(services.find(r => r.kind === kind && !r.configured) ||
         { kind, name: kind === 'qbittorrent' ? kind : 'default', configured: false, status: 'missing' });
     }
-    for (const { name } of instances) {
+    for (const { name, type } of instances) {
       add(services.find(r => r.configured && r.kind === kind && r.name === name) ||
-        { kind, name, configured: true, status: 'unverified' });
+        { kind, name, type, configured: true, status: 'unverified' });
     }
   }
   for (const entry of registry.entries) {
@@ -42,6 +46,7 @@ export function statusText(row) {
   if (row.status === 'connected') {
     return t('connectedService') + (row.libraries == null ? '' : ' · ' + t('libraryCount')(row.libraries));
   }
+  if (row.status === 'found' && row.type === 'transmission') return settingsCopy.serviceUnverified;
   if (row.status === 'found') return row.kind === 'qbittorrent' ? settingsCopy.signInNeeded : t('tokenNeeded');
   if (row.status === 'unverified') return settingsCopy.serviceUnverified;
   return row.kind === 'tmdb' ? t('missingToken') : t('notFound');
@@ -50,17 +55,17 @@ export function statusText(row) {
 function ServiceRow({ connection, ...props }) {
   const { row, status } = connection;
   const [opened, open] = useState(false);
-  const [endpointDirty, setEndpointDirty] = useState(false);
+  const [pendingType, setPendingType] = useState(null);
   const [visited, visit] = useState(false);
   const panel = useRef(null);
   const login = useRef(false);
   function openLogin() {
     login.current = true;
-    if (opened) reveal(panel.current?.querySelector('[name="username"]'));
+    if (opened) reveal(panel.current?.querySelector('[name="username"],[name="password"]'));
     else { visit(true); open(true); }
   }
   useLayoutEffect(() => {
-    if (opened && login.current) reveal(panel.current?.querySelector('[name="username"]') || panel.current);
+    if (opened && login.current) reveal(panel.current?.querySelector('[name="username"],[name="password"]') || panel.current);
     else if (opened) panel.current?.scrollIntoView({block: 'nearest'});
     login.current = false;
   }, [opened]);
@@ -74,30 +79,34 @@ function ServiceRow({ connection, ...props }) {
   useLayoutEffect(() => {
     if (failedCheck) result.current?.scrollIntoView({ block: 'nearest' });
   }, [row]);
-  const [title, purpose] = serviceInfo[row.kind];
+  const title = serviceName({ kind: row.kind, type: pendingType || row.type });
+  const purpose = serviceInfo[row.kind][1];
   return html`<li><button type="button" class="service-row" aria-expanded=${opened}
     onClick=${() => { open(!opened); visit(true); }}>
     <span><strong>${title}</strong><small>${purpose}</small></span>
     <span ref=${result} role=${failedCheck ? 'alert' : undefined}>${statusText(checkedRow)}</span></button>
-    ${row.kind === 'qbittorrent' && (checkedRow.status === 'found' || checkedRow.needs_login) && html`<button type="button"
+    ${row.kind === 'qbittorrent' && (checkedRow.status === 'found' && checkedRow.type !== 'transmission' || checkedRow.needs_login) && html`<button type="button"
       onClick=${openLogin}>${t('login')}</button>`}
     <div ref=${panel} hidden=${!opened}>${visited && html`<${ServiceCard} row=${checkedRow} connection=${connection} ...${props}
-      onTestFailed=${testFailed} onConnectionEdit=${setEndpointDirty} />`}</div>
-    ${row.kind === 'plex' && row.configured && !endpointDirty && html`<${PlexLibraries} ...${props} row=${checkedRow} discoveryRevision=${connection.discoveryRevision}
+      onTestFailed=${testFailed} onConnectionEdit=${setPendingType} />`}</div>
+    ${row.kind === 'plex' && row.configured && !pendingType && html`<${PlexLibraries} ...${props} row=${checkedRow} discoveryRevision=${connection.discoveryRevision}
       provisional=${status.integrations.find(item => item.kind === 'plex')?.provisional} />`}
-    ${row.kind === 'tmm' && row.configured && html`<${TmmSource} data=${props.data} connection=${connection} connectionEdited=${endpointDirty} />`}</li>`;
+    ${row.kind === 'tmm' && row.configured && html`<${TmmSource} data=${props.data} connection=${connection} connectionEdited=${pendingType} />`}</li>`;
 }
 
 export function serviceSummary(data, report) {
   if (!report || report.revision !== data.revision) return t('unverifiedServices');
   const missing = Object.keys(serviceInfo).filter(kind => report.services.some(row => row.kind === kind) &&
     !report.services.some(row => row.kind === kind && row.status === 'connected'));
-  const notes = missing.map(kind => t('notConnected') + serviceInfo[kind][0] + t('colon') + serviceInfo[kind][2]);
+  const notes = missing.map(kind => {
+    const name = serviceName(report.services.find(row => row.kind === kind));
+    return t('notConnected') + name + t('colon') + serverText(serviceInfo[kind][2], name);
+  });
   if (!sourceNames(data).length) notes.push(t('noFolderSelected'));
   if (notes.length) notes.push(t('addLater'));
   if (report.services.some(row => row.kind === 'plex' && row.status === 'connected') &&
       !data.settings['library.libraries']?.value.some(row => row.plex_section)) {
-    notes.push(libraryCopy.checkPlexSections);
+    notes.push(serverText(libraryCopy.checkPlexSections, mediaServer(data.settings)));
   }
   return notes.length ? t('serviceNotes')(notes) : t('allConnected');
 }

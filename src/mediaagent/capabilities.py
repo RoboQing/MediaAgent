@@ -24,7 +24,7 @@ import typing
 from dataclasses import dataclass, field
 
 from .i18n import msg
-from .domain import PLEX_SECTION_ID
+from .domain import SECTION_ID
 from .errors import AgentError
 
 AUDIENCES = {"operator", "web", "mcp", "chat", "planner", "goal"}
@@ -63,7 +63,7 @@ SETUP_SETTINGS = {
             "tags": {"type": "array", "items": STRING}, "approval": STRING, "execution": STRING}}},
         "libraries": {"type": "array", "items": {"type": "object", "properties": {
             "name": STRING, "type": {"enum": ["movie", "tv"]}, "folder": STRING,
-            "plex_section": {"type": "string", "pattern": PLEX_SECTION_ID}},
+            "plex_section": {"type": "string", "pattern": SECTION_ID}},
             "required": ["name", "folder", "type"], "additionalProperties": False}},
         "defaults": {"type": "object", "properties": {"movie": STRING, "tv": STRING}},
         "exceptions": {"type": "array", "items": {"type": "object"}},

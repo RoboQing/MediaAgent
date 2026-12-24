@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.5.0
+
+现在可以从 Transmission 或 Deluge 已完成的任务中挑一部影片整理，在 Jellyfin 或 Emby 的对应媒体库里检查收录。
+
+- **接手下载**。可同时连接多台下载器，每台独立检测保存位置。只处理选中且已经完成的文件。提交下载、分类和标签筛选仍需 qBittorrent。
+- **找到整理好的影片**。选择一台 Plex、Jellyfin 或 Emby，给每个电影库和剧集库选好对应关系，整理后按库刷新并核对文件。
+- **换连接**。切换服务类型时重新输入凭据。切换媒体服务器前先解除旧库关联，再在新服务器中选库。
+
+[连接下载器和媒体服务器](https://github.com/RoboQing/MediaAgent/blob/v0.5.0/docs/guides/paths-and-mounts.md#连接下载器和媒体服务器)
+
+Pick up selected files from completed Transmission or Deluge downloads. Refresh a matching Plex, Jellyfin or Emby library and verify that the video appears. Submission, categories and tags still require qBittorrent. [Connect your services](https://github.com/RoboQing/MediaAgent/blob/v0.5.0/docs/guides/paths-and-mounts.en.md#connect-a-downloader-and-a-media-server).
+
 ## v0.4.0
 
 这次可以把经常重复的整理选择记下来。在新任务里，先看哪些文件会被跳过，再看每一集会放进哪个库、叫什么名字。

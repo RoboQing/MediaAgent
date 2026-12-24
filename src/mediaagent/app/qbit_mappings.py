@@ -13,7 +13,7 @@ from ..config.file_service import CALL_AUDIENCE
 from ..config.proposals import CREDENTIALS, subject_hash
 from ..config.settings import mapping_warnings
 from ..domain import MEDIA, VIDEO
-from ..integrations.downloaders.qbittorrent import LOGIN_STOP, ready, selected_media
+from ..integrations.downloaders import LOGIN_STOP, inventory_state, selected_media
 from ..integrations.http import REQUEST_DEADLINE, contains_secret, secret
 from ..paths.pathspace import mapped_download_ref
 from ..paths.topology import absolute, remote_key
@@ -108,26 +108,6 @@ def _mapping_resolution(instance, save, filename, roots, mappings):
         if exc.code == "unmapped_download":
             return None
         raise
-
-
-DOWNLOADING = {"downloading", "forcedDL", "queuedDL", "stalledDL", "metaDL", "forcedMetaDL"}
-FINISHED = {"uploading", "forcedUP", "queuedUP", "stalledUP", "pausedUP", "stoppedUP"}
-
-
-def _inventory_state(torrent):
-    state, progress = torrent.get("state"), torrent.get("progress")
-    left = torrent.get("amount_left", 0)
-    added = torrent.get("added_on", 0)
-    if (not isinstance(state, str) or type(progress) not in (float, int) or not 0 <= progress <= 1
-            or type(left) is not int or left < 0 or type(added) is not int or added < 0):
-        return "unknown"
-    if state in DOWNLOADING and progress < 1:
-        return "active"
-    if state in FINISHED and ready(torrent):
-        return "finished"
-    if state in {"pausedDL", "stoppedDL"} and progress < 1:
-        return "unused"
-    return "unknown"
 
 
 def _sample_file(entry, *, selected_only=False):
@@ -267,13 +247,13 @@ def _location_impact(service, instance, budget, adapter=None):
         except PROBE_ERRORS:
             inventory_complete = False
             continue
-        state = _inventory_state(torrent)
+        state = inventory_state(torrent)
         if state == "finished":
             finished.append(item["hash"])
         inventory[item["hash"]].append((torrent, save, downloads, state))
 
     unreadable = defaultdict(set)
-    jobs, videos = service.store.pending_download_work(instance, finished)
+    jobs, videos = service.store.pending_download_work(instance, finished, client=settings.get("type", "qbittorrent"))
     for digest, records in inventory.items():
         # One file request per hash, with separate probes for distinct local translations.
         probes = {}
@@ -366,7 +346,8 @@ def _completed_samples(adapter, category, torrents, budget, result):
         if len(entries) >= FILE_LIMIT:
             result["complete"] = False
         for file in entries[:FILE_LIMIT]:
-            if not isinstance(file, dict) or type(file.get("progress")) not in (int, float) or file["progress"] != 1:
+            if (not isinstance(file, dict) or type(file.get("progress")) not in (int, float)
+                    or file["progress"] != 1 or file.get("priority") == 0):
                 continue
             try:
                 filename, size = _sample_file(file)
@@ -679,13 +660,13 @@ class QbitMappingService:
 
     @capability('read', audiences=('mcp', 'chat'))
     def inspect_qbit_paths(self, instance: str, torrent_hash: str):
-        if not isinstance(torrent_hash, str) or not re.fullmatch(r"[a-fA-F0-9]{40,64}", torrent_hash):
+        if not isinstance(torrent_hash, str) or not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", torrent_hash):
             raise AgentError("invalid_arguments", msg("app_torrent_hash"))
         adapter = self.qbit(instance)
         torrent = adapter.torrent(torrent_hash.lower())
         if not torrent:
             raise AgentError("not_found", msg("app_missing_torrent"))
-        files = adapter.files(torrent_hash)
+        files = adapter.files(torrent_hash.lower())
         save = absolute(torrent["save_path"])
         candidates = []
         for name, root in self.inspect_paths()["roots"].items():
@@ -698,7 +679,7 @@ class QbitMappingService:
                 if not save.is_relative_to(remote):
                     continue
                 verified = 0
-                for file in (file for file in files[:30] if file.get("progress") == 1):
+                for file in (file for file in files[:30] if file.get("progress") == 1 and file.get("priority") != 0):
                     filename = source_relative(file["name"].replace("\\", "/"))
                     mapped = Path(*save.relative_to(remote).parts, *filename.parts).as_posix()
                     try:

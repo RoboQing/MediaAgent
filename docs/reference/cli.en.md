@@ -192,7 +192,7 @@ Subcommands include `set`.
 
 #### `mediaagent credentials set`
 
-Choose a qBittorrent instance, TMM over HTTP, Plex, TMDB, a resource service, or `model` and a backend name. Use `default` for single-instance services. Terminal input is hidden. A pipe supplies one line per field in order. Repeat `--field` for selected fields. References change only after a successful test. History supports undo.
+Choose a `downloader` instance, TMM over HTTP, `server`, TMDB, a resource service, or `model` and a backend name. Use `default` for single-instance services. Terminal input is hidden. A pipe supplies one line per field in order. Repeat `--field` for selected fields. References change only after a successful test. History supports undo.
 
 | Argument | Form | Required | Values | Default |
 | --- | --- | --- | --- | --- |
@@ -667,11 +667,12 @@ Subcommands include `add`, `adopt-download-folder`, `confirm-tmm-path`, `detect`
 
 #### `mediaagent services add`
 
-Enter credentials in the terminal, test the connection and save together. Supply public fields to `--settings` as a JSON object.
+Choose qbittorrent, transmission, deluge, plex, jellyfin or emby. Enter credentials privately and save after a successful check. Use --anonymous only with Transmission or qBittorrent. Supply public fields to `--settings` as a JSON object.
 
 | Argument | Form | Required | Values | Default |
 | --- | --- | --- | --- | --- |
-| `kind` | Positional | Yes | `qbittorrent`, `tmm`, `plex`, `tmdb`, `resource_source` |  |
+| `kind` | Positional | Yes | `qbittorrent`, `transmission`, `deluge`, `tmm`, `plex`, `jellyfin`, `emby`, `tmdb`, `resource_source` |  |
+| `--anonymous` | Flag | No |  |  |
 | `name` | Positional | Yes |  |  |
 | `--url` | Option | Yes |  |  |
 | `--settings` | Option | No |  | `{}` |
@@ -698,13 +699,13 @@ Verify the saved TMM path or supply data sources with `--movie` and `--tv`. Use 
 
 #### `mediaagent services detect`
 
-Check saved services and look for qBittorrent, TMM and Plex at default local addresses without saving.
+Check saved services and look for downloaders, TMM and media servers at default local addresses without saving.
 
 No arguments.
 
 #### `mediaagent services detect-paths`
 
-Detect the library folder seen by Plex or path mappings for `qbittorrent.INSTANCE`. Plex checks indexed paths and file sizes. Use `--apply` to save trusted, conflict-free results. Replacing a suspect mapping or changing how a path resolves with a longer prefix also needs `--replace-suspect`.
+Use `server` to detect the library folder, or `downloader.INSTANCE` to check download path mappings. The check uses indexed paths and file sizes. Use `--apply` to save trusted, conflict-free results. Replacing a suspect mapping or changing how a path resolves with a longer prefix also needs `--replace-suspect`.
 
 | Argument | Form | Required | Values | Default |
 | --- | --- | --- | --- | --- |

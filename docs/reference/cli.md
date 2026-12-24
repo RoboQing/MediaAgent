@@ -192,7 +192,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent credentials set`
 
-用于 qBittorrent 实例、HTTP 模式的 TMM、Plex、TMDB 或资源源。模型凭据使用 model 和后端名称。其他单实例名称为 default。终端隐藏输入，管道按字段顺序每行读取一个值。重复 --field 可只更换指定字段。验证通过后切换引用，历史可撤回。
+用于 downloader 实例、HTTP 模式的 TMM、媒体服务器 server、TMDB 或资源源。模型凭据使用 model 和后端名称。其他单实例名称为 default。终端隐藏输入，管道按字段顺序每行读取一个值。重复 --field 可只更换指定字段。验证通过后切换引用，历史可撤回。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
@@ -667,11 +667,12 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent services add`
 
-交互输入凭据，验证连接后一次保存。--settings 接受公开字段的 JSON 对象。
+选择下载器（qbittorrent、transmission、deluge）或媒体服务器（plex、jellyfin、emby）。交互输入凭据，通过连接验证后保存。免登录的 Transmission 或 qBittorrent 可加 --anonymous。--settings 接受公开字段的 JSON 对象。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |
-| `kind` | 位置参数 | 是 | `qbittorrent`、`tmm`、`plex`、`tmdb`、`resource_source` |  |
+| `kind` | 位置参数 | 是 | `qbittorrent`、`transmission`、`deluge`、`tmm`、`plex`、`jellyfin`、`emby`、`tmdb`、`resource_source` |  |
+| `--anonymous` | 开关 | 否 |  |  |
 | `name` | 位置参数 | 是 |  |  |
 | `--url` | 选项 | 是 |  |  |
 | `--settings` | 选项 | 否 |  | `{}` |
@@ -698,13 +699,13 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 #### `mediaagent services detect`
 
-检测已配置的服务，并在默认地址查找本地 qBittorrent、TMM 和 Plex。检测不会保存配置。
+检测已配置的服务，并在默认地址查找本地下载器、TMM 和媒体服务器。检测不会保存配置。
 
 无参数。
 
 #### `mediaagent services detect-paths`
 
-检测 plex 的媒体库根或 qbittorrent.<实例名> 的路径映射。Plex 按已收录文件的路径和大小核对媒体库根。加 --apply 保存可信且无冲突的建议。替换可疑映射，或用更长的前缀改变已有文件的解析路径，还需 --replace-suspect。
+用 server 检测媒体库目录，或用 downloader.实例名 检测路径映射。媒体服务器按已收录文件的路径和大小核对媒体库根。加 --apply 保存可信且无冲突的建议。替换可疑映射，或用更长的前缀改变已有文件的解析路径，还需 --replace-suspect。
 
 | 参数 | 形式 | 必填 | 取值 | 默认值 |
 | --- | --- | --- | --- | --- |

@@ -7,6 +7,15 @@ export const strings = {
   tmmBusy: settingsCatalog.jobExplanations.tmm_busy[0] + ' ' + settingsCatalog.jobExplanations.tmm_busy[2],
   languageNames: { auto: 'Follow browser', zh: 'Chinese', en: 'English' },
   saveLanguage: 'Save language',
+  serviceChoice: {
+    qbittorrent: 'Downloader type', plex: 'Media server type',
+    transmission: 'Enter the Transmission server or full RPC URL. Leave both username and password blank for anonymous access.',
+    deluge: 'Enter the Deluge Web URL and web password. Connect to the daemon in the web interface first.',
+    anonymous: 'Enter both username and password or leave both blank.',
+    readonly: 'Only selected files from completed downloads are synced. Adding downloads and matching categories or tags are unavailable.',
+    change: 'Changing services requires a new connection check. Previous credentials will not be reused.',
+    filters: 'Categories, tags and download-added events apply only to qBittorrent.',
+  },
   savePath: 'Save path',
   allSubtitleInputs: 'Browse all subtitles manually',
   matchingSubtitleInputs: 'Show only matching subtitles',
@@ -220,7 +229,7 @@ export const strings = {
   libraryWritable: "Library saved and writable.",
   fileFlow: "File flow",
   downloadFolder: "Download folder",
-  completedQbit: "Completed qBittorrent downloads",
+  completedQbit: "Completed downloads",
   pickDownloads: "Select the folder to organize",
   libraryRoot: "Library folder",
   noneSelected: "None selected",
@@ -870,8 +879,8 @@ Object.assign(strings, {
 export const browseReasons = {
   reachable: 'Accessible', ok: 'OK', broken: 'Broken link', changed: 'Link changed', inaccessible: 'Inaccessible',
   invalid_path: 'Invalid file path.', unsafe_path: 'Unsafe path.', invalid_arguments: 'Check your input.',
-  invalid_download_data: 'The downloader returned invalid file information.', unmapped_download: 'The qBittorrent download folder is missing from the folders to organize.',
-  qbittorrent_file_missing: 'MediaAgent could not locate the file reported by qBittorrent.',
+  invalid_download_data: 'The downloader returned invalid file information.', unmapped_download: 'The download folder is missing from the folders to organize.',
+  qbittorrent_file_missing: 'MediaAgent could not locate the file reported by the downloader.',
   size_changed: 'File size differs from the download record.', file_unavailable: 'The source file is missing or unreadable.',
   download_changed: 'The download changed or is not ready yet.', permission_denied: 'The current policy prevents this action.',
   configuration: 'Check storage or service settings.', storage_unavailable: 'Storage unavailable. Check the mounts.',
@@ -896,8 +905,8 @@ export const libraryCopy = {
   unsavedSection: 'Suggested section, not saved yet. Select “Save library” to confirm separately.',
   retrySections: 'Select “Check again” to retry.',
   pickSection: 'Select the Plex library containing this folder.',
-  sectionId: (id, locations = []) => ['Plex section ID ' + id, ...locations].join(' · '),
-  sectionLabel: name => 'Plex section ' + name,
+  sectionId: (id, locations = [], server = 'Plex') => [server + ' section ID ' + id, ...locations].join(' · '),
+  sectionLabel: (name, server = 'Plex') => server + ' section ' + name,
   removeSection: name => 'Clear section for ' + name,
   noSection: { movie: 'No movie library', tv: 'No TV library' },
   unselectedSection: 'Select',
@@ -913,10 +922,10 @@ export const libraryCopy = {
   checkPlexSections: 'Check the Plex section for each folder in Settings → Libraries',
   destination: name => `Library · ${name}`,
   defaultReference: kind => settingsCatalog.libraryMessages.defaultReference.replace('{kind}', strings[kind]),
-  plexMatch: match => {
-    const label = 'Plex · ' + match.title;
-    if (match.indexed) return label + ' (verified against indexed files) · ' + libraryCopy.sectionId(match.section);
-    if (match.verification_pending) return label + ' (manual, awaiting Plex folder information for verification)';
+  plexMatch: (match, server = 'Plex') => {
+    const label = server + ' · ' + match.title;
+    if (match.indexed) return label + ' (verified against indexed files) · ' + libraryCopy.sectionId(match.section, [], server);
+    if (match.verification_pending) return label + ' (manual, awaiting ' + server + ' folder information for verification)';
     return label + (match.manual ? ' (manual)' : ' (matched by path)');
   },
   modeHelp: { hardlink: 'Both locations share one file. Deleting the download keeps it playable. Share both folders on the same disk under a single parent folder',
@@ -1072,8 +1081,8 @@ export const settingsCopy = {
   missingInstallValue: name => 'Missing installation setting ' + name + '. Provide it and restart the service.',
   manualFolderHelp: 'Map folders manually only when the two services use different paths for them.',
   selectChatService: 'Choose a model service for chat.',
-  downloadPath: (remote, local) => `qBittorrent downloads to ${remote}. MediaAgent reads from ${local}`,
-  downloadSuggestion: (remote, local) => `qBittorrent downloads to ${remote}. Completed files match those in ${local}.`,
+  downloadPath: (remote, local, name = 'qBittorrent') => `${name} downloads to ${remote}. MediaAgent reads from ${local}`,
+  downloadSuggestion: (remote, local, name = 'qBittorrent') => `${name} downloads to ${remote}. Completed files match those in ${local}.`,
   downloadChoice: (remote, local) => remote ? `Selected ${local} for ${remote}. Not saved yet.` : `Selected ${local}. Not saved yet.`,
   uncheckedDownloadPath: 'Configured. Verification awaits a completed download.',
   unmatchedDownload: 'Downloads here will not be organized. Ignore this folder if you never use it.',
@@ -1088,7 +1097,7 @@ export const settingsCopy = {
   autoSaveAfterTest: 'Saves automatically after a successful test.',
   refreshPlex: fieldLabels['permissions.refresh_plex'],
   writeMetadata: fieldLabels['permissions.scrape_metadata'],
-  syncHelp: 'Generate a plan after each qBittorrent download. Turn this off to start manually.',
+  syncHelp: 'Generate a plan after each completed download. Turn this off to start manually.',
   followUpPermissions: 'Disabling permissions for connected services can stop tasks at the refresh or metadata step after files reach the library.',
   nextJobPolicy: 'Applies to the next task',
   adminLocked: 'Locked by the administrator.',

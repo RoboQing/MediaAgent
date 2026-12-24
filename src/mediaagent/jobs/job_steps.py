@@ -44,6 +44,8 @@ class AddedDownloadStep:
     def run(self, app, job):
         pending = job.task.added
         current = app.inspect_download(pending["instance"], pending["hash"])
+        if current and current.get("client") != pending.get("client"):
+            raise AgentError("download_changed", msg("app_download_changed"))
         if current and current["added_on"] == pending["added_on"]:
             app.store.job_files(job.id, replace(job.task, download=current,
                                                 files=tuple(map(MediaRef.from_record, current["files"]))))

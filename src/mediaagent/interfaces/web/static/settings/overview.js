@@ -1,5 +1,5 @@
 import { html } from '../vendor/htm-preact.module.js';
-import { locale, approvalChoices, connectionStatus, descriptions, label, settingsPages, settingsCopy, t } from '../strings.js';
+import { locale, approvalChoices, connectionStatus, descriptions, label, serviceName, settingsPages, settingsCopy, t } from '../strings.js';
 import { HealthList } from '../overview.js';
 import { automationDraft } from './automation-form.js';
 import { cost } from './usage.js';
@@ -18,8 +18,11 @@ export function summaries({data, status}, services, report, version, username, s
   const rows = data.settings;
   const {selected, values} = automationDraft(rows, null, {});
   const model = status.integrations.find(i => i.kind === 'model' && i.name === status.chat_backend.name);
-  const connection = (kind, name) => name + ' ' + connectionState(services, kind,
-    status.integrations.some(row => row.kind === kind));
+  const connection = (kind, fallback) => {
+    const instances = status.integrations.filter(row => row.kind === kind);
+    const names = [...new Set(instances.filter(i => i.type).map(serviceName))].join(t('listSeparator'));
+    return (names || fallback) + ' ' + connectionState(services, kind, instances.length > 0);
+  };
   const priceAvailable = model?.settings.price_key && report?.price_key === model.settings.price_key
     ? report.price_available : model?.price_available;
   const names = (rows['library.libraries']?.value || []).map(row => row.name).join(t('listSeparator'));

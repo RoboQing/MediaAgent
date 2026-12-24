@@ -31,9 +31,15 @@ from ..paths.topology import absolute, translate
 CREDENTIALS = {"qbittorrent": ("username", "password"), "tmm": ("key",), "plex": ("token",),
                "tmdb": ("token",), "resource_source": ("token",), "model": ("key",)}
 
-PUBLIC_OPTIONS = {"qbittorrent": {"mappings", "category"}, "tmm": {"visible_root"}, "plex": {"visible_root"},
+PUBLIC_OPTIONS = {"qbittorrent": {"mappings", "category", "type"}, "tmm": {"visible_root"}, "plex": {"visible_root", "type"},
                   "tmdb": set()}
 TMM_RETAINED = {"request_timeout", "pending_wait_minutes", "timeout", "executable"}
+
+
+def provider_credentials(kind, settings):
+    if kind == "qbittorrent" and settings.get("type") == "deluge":
+        return ("password",)
+    return CREDENTIALS.get(kind, ())
 
 
 def validate_storage_root(path, value, *, existing_sources=()):
@@ -263,7 +269,11 @@ def propose(store, config, effective, kind, name, settings, guard, *, assisted=F
         configured = integration_settings(effective, kind, integration)
         if kind == "tmm" and "executable" in configured:
             settings = {**settings, "executable": configured["executable"]}
-        same_endpoint = "url" not in settings or effective_endpoint(effective, key) == list(endpoint_key(settings["url"]))
+        if "type" in configured:
+            settings.setdefault("type", configured["type"])
+        same_provider = settings.get("type", kind) == configured.get("type", kind)
+        same_endpoint = same_provider and ("url" not in settings or
+                                            effective_endpoint(effective, key) == list(endpoint_key(settings["url"])))
         if same_endpoint or assisted:
             options = PUBLIC_OPTIONS[kind] | (TMM_RETAINED if kind == "tmm" else set())
             settings = {**{k: configured[k] for k in options if k in configured}, **settings}
@@ -271,14 +281,14 @@ def propose(store, config, effective, kind, name, settings, guard, *, assisted=F
             if "url_env" in configured or "url" in configured:
                 settings.pop("url", None)
                 settings.update({k: configured[k] for k in ("url", "url_env") if k in configured})
-            for field in CREDENTIALS[kind]:
+            for field in provider_credentials(kind, settings):
                 for source in ("file", "env"):
                     ref = f"{field}_{source}"
                     if configured.get(ref):
                         settings[ref] = configured[ref]
                         break
         anonymous = kind == "qbittorrent" and same_endpoint and not downloader_uses_login(configured)
-        missing = [field for field in CREDENTIALS[kind]
+        missing = [field for field in provider_credentials(kind, settings)
                    if not anonymous and not (settings.get(f"{field}_file") or settings.get(f"{field}_env"))]
         guard_change({**settings, **{f"{field}_file": "" for field in missing}})
         if missing:
@@ -309,7 +319,7 @@ def propose_rotation(store, config, kind, name, guard):
     guard(proposal_paths(kind, integration, {key: "" for key in credential_keys
                                               if key in settings or key.endswith("_file")}))
     normalize(kind, name, public, rotation=True)
-    return stage_credentials(store, effective, kind, name, integration, previous, public, CREDENTIALS[kind],
+    return stage_credentials(store, effective, kind, name, integration, previous, public, provider_credentials(kind, settings),
                              rotation=True)
 
 
@@ -371,11 +381,20 @@ def reference_bindings(values, keys):
 
 
 def check_reference_ownership(current, change, *, owned=None, bindings=None):
-    if owned is None and bindings is None and CALL_AUDIENCE.get() == "operator":
-        return
     kind = change["kind"]
     prefix = integration_path(kind, change["name"])
     previous = integration_settings(current, kind, change["name"])
+    settings = change["settings"]
+    if (kind in {"qbittorrent", "plex"} and settings
+            and previous.get("type", kind) != settings.get("type", kind)):
+        # Credentials and library IDs are scoped to a server, even at the same URL.
+        if kind == "plex" and plex_assignments(library_layout(current)):
+            raise AgentError("invalid_arguments", msg("config_switch_sections"))
+        if any(previous.get(k) and previous[k] == settings.get(k)
+               for field in CREDENTIALS[kind] for k in (field + "_file", field + "_env")):
+            raise AgentError("permission_denied", msg("config_switch_service"))
+    if owned is None and bindings is None and CALL_AUDIENCE.get() == "operator":
+        return
     for field in CREDENTIALS.get(kind, ()):
         for source in ("file", "env"):
             key = f"{field}_{source}"
@@ -396,7 +415,8 @@ def check_reference_ownership(current, change, *, owned=None, bindings=None):
 
 
 def downloader_uses_login(settings):
-    return any(settings.get(field + suffix) for field in CREDENTIALS["qbittorrent"] for suffix in ("_env", "_file"))
+    return settings.get("type") == "deluge" or any(
+        settings.get(field + suffix) for field in CREDENTIALS["qbittorrent"] for suffix in ("_env", "_file"))
 
 
 def verify(config, change, integrations, *, require_credentials=True, details=None, retained_sections=None):
@@ -410,7 +430,7 @@ def verify(config, change, integrations, *, require_credentials=True, details=No
         if result["code"] != "ok":
             raise SettingError(result["code"], display(integration_path(kind, change["name"])), result["message"])
         return result
-    for field in CREDENTIALS.get(kind, ()):
+    for field in provider_credentials(kind, settings):
         if kind == "qbittorrent" and not downloader_uses_login(settings):
             continue
         if kind == "resource_source" and not (settings.get("token_file") or settings.get("token_env")):
@@ -445,7 +465,7 @@ def verify(config, change, integrations, *, require_credentials=True, details=No
         # A previously selected section can disappear from this token's view during an unrelated edit.
         retained = retained_sections or {}
         required = {section for name, section in choices.items() if retained.get(name) != section}
-        if not plex_sections_include(sections, required):
+        if not plex_sections_include(sections, required, settings.get("type", "plex")):
             raise AgentError("configuration", msg("config_plex_libraries"),
                              details={"reason": "plex_not_found"})
         if details is not None:
@@ -596,7 +616,7 @@ def endpoint_subjects(keys):
         if path[:2] == ("intelligence", "backends") and path[-1] in {
                 "provider", "preset", "url", "url_env", "model", "model_env", "key_file", "key_env"}:
             subjects.add(f"model:{path[2]}")
-        elif path[0] in CREDENTIALS and (path[-1] in {"url", "url_env"} or (spec := lookup(path)) and spec.credential):
+        elif path[0] in CREDENTIALS and (path[-1] in {"url", "url_env", "type"} or (spec := lookup(path)) and spec.credential):
             subjects.add(f"{path[0]}:{path[1] if path[0] == 'qbittorrent' else 'default'}")
     return subjects
 
@@ -616,6 +636,9 @@ def plex_connection_stamp(data):
     except AgentError:
         fingerprint = None
     connection = [effective_endpoint(data, "plex:default"), fingerprint]
+    server_type = data.get("plex", {}).get("type", "plex")
+    if server_type != "plex":
+        connection.append(server_type)
     return hashlib.sha256(encode(connection).encode()).hexdigest()
 
 

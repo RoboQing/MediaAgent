@@ -18,7 +18,7 @@ from ..config.file_service import (CALL_AUDIENCE, HISTORY, INVALID, PLEX_PROVISI
                                    correction_sources, file_error, flattened, hardlink_storage_error, instance_guards,
                                    public_history, require_confirmation)
 from ..config.proposals import (CREDENTIALS, allocate_references, can_rollback, check_reference_ownership, effective_endpoint, endpoint_subjects,
-                                endpoints_match, integration_path, integration_settings, proposal_heads, recorded_endpoint,
+                                endpoints_match, integration_path, integration_settings, proposal_heads, provider_credentials, recorded_endpoint,
                                 resolved_endpoint, subject_hash, table_paths, validate_storage_root, verify)
 from ..config.preferences import DEFAULT_TEMPLATES, default_ignore_rules
 from ..config.settings import DOWNLOAD_DEFAULTS, default_hosts, mapping_warnings
@@ -661,9 +661,10 @@ class SettingsCapabilities:
                 row["can_rollback"] = bool(draft) and can_rollback(self, {"id": identifier, **draft}, effective, current, heads)
         return entries
 
-    @staticmethod
-    def credential_fields(kind, requested=None):
-        available = CREDENTIALS.get(kind)
+    def credential_fields(self, kind, requested=None, *, settings=None, name=None):
+        if settings is None and name and kind in CREDENTIALS:
+            settings = integration_settings(self.config.data, kind, name)
+        available = provider_credentials(kind, settings or {})
         if not available:
             raise AgentError("invalid_arguments", msg("app_credential_integration"))
         if requested is None:
@@ -771,8 +772,8 @@ class SettingsCapabilities:
             raise AgentError("invalid_arguments", msg("choose_service"))
         if kind == "resource_source" and values == {"token": ""}:
             values = {}
-        anonymous = kind in {"resource_source", "qbittorrent"} and values == {}
-        if not isinstance(values, dict) or not anonymous and set(values) != set(CREDENTIALS[kind]):
+        anonymous = kind in {"resource_source", "qbittorrent"} and values == {} and settings.get("type") != "deluge"
+        if not isinstance(values, dict) or not anonymous and set(values) != set(provider_credentials(kind, settings)):
             raise AgentError("invalid_arguments", PAGE_MESSAGES["all_credentials"])
         public = {}
         prefix = integration_path(kind, name)
@@ -809,7 +810,7 @@ class SettingsCapabilities:
             if current.get(key) != value:
                 edits[key] = value
         if values:
-            if "url" in edits and set(values) != set(CREDENTIALS[kind]):
+            if edits.keys() & {"url", "type"} and set(values) != set(provider_credentials(kind, {**current, **edits})):
                 raise AgentError("invalid_arguments", msg("new_url_credentials"))
             return self.write_credentials(kind, name, values, edits=edits, expected_revision=expected_revision)
         if edits:
@@ -886,6 +887,12 @@ class SettingsCapabilities:
             if kind not in {"tmdb", "model"} and not new_section and not (section.get("url") or section.get("url_env")):
                 raise AgentError("configuration", msg("app_http_endpoint"))
             updates = dict(new_section or edits or {})
+            if set(fields) - set(provider_credentials(kind, {**section, **updates})):
+                raise AgentError("invalid_arguments", msg("app_credential_fields"))
+            if kind == "qbittorrent" and updates.get("type") == "deluge":
+                for key in ("username_env", "username_file"):
+                    if key in section:
+                        updates[key] = None
             if model_edits is not None:
                 if "key" in values and section.get("key_env") and not section.get("key_file"):
                     raise AgentError("permission_denied", msg("environment_key"))
@@ -1047,7 +1054,7 @@ class SettingsCapabilities:
                 raise AgentError("invalid_arguments", PAGE_MESSAGES["plex_libraries"])
             if plex_review is not None and (
                     plex_review.get("endpoint") != plex_endpoint_stamp(writer.config)
-                    or "plex.url" in changes or any(isinstance(item, dict) and item.get("kind") == "plex"
+                    or "plex.url" in changes or "plex.type" in changes or any(isinstance(item, dict) and item.get("kind") == "plex"
                                                     for item in credentials or ())):
                 raise AgentError("configuration_changed", PAGE_MESSAGES["plex_connection"])
             if mapping_reviews is not None:
@@ -1058,7 +1065,7 @@ class SettingsCapabilities:
                     if (name not in writer.config.data.get("qbittorrent", {})
                             or display((*prefix, "mappings")) not in changes
                             or stamp != subject_hash(writer.config.data, f"qbittorrent:{name}")
-                            or display((*prefix, "url")) in changes
+                            or display((*prefix, "url")) in changes or display((*prefix, "type")) in changes
                             or any(isinstance(item, dict) and item.get("kind") == "qbittorrent"
                                    and item.get("name") == name for item in credentials or ())):
                         raise AgentError("configuration_changed", PAGE_MESSAGES["downloader_connection"])
@@ -1078,7 +1085,9 @@ class SettingsCapabilities:
                 owners.add((kind, name))
                 prefix = integration_path(kind, name)
                 section = integration_settings(writer.config.data, kind, name)
-                if not section and fields.keys() != set(CREDENTIALS[kind]):
+                provider = changes.get(display((*prefix, "type")), section.get("type", kind))
+                needed = set(provider_credentials(kind, {"type": provider}))
+                if fields.keys() - needed or (not section or provider != section.get("type", kind)) and fields.keys() != needed:
                     raise AgentError("invalid_arguments", PAGE_MESSAGES["all_credentials"])
                 address = display((*prefix, "url"))
                 if kind == "model" and not section:

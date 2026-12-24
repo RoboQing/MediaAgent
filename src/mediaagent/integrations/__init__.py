@@ -93,7 +93,8 @@ class Integrations(Protocol):
 
 
 PROBE_PATHS = {"harness": "/", "qbittorrent": "/api/v2/app/webapiVersion", "tmdb": "/configuration", "tmm": "/api/system",
-               "plex": "/identity", "model": "/models"}
+               "plex": "/identity", "model": "/models", "transmission": "/transmission/web/", "deluge": "/",
+               "jellyfin": "/System/Info/Public", "emby": "/System/Info/Public"}
 
 
 class BuiltinIntegrations:
@@ -114,7 +115,17 @@ class BuiltinIntegrations:
             return "configured"
         base = endpoint(settings, "https://api.themoviedb.org/3" if kind == "tmdb" else None)
         try:
-            HTTP(base, timeout=timeout).request(PROBE_PATHS[kind])
+            provider = settings.get("type", kind) if kind in {"plex", "qbittorrent"} else kind
+            if provider == "emby":
+                from .media_servers.emby import emby_base
+                base = emby_base(base)
+            probe = HTTP(base, timeout=timeout)
+            path = PROBE_PATHS[provider]
+            if provider == "transmission" and probe.url.endswith(("/transmission", "/rpc")):
+                path = "" if probe.url.endswith("/rpc") else "/web/"
+            elif provider == "deluge" and probe.url.endswith("/json"):
+                path = ""
+            probe.request(path)
         except AgentError as exc:
             if exc.code not in {"remote_error", "remote_quota"}:
                 raise
@@ -123,7 +134,12 @@ class BuiltinIntegrations:
     def downloader(self, name, settings, roots, path_space):
         from .downloaders.qbittorrent import QBittorrent
 
-        return QBittorrent(name, settings, roots, path_space)
+        provider = settings.get("type", "qbittorrent")
+        if provider == "qbittorrent":
+            return QBittorrent(name, settings, roots, path_space)
+        from .downloaders.rpc import Deluge, Transmission
+        client = {"transmission": Transmission, "deluge": Deluge}[provider]
+        return client(name, settings, roots, path_space)
 
     def metadata(self, settings, language):
         from .metadata.tmdb import TMDB
@@ -140,7 +156,12 @@ class BuiltinIntegrations:
     def media_server(self, settings, path_space, *, token=None):
         from .media_servers.plex import Plex
 
-        return Plex(settings, path_space, token=token)
+        provider = settings.get("type", "plex")
+        if provider == "plex":
+            return Plex(settings, path_space, token=token)
+        from .media_servers.emby import Emby, Jellyfin
+        client = {"emby": Emby, "jellyfin": Jellyfin}[provider]
+        return client(settings, path_space, token=token)
 
     def resources(self, settings):
         from .resources import HTTPResourceSource

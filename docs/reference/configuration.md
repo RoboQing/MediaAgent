@@ -254,10 +254,11 @@ exceptions = [{ library = "动画", type = "tv", tmdb_id = 19 }]
 
 | 键 | 说明 |
 |---|---|
-| `url` / `url_env` | Web UI 地址 |
-| `username_env` / `username_file`，`password_env` / `password_file` | 登录凭据。不设置用户名时不登录 |
+| `type` | `qbittorrent`（默认）、`transmission` 或 `deluge`。每个实例独立设置 |
+| `url` / `url_env` | 下载器 Web 地址，Transmission 支持直接填写 RPC 地址 |
+| `username_env` / `username_file`，`password_env` / `password_file` | qBittorrent 和 Transmission 可以同时省略两项以免登录。Deluge Web 只需密码 |
 | `mappings` | 路径映射列表，每项 `{ remote = "qBittorrent 报告的保存路径前缀", source = "源标识" }`。通过配置提案提交时最多 32 项 |
-| `category` | 可选。只处理该分类的种子，授权下载也提交到该分类 |
+| `category` | 可选。仅 qBittorrent 支持。只处理该分类的种子，授权下载也提交到该分类 |
 
 ## `[tmdb]`
 
@@ -291,9 +292,10 @@ HTTP 方式（推荐，TMM v5.3.5 或更高）：
 
 | 键 | 说明 |
 |---|---|
-| `url` / `url_env` | Plex 地址 |
-| `token_env` / `token_file` | Plex 令牌 |
-| `visible_root` | Plex 看到的媒体库根路径 |
+| `type` | `plex`（默认）、`jellyfin` 或 `emby`。同一时间连接一台媒体服务器 |
+| `url` / `url_env` | 媒体服务器地址 |
+| `token_env` / `token_file` | 该服务器的访问令牌或 API 密钥引用 |
+| `visible_root` | 服务器看到的媒体库根路径 |
 
 ## `[intelligence]`
 

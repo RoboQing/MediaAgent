@@ -8,7 +8,7 @@
 
 ## 先选两个目录
 
-**源目录**放待整理的文件。已经在用 qBittorrent，就选它保存下载的文件夹。也可以选一个自己放入影片的文件夹。网页上这两种来源都叫「下载目录」。
+**源目录**放待整理的文件。已经在用下载器，就选它保存视频的文件夹。也可以选一个自己放入影片的文件夹。网页上这两种来源都叫「下载目录」。
 
 **媒体库目录**放整理结果。比如，把 `沙丘.2021.mkv` 整理进「电影」库后，两个地方都能打开它。
 
@@ -46,7 +46,7 @@ media/                         媒体库目录
 
 准备一台装有 Docker Compose 的 Linux NAS 或服务器、能读写的媒体库存储和一个用于识别影片的 TMDB 读取令牌。首次网页引导还会请你连接对话模型。可用 OpenAI 兼容接口、Ollama 或 Anthropic。
 
-按需要连接服务。qBittorrent 提供下载完成信息，tinyMediaManager（TMM）补海报和影片资料，Plex 刷新媒体库并核对收录结果。只整理文件时可以先不连接这些服务。
+只整理文件时，可以先不连接其他服务。需要自动接手已完成的下载时，连接 qBittorrent、Transmission 或 Deluge。想在整理后检查影片是否出现在播放器里，选择 Plex、Jellyfin 或 Emby。tinyMediaManager（TMM）可以补海报和影片资料。[连接服务](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.md#连接下载器和媒体服务器)
 
 - [群晖和 Unraid 安装步骤](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/nas-docker.md)
 - [通用 Docker Compose 安装步骤](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md)

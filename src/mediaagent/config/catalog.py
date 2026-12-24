@@ -177,6 +177,8 @@ register("download_policy", "timeout_hours", float)
 for section in ("qbittorrent.*", "tmm", "plex"):
     # Changing the destination of live credentials goes through endpoint-aware staging.
     register(section, "url url_env", tier="verified")
+register("qbittorrent.*", "type", tier="verified")
+register("plex", "type", tier="verified")
 register("qbittorrent.*", "category")
 register("qbittorrent.*", "mappings", list)
 credentials("qbittorrent.*", "username password")

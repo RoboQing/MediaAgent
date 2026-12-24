@@ -261,10 +261,11 @@ Older `destinations` settings keep their existing paths on load. The first setti
 
 | Key | Meaning |
 |---|---|
-| `url` / `url_env` | Web UI address |
-| `username_env` / `username_file`, `password_env` / `password_file` | Login credentials. Without a username MediaAgent skips login |
+| `type` | `qbittorrent` (default), `transmission` or `deluge`. Set separately for each instance |
+| `url` / `url_env` | Web address of the client. Transmission also accepts a full RPC URL |
+| `username_env` / `username_file`, `password_env` / `password_file` | For anonymous access to qBittorrent or Transmission, omit both values. Deluge Web only uses the password |
 | `mappings` | Path mappings such as `{ remote = "/downloads", source = "nas1" }`. The remote prefix comes from qBittorrent. A settings proposal accepts up to 32 entries |
-| `category` | Optional. Process torrents only in this category and add authorized downloads to it |
+| `category` | Optional for qBittorrent only. Process torrents in this category and add authorized downloads to it |
 
 ## `[tmdb]`
 
@@ -298,9 +299,10 @@ When both `url` and `url_env` are absent, TMM runs through the command line.
 
 | Key | Meaning |
 |---|---|
-| `url` / `url_env` | Plex server URL |
-| `token_env` / `token_file` | Plex token |
-| `visible_root` | Library root as seen by Plex |
+| `type` | `plex` (default), `jellyfin` or `emby`. Choose one media server at a time |
+| `url` / `url_env` | Media server address |
+| `token_env` / `token_file` | Reference to a server token or API key |
+| `visible_root` | Library root as seen by the server |
 
 ## `[intelligence]`
 

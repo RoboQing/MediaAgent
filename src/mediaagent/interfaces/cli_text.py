@@ -4,6 +4,10 @@ from ..i18n import language
 
 
 MESSAGES = {
+    "anonymous_client": ("仅在 qBittorrent 或 Transmission 已允许免登录时使用 --anonymous。",
+                         "Use --anonymous only for qBittorrent or Transmission with anonymous access enabled."),
+    "completed_client": ("仅读取已完成的下载。请在下载器中添加任务，不支持按标签或分类筛选。",
+                         "Reads completed downloads only. Add jobs in the client. Tags and categories are unavailable."),
     "cats_help": ("查看分类和候选媒体库。用 --library 和条件试用新规则，按显示顺序匹配。",
                   "List categories and destinations. Try a rule with --library and conditions. Rules match in order."),
     "cats_try": ("试算作品时同时提供 --kind 和 --tmdb-id。", "Supply both --kind and --tmdb-id to try a title."),

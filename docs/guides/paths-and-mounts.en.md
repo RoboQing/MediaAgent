@@ -4,7 +4,7 @@
 
 ## Choose two folders
 
-Find your originals in the **source folder** on your NAS. The **library folder** holds the organized movie and TV libraries. Keep these folders separate. Use the qBittorrent save location or a folder you fill yourself as a source.
+Find your originals in the **source folder** on your NAS. The **library folder** holds the organized movie and TV libraries. Keep these folders separate. Use the download location or a folder you fill yourself as a source.
 
 For example, qBittorrent may see `/downloads/Dune.2021.mkv` where MediaAgent sees `/volume1/downloads/Dune.2021.mkv`. If they are the same file, map the two paths in **Settings → Downloaders**. Leave the file where it is.
 
@@ -14,6 +14,33 @@ For example, qBittorrent may see `/downloads/Dune.2021.mkv` where MediaAgent see
 | A title is organized but missing from Plex | [Check the library folder visible to Plex](#detect-the-plex-library-root) |
 | Plex lists a movie but can't play it | For symbolic links the playback server also needs access to the source. Check the mounts below |
 | The hard link check fails | [Mount the common parent once](../getting-started/deploy.en.md#recommended-storage-layout) |
+
+## Connect a downloader and a media server
+
+Skip the downloader if you add files yourself. Skip the media server if you prefer to run your own scans.
+
+| Service | What to prepare | What you can do |
+|---|---|---|
+| qBittorrent | Web UI address and login | Pick up completed files, filter by category and tags, submit authorized downloads |
+| Transmission | Web address, usually port 9091. Enter both username and password or choose anonymous access | Read selected files from completed downloads |
+| Deluge | Web address, usually port 8112, and Web password. Connect to the daemon in Deluge Web first | Read selected files from completed downloads |
+| Plex | Server address and token | Refresh a library and check for new videos |
+| Jellyfin or Emby | Server address, usually port 8096, and API key | Refresh a library and check for new videos |
+
+1. In **Settings → Downloaders**, give each connection its own name. Let one video finish, detect its location and check the name, size and source folder. Transmission and Deluge cannot filter by category or tag. Tasks that depend on these filters cannot proceed automatically.
+2. In **Settings → Media server and metadata**, choose one server. Under **Libraries**, match each library by type. An empty library has no path samples. Scan one existing title first.
+3. Organize one video. Check its final path and indexing result in the task. If the player lists the title but cannot open it, check that the server can read that path.
+
+Unlink the old libraries before changing servers, then enter a new key and select the matching libraries. In Docker, `localhost` points to the container itself.
+
+For the CLI, use your addresses and enter secrets at the prompt. Add `--anonymous` only if your Transmission service allows it.
+
+```sh
+mediaagent services add transmission home --url http://transmission:9091
+mediaagent services detect-paths downloader.home --folders
+mediaagent services add jellyfin default --url http://jellyfin:8096
+mediaagent services detect-paths server --sections
+```
 
 ## Basic layout
 
@@ -50,7 +77,7 @@ Review the examples, select the suggestions to fill the table and save. To enter
 
 ## Detect the Plex library root
 
-In **Settings → Libraries**, check the Plex section for each library. Then run Plex library path detection in the Plex and metadata settings or use the CLI.
+In **Settings → Libraries**, check the Plex section for each library. Then run Plex library path detection in the Media server and metadata settings or use the CLI.
 
 ```sh
 mediaagent services detect-paths plex
@@ -64,7 +91,7 @@ If multiple prefixes appear, compare the sample files with your mounts. For an e
 
 ## Verify TMM paths
 
-In **Settings → Plex and metadata**, start the scrape test on the tinyMediaManager card and review the scope in the confirmation dialog. **This test may write metadata files and artwork.** By default TMM updates all data sources for the relevant type and fills in missing metadata. Selecting a video chooses the file used to check the result. The test needs an HTTP connection and permission to scrape metadata.
+In **Settings → Media server and metadata**, start the scrape test on the tinyMediaManager card and review the scope in the confirmation dialog. **This test may write metadata files and artwork.** By default TMM updates all data sources for the relevant type and fills in missing metadata. Selecting a video chooses the file used to check the result. The test needs an HTTP connection and permission to scrape metadata.
 
 To limit updates to newly added folders, expand the advanced option for scraping only new folders. Enter the paths of TMM's movie and TV data sources and confirm them. Verification runs an actual scrape test. Once the paths are confirmed, later jobs can update by folder. To verify saved paths from the CLI, use `mediaagent services confirm-tmm-path`.
 

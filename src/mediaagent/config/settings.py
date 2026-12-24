@@ -332,8 +332,17 @@ def require_unique_mappings(mappings, key):
         raise SettingError("invalid_arguments", key, warnings[0])
 
 
+SERVICE_TYPES = {"qbittorrent": ("qbittorrent", "transmission", "deluge"),
+                 "plex": ("plex", "jellyfin", "emby")}
+
+
 def validate_public(kind, settings, section=None):
     section = section or kind
+    provider = settings.get("type", kind)
+    if kind in SERVICE_TYPES and provider not in SERVICE_TYPES[kind]:
+        raise SettingError("invalid_arguments", section + ".type", msg("config_service_type"))
+    if kind == "qbittorrent" and provider != kind and settings.get("category"):
+        raise SettingError("invalid_arguments", section + ".category", msg("config_client_category"))
     if kind == "qbittorrent":
         mappings = settings.get("mappings", [])
         if not isinstance(mappings, list) or len(mappings) > 32:
@@ -544,6 +553,12 @@ class Config:
         for name, settings in data.get("qbittorrent", {}).items():
             section = display(("qbittorrent", name))
             checked(section, validate_public, "qbittorrent", settings, section)
+            login = bool(settings.get("username_env") or settings.get("username_file"))
+            password = bool(settings.get("password_env") or settings.get("password_file"))
+            if settings.get("type") == "transmission" and login != password:
+                raise SettingError("configuration", section, msg("config_transmission_login"))
+            if settings.get("type") == "deluge" and login:
+                raise SettingError("configuration", section + ".type", msg("config_deluge_user"))
         if "tmm" in data:
             checked("tmm", validate_public, "tmm", data["tmm"])
         if "plex" in data:

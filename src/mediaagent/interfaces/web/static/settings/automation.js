@@ -49,29 +49,32 @@ function Choice({ label, value, choices, change, optional = false, emptyLabel = 
   </select></label>`;
 }
 
-function Trigger({ row, change, roots, instances }) {
+function Trigger({ row, change, roots, instances, restricted }) {
   const tags = row.tags || [];
   const events = triggerEvents();
+  const limited = restricted.includes(row.instance);
+  if (limited && row.event !== 'download_added') delete events.download_added;
   return html`<${Choice} label=${t('triggerEvent')} choices=${Object.keys(events)} labels=${events} optional emptyLabel=${t('noEvent')}
       value=${row.event} change=${v => change('event', v)} />
     <${Choice} label=${t('matchSource')} choices=${roots} value=${row.source} optional change=${v => change('source', v)} />
     <${Choice} label=${t('instance')} choices=${instances} value=${row.instance} optional change=${v => change('instance', v)} />
-    <label class="field">${t('downloadCategory')}<input value=${row.category ?? ''} onInput=${e => change('category', e.target.value || undefined)} /></label>
+    ${restricted.length > 0 && html`<small>${t('serviceChoice').filters}</small>`}
+    ${(!limited || row.category != null) && html`<label class="field">${t('downloadCategory')}<input value=${row.category ?? ''} onInput=${e => change('category', e.target.value || undefined)} /></label>
     ${!row.category && html`<label class="field">${t('ifEmptyCategory')}<select aria-label=${t('ifEmptyCategory')}
       value=${row.category === '' ? 'empty' : 'any'}
       onChange=${e => change('category', e.target.value === 'empty' ? '' : undefined)}>
-      <option value="any">${t('allCategories')}</option><option value="empty">${t('emptyCategory')}</option></select></label>`}
+      <option value="any">${t('allCategories')}</option><option value="empty">${t('emptyCategory')}</option></select></label>`}`}
     ${tags.map((tag, i) => html`<div><label class="field">${t('matchingTag')}<input value=${tag} onInput=${e =>
       change('tags', tags.map((old, n) => n === i ? e.target.value : old))} /></label>
       <button type="button" onClick=${() => change('tags', tags.filter((_, n) => n !== i))}>${t('removeTag')}</button></div>`)}
-    <button type="button" onClick=${() => change('tags', [...tags, ''])}>${t('addTag')}</button>
+    <button type="button" disabled=${limited} onClick=${() => change('tags', [...tags, ''])}>${t('addTag')}</button>
     <${Choice} label=${t('policyTitle')} choices=${['manual', 'auto']} labels=${optionLabels} value=${row.approval}
       optional change=${v => change('approval', v)} />
     <${Choice} label=${t('executionMode')} choices=${['dry_run', 'apply']} labels=${optionLabels} value=${row.execution}
       optional change=${v => change('execution', v)} />`;
 }
 
-export function AutomationList({ path, raw, edit, disabled, roots, instances }) {
+export function AutomationList({ path, raw, edit, disabled, roots, instances, restricted = [] }) {
   const field = path.slice('automation.'.length);
   const scan = field === 'scan_sources';
   const trigger = field === 'triggers';
@@ -92,7 +95,7 @@ export function AutomationList({ path, raw, edit, disabled, roots, instances }) 
   const newRow = () => trigger ? { event: 'download_completed' } : scan ? '' : { source: '', every_seconds: 3600 };
   return html`<fieldset disabled=${disabled}>
     ${rows ? html`${rows.map((row, i) => html`<fieldset class="automation-row"><legend>${title} ${i + 1}</legend>
-      ${trigger ? html`<${Trigger} row=${row} roots=${roots} instances=${instances} change=${(k, v) => change(i, k, v)} />` :
+      ${trigger ? html`<${Trigger} row=${row} roots=${roots} instances=${instances} restricted=${restricted} change=${(k, v) => change(i, k, v)} />` :
         html`<${Choice} label=${t('downloadSource')} value=${scan ? row : row.source} choices=${roots}
           change=${v => scan ? replace(i, v) : change(i, 'source', v)} />
           ${!scan && html`<label class="field">${t('scanInterval')}<input type="number" min="60" max=${366 * 86400} step="1" required

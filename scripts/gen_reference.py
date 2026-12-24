@@ -60,10 +60,10 @@ COMMAND_DESCRIPTIONS = {
     "services": "管理服务连接。",
     "services confirm-tmm-path": "验证已保存的 TMM 路径，或通过 --movie、--tv 指定数据源。--clear 恢复扫描所有数据源。",
     "services test-scrape": "测试 TMM 能否刮削已整理的视频。--item 接受媒体库相对路径。未生成资料文件（NFO）或服务不可用时以状态码 1 退出。",
-    "services detect-paths": "检测 plex 的媒体库根或 qbittorrent.<实例名> 的路径映射。Plex 按已收录文件的路径和大小核对媒体库根。加 --apply 保存可信且无冲突的建议。替换可疑映射，或用更长的前缀改变已有文件的解析路径，还需 --replace-suspect。",
-    "services detect": "检测已配置的服务，并在默认地址查找本地 qBittorrent、TMM 和 Plex。检测不会保存配置。",
+    "services detect-paths": "用 server 检测媒体库目录，或用 downloader.实例名 检测路径映射。媒体服务器按已收录文件的路径和大小核对媒体库根。加 --apply 保存可信且无冲突的建议。替换可疑映射，或用更长的前缀改变已有文件的解析路径，还需 --replace-suspect。",
+    "services detect": "检测已配置的服务，并在默认地址查找本地下载器、TMM 和媒体服务器。检测不会保存配置。",
     "services adopt-download-folder": "添加 MediaAgent 可见的待整理文件夹。加 --instance 名称 --remote 下载位置可同时保存 qBittorrent 的路径对应关系。先用 services detect-paths qbittorrent.名称 --folders 查看两个程序看到的位置。",
-    "services add": "交互输入凭据，验证连接后一次保存。--settings 接受公开字段的 JSON 对象。",
+    "services add": "选择下载器（qbittorrent、transmission、deluge）或媒体服务器（plex、jellyfin、emby）。交互输入凭据，通过连接验证后保存。免登录的 Transmission 或 qBittorrent 可加 --anonymous。--settings 接受公开字段的 JSON 对象。",
     "audit": "按时间倒序查看审计记录，使用 --limit 指定条数。记录只含操作和标识符。",
     "models": "管理模型预设、后端和连接测试。",
     "models presets": "列出预设 ID、接口、默认地址和模型列表路径。",
@@ -82,7 +82,7 @@ COMMAND_DESCRIPTIONS = {
     "config show": "按 TOML 键查看生效值、权限、锁定、重启标记和文件状态。省略键可查看全部。",
     "config set": "设置一个键。值使用 TOML 字面量，未加引号的普通单词按字符串处理。CLI 可设置 confirm 层的键，会提示该键敏感。网页修改敏感权限需在当前会话中重新验证管理员密码；凭据引用通过验证并更换凭据来修改。",
     "credentials": "私密录入现有服务的新凭据并验证连接。",
-    "credentials set": "用于 qBittorrent 实例、HTTP 模式的 TMM、Plex、TMDB 或资源源。模型凭据使用 model 和后端名称。其他单实例名称为 default。终端隐藏输入，管道按字段顺序每行读取一个值。重复 --field 可只更换指定字段。验证通过后切换引用，历史可撤回。",
+    "credentials set": "用于 downloader 实例、HTTP 模式的 TMM、媒体服务器 server、TMDB 或资源源。模型凭据使用 model 和后端名称。其他单实例名称为 default。终端隐藏输入，管道按字段顺序每行读取一个值。重复 --field 可只更换指定字段。验证通过后切换引用，历史可撤回。",
     "config unset": "从文件中删除指定的键，恢复其默认行为。",
     "config check": "校验文件，显示错误位置。配置无效时返回非零退出码。",
     "config history": "按时间倒序查看设置项、变更前后的值和记录编号。凭据只显示当时的设置状态。--limit 指定条数，--offset 跳过已读条目。",
@@ -301,14 +301,14 @@ EN_COMMANDS = {
                                  "Use `--clear` to return to scanning all data sources.",
     "services test-scrape": "Test scraping on an organized video. Use a path relative to the library folder with `--item`. "
                             "Exit status 1 indicates a missing NFO or an unavailable service.",
-    "services detect-paths": "Detect the library folder seen by Plex or path mappings for `qbittorrent.INSTANCE`. "
-                             "Plex checks indexed paths and file sizes. Use `--apply` to save trusted, conflict-free results. "
+    "services detect-paths": "Use `server` to detect the library folder, or `downloader.INSTANCE` to check download path mappings. "
+                             "The check uses indexed paths and file sizes. Use `--apply` to save trusted, conflict-free results. "
                              "Replacing a suspect mapping or changing how a path resolves with a longer prefix also needs `--replace-suspect`.",
-    "services detect": "Check saved services and look for qBittorrent, TMM and Plex at default local addresses without saving.",
+    "services detect": "Check saved services and look for downloaders, TMM and media servers at default local addresses without saving.",
     "services adopt-download-folder": "Add a source folder visible to MediaAgent. To save the matching qBittorrent path, "
                                         "include `--instance NAME --remote SAVE_PATH`. Compare both views with "
                                         "`services detect-paths qbittorrent.NAME --folders` first.",
-    "services add": "Enter credentials in the terminal, test the connection and save together. "
+    "services add": "Choose qbittorrent, transmission, deluge, plex, jellyfin or emby. Enter credentials privately and save after a successful check. Use --anonymous only with Transmission or qBittorrent. "
                     "Supply public fields to `--settings` as a JSON object.",
     "audit": "List recent audit entries, newest first. Set the count with `--limit`. Entries show actions and identifiers.",
     "models": "Manage model presets, backends and connection tests.",
@@ -332,7 +332,7 @@ EN_COMMANDS = {
     "config set": "Set one key, using a TOML literal or a plain word for a string. The CLI warns about sensitive `confirm` keys. "
                   "The web app requires recent password verification for sensitive permissions. Rotate credentials through connection tests.",
     "credentials": "Privately enter and test replacement credentials for an existing service.",
-    "credentials set": "Choose a qBittorrent instance, TMM over HTTP, Plex, TMDB, a resource service, or `model` and a backend name. "
+    "credentials set": "Choose a `downloader` instance, TMM over HTTP, `server`, TMDB, a resource service, or `model` and a backend name. "
                        "Use `default` for single-instance services. Terminal input is hidden. A pipe supplies one line per field in order. "
                        "Repeat `--field` for selected fields. References change only after a successful test. History supports undo.",
     "config unset": "Remove a key from the file and restore its default behavior.",

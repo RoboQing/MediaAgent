@@ -128,8 +128,8 @@ In this example *Inception* is already in the library, but scraping has stopped.
 2. For symbolic links, check that TMM and Plex can follow the links to the original videos. If only some titles lack metadata, check their matches individually in TMM.
 3. After fixing the issue, retry (`mediaagent jobs resume JOB_ID`). To refresh and verify Plex first, skip scraping and continue (`mediaagent jobs skip-scrape JOB_ID`). The job records that scraping was skipped.
 
-- `tmm_pending` means TMM is busy or the request was just submitted. MediaAgent checks again automatically. The default timeout is 10 minutes. Change the maximum wait in minutes under **Settings → Plex and metadata**.
-- For `scrape_failed` or `scrape_unresolved`, try the scrape test under **Settings → Plex and metadata**. Review its scan scope and file writes before confirming. If a folder already contains metadata, the test can skip it and keep the existing files.
+- `tmm_pending` means TMM is busy or the request was just submitted. MediaAgent checks again automatically. The default timeout is 10 minutes. Change the maximum wait in minutes under **Settings → Media server and metadata**.
+- For `scrape_failed` or `scrape_unresolved`, try the scrape test under **Settings → Media server and metadata**. Review its scan scope and file writes before confirming. If a folder already contains metadata, the test can skip it and keep the existing files.
 - The `metadata_language` warning indicates a mismatch between the scraped title and `language` under `[library]`. Adjust the scraping language in TMM.
 - `plex_pending` means Plex has yet to index all paths. MediaAgent retries automatically. If the job says a step remains, automatic verification has paused. Check Plex section IDs and paths under **Settings → Libraries**. Confirm the suggestions and save. Check whether Plex can read linked source files, then verify again from the job. In the configuration file, check `visible_root` under `[plex]` and the target library's `plex_section`. [Paths and mounts](paths-and-mounts.en.md)
 

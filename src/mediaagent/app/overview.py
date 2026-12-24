@@ -28,7 +28,7 @@ from ..intelligence import MODEL_PRESETS, list_models
 from ..library.files import media_files
 from ..paths.topology import absolute
 from .chat import resolve_chat_backend
-from .configuration import guide_download_status, guide_versions, integration_instances
+from .configuration import guide_download_status, guide_versions, integration_instances, service_details
 from .explanations import TASK_MESSAGES, field_location
 from .settings import verification_stamp, verified_key
 
@@ -535,6 +535,9 @@ class OverviewService:
         else:
             result += self._run_probes(probe, configured)
         for entry in result:
+            if entry["name"] and entry["kind"] in {"plex", "qbittorrent"}:
+                settings = integration_instances(self.config, entry["kind"])[entry["name"]]
+                entry.update(service_details(entry["kind"], settings))
             if entry["kind"] == "model" and entry["name"] and entry["status"] in {"configured", "reachable"}:
                 if self.store.recall(verified_key("model", entry["name"])) == verification_stamp(self.config, "model", entry["name"]):
                     entry["verified"] = True

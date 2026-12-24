@@ -1,5 +1,5 @@
 import { createContext, html, useCallback, useContext, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
-import { locale, guideSteps, approvalMode, healthMessages, label, libraryCopy, plain, settingsPages, t } from './strings.js';
+import { locale, guideSteps, approvalMode, healthMessages, label, libraryCopy, serviceName, serverText, plain, settingsPages, t } from './strings.js';
 import { errorText, invoke } from './api.js';
 import { Icon, Notice, reveal, settingsHref } from './ui.js';
 import { useLoad } from './settings/fields.js';
@@ -156,7 +156,7 @@ function WorkPanels({ changed }) {
 
 export function Workbench({ onVersionChange, overview, changed, file, banner, dismiss, completedSync }) {
   const [action, setAction] = useState(null);
-  const connected = overview?.integrations.some(entry => entry.kind === 'plex' && entry.status === 'reachable');
+  const connected = overview?.integrations.find(entry => entry.kind === 'plex' && entry.status === 'reachable');
   const plex = useLoad(signal => connected ? invoke('list_plex_sections', {}, signal) : Promise.resolve(null), [overview]);
   const catalog = connected && plex.value;
   const pendingTypes = new Set(Object.values(catalog?.candidates || {}).map(ids =>
@@ -186,7 +186,7 @@ export function Workbench({ onVersionChange, overview, changed, file, banner, di
   <${ListMonitor} onVersionChange=${onVersionChange}><${WorkPanels} changed=${changed} /></${ListMonitor}>
   <${HealthList} home />
   ${[...pendingTypes].map(kind => html`<aside class="panel">
-    <a href="#/settings/storage?field=library.libraries">${libraryCopy.sectionNotice[kind]}</a></aside>`)}`;
+    <a href="#/settings/storage?field=library.libraries">${serverText(libraryCopy.sectionNotice[kind], serviceName(connected))}</a></aside>`)}`;
 }
 
 function fileError(error) {

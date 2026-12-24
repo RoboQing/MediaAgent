@@ -6,7 +6,7 @@ import { needsSetup, initializeGuide, HealthProvider, Workbench } from './overvi
 import { SettingsPage } from './settings/pages.js';
 import { mappingInstance } from './settings/fields.js';
 import { SetupPage } from './settings/guide.js';
-import { connectionStatus, label, locale, pageTitle, plain, settingsNav, settingsPages, t } from './strings.js';
+import { connectionStatus, label, locale, pageTitle, plain, serviceName, settingsNav, settingsPages, t } from './strings.js';
 import { Browse, browseRoute } from './browse/index.js';
 import { WorkHistory } from './work-history.js';
 import { ProposalReview } from './proposal-review.js';
@@ -93,7 +93,7 @@ function ShellFrame({ section, title, workbench, status, entries = [], account, 
           .map(entry => {
             const {kind, name} = entry;
             const status = connectionStatus(entry);
-            const service = label('kind', kind);
+            const service = entry.type ? serviceName(entry) : label('kind', kind);
             const caption = [service, name, account ? label('connection', status) : t('signedOutAccount')].filter(Boolean).join(' · ');
             return html`<li key=${JSON.stringify([kind, name])} title=${caption} aria-label=${caption}>
               <i data-kind=${kind} data-status=${status}></i><span>${service}</span></li>`;

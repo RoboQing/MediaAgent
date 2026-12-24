@@ -108,8 +108,9 @@ def _layout(data):
 def library_layout(data):
     layout = _layout(data)
     legacy = data.get("plex", {}).get("sections", {})
+    server_type = data.get("plex", {}).get("type", "plex")
     if not isinstance(legacy, dict) or legacy.keys() - TYPES.keys() or any(
-            type(value) is not int or value < 1 for value in legacy.values()):
+            not valid_section_id(str(value), server_type) for value in legacy.values()):
         raise SettingError("configuration", "plex.sections", LIBRARY_MESSAGES["section"])
     rows = []
     for row in layout["libraries"]:
@@ -167,12 +168,12 @@ def plex_assignments(layout):
             if "plex_section" in row}
 
 
-def plex_sections_include(sections, required):
+def plex_sections_include(sections, required, server_type=None):
     """Validate full (type, ID) identities independently of the bounded display catalog."""
     if not isinstance(sections, (set, frozenset)) or not required <= sections:
         return False
     if any(not isinstance(row, tuple) or len(row) != 2 or not isinstance(row[0], str)
-           or not valid_section_id(row[1]) for row in sections):
+           or not valid_section_id(row[1], server_type) for row in sections):
         return False
     return len({key for _, key in sections}) == len(sections)
 

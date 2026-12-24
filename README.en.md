@@ -8,7 +8,7 @@ Keep seeding a download and find the same film by title on your TV. MediaAgent i
 
 ## Choose two folders
 
-The **source folder** holds the original files. Choose the folder qBittorrent saves to, or a folder you fill yourself. You can add either kind under download folders in the web app.
+The **source folder** holds the original files. Choose the folder your downloader saves to, or a folder you fill yourself. You can add either kind under download folders in the web app.
 
 The **library folder** holds your organized files. For example, after you organize `Dune.2021.mkv`, both paths open the same video.
 
@@ -46,7 +46,7 @@ MediaAgent starts with filenames and checks titles and episodes against TMDB. Wh
 
 Use a Linux NAS or server with Docker Compose, writable library storage and a TMDB read token. The web setup guide also asks you to connect a chat model via an OpenAI-compatible API, Ollama or Anthropic.
 
-Optional connections include qBittorrent for completed downloads, tinyMediaManager (TMM) for metadata and posters, and Plex for refresh and indexing checks. You can organize files without these integrations.
+All connections are optional. Use qBittorrent, Transmission or Deluge to pick up completed downloads. Connect Plex, Jellyfin or Emby to refresh a library and check that new videos appear. tinyMediaManager (TMM) can add metadata and posters. [Connect your services](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/paths-and-mounts.en.md#connect-a-downloader-and-a-media-server)
 
 - [Synology and Unraid](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/nas-docker.en.md)
 - [Docker Compose deployment](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.en.md)

@@ -1,4 +1,4 @@
-"""Match Plex sections and indexed files to local media libraries."""
+"""Match media server libraries and indexed files to local folders."""
 
 import errno
 import hashlib
@@ -17,7 +17,7 @@ from ..config.libraries import PLEX_TYPES, default_sections
 from ..config.proposals import effective_endpoint, plex_connection_stamp
 from ..domain import valid_section_id
 from ..integrations.http import REQUEST_DEADLINE, contains_secret, secret
-from ..integrations.media_servers.plex import SECTION_TYPES
+from ..integrations.media_servers import SECTION_TYPES
 from ..paths.directories import open_directory
 from ..paths.topology import absolute, remote_key
 from ..store.store import Store, encode
@@ -222,6 +222,8 @@ PLEX_RECHECK_LIMIT = 3
 
 
 def legacy_plex_endpoint_stamp(config):
+    if config.data.get("plex", {}).get("type", "plex") != "plex":
+        return None
     return hashlib.sha256(encode(effective_endpoint(config.data, "plex:default")).encode()).hexdigest()
 
 
@@ -501,7 +503,7 @@ class PlexPathService:
                         for scope, stamp, _ in recall(PLEX_LIBRARY_OMITTED)})
         # Older releases remembered the choice to skip a section for this server URL.
         valid_stamps = (endpoint, legacy_plex_endpoint_stamp(self.config))
-        omitted = {name: None for name, stamp in records.items() if stamp in valid_stamps}
+        omitted = {name: None for name, stamp in records.items() if stamp and stamp in valid_stamps}
         proofs = {scope.removeprefix(PLEX_INDEX_MATCH): proof for scope, proof, _ in recall(PLEX_INDEX_MATCH)}
         return omitted, proofs
 
@@ -516,11 +518,12 @@ class PlexPathService:
         resolution, owners = library_sections(self, catalog, endpoint)
         return {**catalog, **resolution}, owners
 
-    def preview_plex_sections(self, url, token):
+    def preview_plex_sections(self, url, token, type="plex"):
         require_confirmation()
-        if not isinstance(url, str) or not isinstance(token, str) or not 0 < len(token.encode()) <= 8192:
+        if (type not in ("plex", "jellyfin", "emby") or not isinstance(url, str)
+                or not isinstance(token, str) or not 0 < len(token.encode()) <= 8192):
             raise AgentError("invalid_arguments", msg("plex_credentials"))
-        adapter = self.integrations.media_server({"url": url}, self.config.path_space, token=token)
+        adapter = self.integrations.media_server({"url": url, "type": type}, self.config.path_space, token=token)
         return self._plex_sections(adapter)
 
     @staticmethod
@@ -535,7 +538,7 @@ class PlexPathService:
 
     @capability('read', audiences=('mcp', 'chat'))
     def detect_plex_paths(self, sections: dict | None = None, endpoint: str | None = None):
-        """Check indexed Plex files or suggest a provisional root from empty section folders."""
+        """Check indexed videos or suggest a provisional root from empty library folders."""
         settings = self.config.data.get("plex")
         if not settings:
             raise AgentError("not_found", msg("connect_plex"))

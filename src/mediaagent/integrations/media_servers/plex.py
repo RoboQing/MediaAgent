@@ -8,11 +8,9 @@ from ...errors import AgentError, settings_catalog
 from ...domain import VIDEO, valid_section_id
 from ...paths.pathspace import PathSpace
 from ...paths.topology import absolute
+from . import MAX_PAGES, SECTION_TYPES, library_catalog, matching_targets, verification_targets
 from .. import IndexedFiles
 from ..http import HTTP, contains_secret, endpoint, secret
-
-
-SECTION_TYPES = {"movie", "show", "artist", "photo"}
 
 
 class Plex:
@@ -24,7 +22,7 @@ class Plex:
 
     @staticmethod
     def section(value):
-        if not valid_section_id(value):
+        if not valid_section_id(value, "plex"):
             raise AgentError("configuration", settings_catalog()["libraryMessages"]["section"])
         return value
 
@@ -33,7 +31,8 @@ class Plex:
 
     def _section_identity(self, entry):
         kind, key = entry.get("type"), entry.get("key")
-        if kind in SECTION_TYPES and valid_section_id(key) and not self._contains_token(kind) and not self._contains_token(key):
+        if (kind in SECTION_TYPES and valid_section_id(key, "plex")
+                and not self._contains_token(kind) and not self._contains_token(key)):
             return kind, key
         return None
 
@@ -45,45 +44,18 @@ class Plex:
             return {identity for entry in root.iterfind("Directory") if (identity := self._section_identity(entry))}
         rows = []
         complete = True
-        limited = False
-        rejected_location = False
         for entry in root.iterfind("Directory"):
             identity = self._section_identity(entry)
             if identity is None:
                 complete = False
                 continue
-            kind, key = identity
-            nodes = list(islice(entry.iterfind("Location"), 33))
-            limited |= len(nodes) > 32
-            raw_title = entry.get("title", "")
-            title = "".join(c for c in raw_title[:160] if c.isprintable())
-            if self._contains_token(raw_title) or self._contains_token(title):
-                title = ""
-            locations = []
-            for node in nodes[:32]:
-                raw = node.get("path", "")
-                if self._contains_token(raw):
-                    rejected_location = True
-                    continue
-                try:
-                    path = str(absolute(raw))
-                except AgentError:
-                    complete = False
-                    continue
-                if self._contains_token(path):
-                    rejected_location = True
-                    continue
-                locations.append(path)
-            rows.append({"id": key, "type": kind, "title": title, "locations": locations})
+            paths = [node.get("path", "") for node in islice(entry.iterfind("Location"), 33)]
+            rows.append((*identity, entry.get("title", ""), paths))
         total = root.get("totalSize")
         if total is not None and (not total.isascii() or not total.isdigit() or len(total) > 12
                                   or int(total) > len(root.findall("Directory"))):
             complete = False
-        if rejected_location:
-            return {"sections": rows, "complete": False, "reason": "sensitive_location"}
-        if limited:
-            return {"sections": rows, "complete": False, "reason": "limit"}
-        return {"sections": rows, "complete": complete}
+        return library_catalog(rows, self._contains_token, complete=complete)
 
     @staticmethod
     def container(payload):
@@ -95,17 +67,22 @@ class Plex:
             raise AgentError("remote_error", msg("plex_libraries_invalid"))
         return root
 
-    def _index_pages(self, kind, section):
+    def _index_pages(self, kind, section, *, verify=False):
         offset = 0
-        for _ in range(2):
+        query = {"type": 1 if kind == "movie" else 4}
+        if verify:
+            query["includeGuids"] = 1
+        for _ in range(MAX_PAGES if verify else 2):
             headers = {**self.headers, "X-Plex-Container-Start": str(offset), "X-Plex-Container-Size": "100"}
             root = self.container(self.http.request(f"/library/sections/{section}/all",
-                                  headers=headers, query={"type": 1 if kind == "movie" else 4}))
+                                  headers=headers, query=query))
             videos = list(islice(root.iterfind("Video"), 101))
             total = root.get("totalSize")
             if total is not None and (not total.isascii() or not total.isdigit() or len(total) > 12):
                 raise AgentError("remote_error", msg("plex_paging"))
             if len(videos) > 100:
+                if verify:
+                    raise AgentError("remote_error", msg("plex_paging"))
                 yield videos[:100], False
                 return
             offset += len(videos)
@@ -115,6 +92,8 @@ class Plex:
             yield videos, last
             if last:
                 return
+        if verify:
+            raise AgentError("remote_error", msg("plex_paging"))
 
     def indexed_files(self, kind, section):
         """Read at most 200 parts per section, including multipart videos."""
@@ -155,34 +134,11 @@ class Plex:
     def verify(self, section, items, library, *, locations=None, folder=None):
         if locations is not None and not locations:
             return sorted(item["target"] for item in items if Path(item["target"]).suffix.lower() in VIDEO)
-        roots = [absolute(location) for location in locations or ()]
-        grid = {"movie": {}, "tv": {}}
-        for item in items:
-            target = Path(item["target"])
-            if target.suffix.lower() not in VIDEO:
-                continue
-            if locations is None:
-                paths = {self.path_space.library_path("plex", library, item["target"], self.visible_root)}
-            else:
-                # Index the full relative target in the path syntax of each remote mount.
-                paths = {type(root)(*target.parts) for root in roots}
-                item = {**item, "plex_expected_bytes": item["fingerprint"][2]}
-            for path in paths:
-                grid[item.get("type", "movie")].setdefault(path, []).append(item)
         remaining = []
-        for kind, candidates in grid.items():
-            wanted = {item["target"] for group in candidates.values() for item in group}
-            offset = 0
+        for kind, candidates, roots, wanted in verification_targets(self, items, library, locations):
             shows = {}
             found = {}
-            while wanted:
-                args = {"includeGuids": 1, "type": 1 if kind == "movie" else 4}
-                headers = {**self.headers, "X-Plex-Container-Start": str(offset),
-                           "X-Plex-Container-Size": "100"}
-                payload = self.http.request(f"/library/sections/{self.section(section)}/all",
-                                            headers=headers, query=args)
-                root = ElementTree.fromstring(payload)
-                rows = root.findall("Video")
+            for rows, last in self._index_pages(kind, self.section(section), verify=True):
                 for video in rows:
                     for part in video.findall("./Media/Part"):
                         value = part.get("file")
@@ -192,17 +148,7 @@ class Plex:
                             path = absolute(value)
                         except AgentError:
                             continue
-                        if locations is None:
-                            matches = candidates.get(path, ())
-                        elif any(path.is_relative_to(root) for root in roots):
-                            matches = [item for parent in path.parents
-                                       for item in candidates.get(path.relative_to(parent), ())]
-                        else:
-                            continue
-                        for item in matches:
-                            if ("plex_expected_bytes" in item
-                                    and part.get("size") != str(item["plex_expected_bytes"])):
-                                continue
+                        for item in matching_targets(candidates, roots, path, part.get("size")):
                             if kind == "movie":
                                 guids = {guid.get("id") for guid in video.findall("Guid")}
                             else:
@@ -215,7 +161,7 @@ class Plex:
                                     continue
                                 key = video.get("grandparentRatingKey", "")
                                 if key.isascii() and key.isdigit() and key not in shows:
-                                    detail = ElementTree.fromstring(self.http.request(
+                                    detail = self.container(self.http.request(
                                         f"/library/metadata/{key}", headers=self.headers, query={"includeGuids": 1}))
                                     shows[key] = {g.get("id") for g in detail.findall(".//Guid")}
                                 guids = shows.get(key, set())
@@ -226,9 +172,7 @@ class Plex:
                                     if not set(item["episodes"]) <= found[path, item["target"]]:
                                         continue
                                 wanted.discard(item["target"])
-                offset += len(rows)
-                total = root.get("totalSize")
-                if not rows or (offset >= int(total) if total is not None else len(rows) < 100):
+                if not wanted or last:
                     break
             remaining.extend(sorted(wanted))
         return remaining

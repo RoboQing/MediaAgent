@@ -14,7 +14,7 @@ The web app follows your browser and the CLI follows its environment. Use **Sett
 
 | Folder | Example | Where to select it |
 |---|---|---|
-| Source folder with the originals | `/volume1/downloads` | Add a download folder in the library settings. For qBittorrent, choose the folder holding the videos |
+| Source folder with the originals | `/volume1/downloads` | Add a download folder in the library settings. For a downloader, choose the folder holding the videos |
 | Library folder with the results | `/volume1/media` | Pick the parent folder during setup, then select its subfolders. You can add libraries in settings later |
 
 The folders can share a drive. Keep them separate so a later scan cannot pick up the organized files as new downloads. [Recommended storage layout](getting-started/deploy.en.md#recommended-storage-layout)
@@ -29,7 +29,7 @@ Each library holds movies or TV shows. Choose one default for each type. If you 
 
 If TV is the default, new series normally go there. Select Anime as an alternative destination in a job to route a show there. The name alone does not classify a series.
 
-MediaAgent can ask **Plex** to refresh and check that files appear. Use the library scan in Emby or Jellyfin. Playback depends on which paths each service can see. [Check paths](guides/paths-and-mounts.en.md)
+Connect one **Plex, Jellyfin or Emby** server. Match movie libraries to movies and TV libraries to shows so MediaAgent can refresh them and check that new videos appear. [Check paths](guides/paths-and-mounts.en.md)
 
 ## Choose how much to automate
 

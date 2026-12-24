@@ -658,11 +658,11 @@ class LibraryService:
 
     def _indexed_section_matches(self, section, kind, folder, items, owners):
         # The local journal already checked each target, including links back into a download directory.
-        # Match complete relative paths and byte sizes, then check the media identities in Plex.
+        # Match complete relative paths and byte sizes, then check the media identities on the server.
         wanted = {item["target"]: item["fingerprint"][2] for item in items if Path(item["target"]).suffix.lower() in VIDEO}
         if not wanted:
             return SectionProbe([], set(), False)
-        videos = [{**item, "plex_expected_bytes": wanted[item["target"]]} for item in items if item["target"] in wanted]
+        videos = [{**item, "expected_bytes": wanted[item["target"]]} for item in items if item["target"] in wanted]
         if plex_mapped(self.config):
             # The adapter projects each actual file, including nested mounts. Never infer a replacement root.
             missing = self._verify_section(section["id"], videos, None)

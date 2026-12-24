@@ -12,6 +12,7 @@ export const privateFields = { model: ['key'], qbittorrent: ['username', 'passwo
 export function credentialTargetKeys(kind, name) {
   const prefix = kind === 'model' ? 'intelligence.backends.' + segment(name) : servicePrefix(kind, name);
   const destination = kind === 'model' ? ['url', 'url_env', 'type', 'provider', 'preset'] : ['url', 'url_env'];
+  if (kind === 'qbittorrent' || kind === 'plex') destination.push('type');
   const references = privateFields[kind].flatMap(field => [field + '_env', field + '_file']);
   return [...destination, ...references].map(field => prefix + '.' + field);
 }

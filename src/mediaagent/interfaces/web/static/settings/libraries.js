@@ -1,7 +1,7 @@
 import { DraftReview, changedValues, equalValue, useDraftBase } from './draft-base.js';
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
-import { fieldLabels, libraryCopy, settingExamples, settingsCopy, t } from '../strings.js';
+import { fieldLabels, libraryCopy, mediaServer, serverText, settingExamples, settingsCopy, t } from '../strings.js';
 import { Notice, TmdbLink } from '../ui.js';
 import { SectionChoice } from './services.js';
 import { Language } from './language.js';
@@ -50,6 +50,7 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
   const mode = draft?.['library.link_mode'] ?? saved('link_mode');
   const scan = useLoad(signal => path ? invoke('inspect_library_folders', { path, language: lang }, signal) : Promise.resolve(null), [path, guideStep && lang, version]);
   const report = scan.value?.path === path ? scan.value : null;
+  const server = mediaServer(data.settings);
   const connected = Boolean(data.settings['plex.url']?.value || data.settings['plex.url_env']?.value);
   const plex = useLoad(signal => connected && !guideStep ? invoke('list_plex_sections', {}, signal) : Promise.resolve(null), [version, connected]);
   const feasibility = useLoad(signal => path ? invoke('inspect_library_folders', { path, links_only:true }, signal) : Promise.resolve(null),
@@ -237,14 +238,14 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
           <label class="field">${t('browseName')}<input aria-label=${t('browseName') + ' ' + row.folder} value=${row.name} onInput=${e => updateRow(i, { name: e.target.value })} /></label>` :
           html`<header><strong>${row.name}</strong> <small>${kinds[row.type]} ${defaults[row.type] === row.name ? t('defaultLibrary') : ''}</small></header>`}
         <code>${row.folder}/</code> <small>${count ? t('detectedTitles')(count[row.type], row.type) + (report.partial_counts.includes(row.folder) ? ' · ' + t('partialLibraryCount') : '') : report?.truncated ? t('countPending') : t('newDirectory')}</small>
-        ${!guideStep && html`<p>${match?.section ? libraryCopy.plexMatch(match) : !connected ? t('plexDisconnected') : moving ? t('plexRecheckFolder') : t('plexCheckMatch')}</p>
-          ${connected && !moving && !match?.indexed && html`<${SectionChoice} row=${row}
+        ${!guideStep && html`<p>${match?.section ? libraryCopy.plexMatch(match, server) : serverText(!connected ? t('plexDisconnected') : moving ? t('plexRecheckFolder') : t('plexCheckMatch'), server)}</p>
+          ${connected && !moving && !match?.indexed && html`<${SectionChoice} server=${server} row=${row}
             manualEntry catalog=${catalog} value=${value} hint=${suggested && libraryCopy.unsavedSection}
             locked=${sectionsLocked} onChange=${value => {
               draftEndpoint.current ??= catalog.endpoint;
               updateRow(i, { plex_section: value || null });
             }} />`}
-          ${(match?.mismatch || !moving && !match && plex.value?.sections.some(s => s.id === String(row.plex_section) && s.type !== (row.type === 'movie' ? 'movie' : 'show'))) && html`<p>${t('plexTypeMismatch')}</p>`}
+          ${(match?.mismatch || !moving && !match && plex.value?.sections.some(s => s.id === String(row.plex_section) && s.type !== (row.type === 'movie' ? 'movie' : 'show'))) && html`<p>${serverText(t('plexTypeMismatch'), server)}</p>`}
           ${rules.map((rule, n) => rule.library === row.name && html`<p>${t('exceptionLabel')} ${rule.source}${rule.source && rule.tmdb_id && ' · '}
             ${rule.tmdb_id ? html`<${TmdbLink} kind=${rule.type || row.type} id=${rule.tmdb_id} />` : !rule.source && kinds[row.type]}
             <button type="button" onClick=${() => change({ 'library.exceptions': rules.filter((_, j) => j !== n) })}>${t('removeException')}</button></p>`)}

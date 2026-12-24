@@ -1,13 +1,13 @@
 import { useDraftBase } from './draft-base.js';
-import { t, fieldLabels, healthMessages, libraryCopy, metadataFile, metadataText, sectionOptions, settingsCopy, tmmSourceCopy } from '../strings.js';
+import { t, fieldLabels, healthMessages, libraryCopy, metadataFile, metadataText, mediaServer, serverText, sectionOptions, settingsCopy, tmmSourceCopy } from '../strings.js';
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { Notice, reveal } from '../ui.js';
 import { invoke, request } from '../api.js';
 import { useContribution } from './page-draft.js';
 import { Feedback, lockReason, useAction, useLoad } from './fields.js';
 
-export function MappingTable({ rows, roots, edit, disabled }) {
-  const remoteLabel = t('qbitRemote');
+export function MappingTable({ rows, roots, edit, disabled, service = 'qBittorrent' }) {
+  const remoteLabel = t('qbitRemote').replace('qBittorrent', service);
   const sourceLabel = t('agentSource');
   const change = (index, field, value) => edit(rows.map((row, i) =>
     index === i ? { ...row, [field]: value } : row));
@@ -121,7 +121,7 @@ export function useFolderView(setting) {
   return view;
 }
 
-export function DownloadLocations({ report, retry, action, choices }) {
+export function DownloadLocations({ report, retry, action, choices, service }) {
   const locations = healthMessages.locations;
   // Keep the keyed editor and its review baseline if a location drops out of a check.
   const missing = new Map(choices);
@@ -135,8 +135,8 @@ export function DownloadLocations({ report, retry, action, choices }) {
     ${folders.map(({ folder, assessment }, index) => {
       if (folder.hidden) return html`<p key=${index}>${locations.hidden}</p>`;
       return html`<div key=${assessment.location_id}>
-        <p class="instance">${folder.adopted ? settingsCopy.downloadPath(folder.remote, folder.local) :
-          folder.matched ? settingsCopy.downloadSuggestion(folder.remote, folder.local) : folder.remote}</p>
+        <p class="instance">${folder.adopted ? settingsCopy.downloadPath(folder.remote, folder.local, service) :
+          folder.matched ? settingsCopy.downloadSuggestion(folder.remote, folder.local, service) : folder.remote}</p>
         <p>${assessment.message}</p>
         ${assessment.state === 'unknown' && !folder.local && html`<small>${locations.optional}</small>`}
         ${(folder.adopted || folder.matched) && html`<small>${folder.adopted ? locations.adopted : locations.suggestion}</small>`}
@@ -287,27 +287,28 @@ export function MappingEditor({ mapping, rows, edit, syncRows, disabled, needsRe
         html`<li>${item.remote} → ${item.source}${item.subfolder && '/' + item.subfolder}</li>`)}</ul>` : html`<p>${settingsCopy.noSavedMappings}</p>`}
       <button type="button" disabled=${disabled || pending} onClick=${() => finishReview(false)}>${settingsCopy.keepReviewedDraft}</button>
       <button type="button" disabled=${disabled || pending} onClick=${() => finishReview(true)}>${settingsCopy.useCurrentSettings}</button>`}
-    <${MappingTable} rows=${rows} roots=${mapping.roots} edit=${edit} disabled=${disabled} />`;
+    <${MappingTable} service=${mapping.service} rows=${rows} roots=${mapping.roots} edit=${edit} disabled=${disabled} />`;
 }
 
-export function SectionChoice({ row, catalog, value, locked, onChange, hint, manualEntry }) {
-  const caption = libraryCopy.sectionLabel(row.name);
+export function SectionChoice({ row, server, catalog, value, locked, onChange, hint, manualEntry }) {
+  const caption = libraryCopy.sectionLabel(row.name, server);
+  const numeric = server !== 'Jellyfin';
   const change = e => onChange(e.target.value);
   if (manualEntry && catalog && !catalog.complete) return html`<label class="field">${caption}
-    <input type="text" inputmode="numeric" pattern="[1-9][0-9]{0,17}" aria-label=${caption} disabled=${locked}
+    <input type="text" inputmode=${numeric ? 'numeric' : 'text'} pattern=${numeric ? '[1-9][0-9]{0,17}' : undefined} aria-label=${caption} disabled=${locked}
       value=${value} onInput=${change} /></label>`;
   const kind = row.type === 'movie' ? 'movie' : 'show';
   const options = catalog?.sections.filter(s => s.type === kind) || [];
-  const labels = sectionOptions(options);
+  const labels = sectionOptions(options, server);
   const selected = options.find(s => s.id === value);
-  return html`${!value && catalog?.candidates?.[row.name]?.length > 1 && html`<p>${libraryCopy.pickSection}</p>`}
+  return html`${!value && catalog?.candidates?.[row.name]?.length > 1 && html`<p>${serverText(libraryCopy.pickSection, server)}</p>`}
     <label class="field">${caption}
       <select aria-label=${caption} value=${value} disabled=${locked || !catalog} onChange=${change}>
         <option value="">${!catalog || options.length ? libraryCopy.unselectedSection : libraryCopy.noSection[row.type]}</option>
         ${value && !selected && html`<option value=${value}>${libraryCopy.unavailableSection} · ${value}</option>`}
         ${options.map((s, i) => html`<option value=${s.id} title=${s.locations.join(' · ')}>${labels[i]}</option>`)}
       </select>
-      ${value && html`<small>${libraryCopy.sectionId(value, selected?.locations)}</small>`}
+      ${value && html`<small>${libraryCopy.sectionId(value, selected?.locations, server)}</small>`}
       ${hint && html`<small>${hint}</small>`}
     </label>`;
 }
@@ -330,7 +331,7 @@ export function PlexPathReview({ data, provisional, suggestion, accepted, onAcce
   }, () => selectDetected(null), false, null, 'plex');
   const pair = provisional || suggestion;
   if (!pair) return null;
-  return html`<p ref=${accepted ? reveal : undefined}>${provisional || accepted ? (provisional ? libraryCopy.pathAccepted : data.batch ? libraryCopy.pathSelected : libraryCopy.pathSaving) : libraryCopy.pathProposed} <code>${pair.visible_root}</code> ${t('mediaagentSees')} <code>${pair.library}</code>${provisional?.warning || provisional?.note ? '' : t('autoRecheck')}</p>
+  return html`<p ref=${accepted ? reveal : undefined}>${serverText(provisional || accepted ? (provisional ? libraryCopy.pathAccepted : data.batch ? libraryCopy.pathSelected : libraryCopy.pathSaving) : libraryCopy.pathProposed, mediaServer(data.settings))} <code>${pair.visible_root}</code> ${t('mediaagentSees')} <code>${pair.library}</code>${provisional?.warning || provisional?.note ? '' : t('autoRecheck')}</p>
     ${provisional?.note && html`<p role="status">${provisional.note}</p>`}
     ${provisional?.warning ? html`<p role="status">${provisional.warning}</p>
       <button type="button" disabled=${disabled || action.busy || !data.file.writable || provisional.revision !== data.revision}
@@ -343,6 +344,7 @@ export function PlexPathReview({ data, provisional, suggestion, accepted, onAcce
 }
 
 export function PlexSettings({ data, report, loading, canAdopt, editing }) {
+  const server = mediaServer(data.settings);
   const plexMessages = {
     sensitive_location: t('pathExcludesToken'),
     missing_sections: t('selectPlex'),
@@ -365,11 +367,11 @@ export function PlexSettings({ data, report, loading, canAdopt, editing }) {
     options.plex_review = { endpoint: review.endpoint, sections: {}, reviewed_path: review.path, accept_suggestion: false };
     return base.guard({}, { keys: [key] });
   } : null, () => setReview(null), !ready);
-  return html`<div role="group" aria-label=${t('plexResults')} data-dirty=${Boolean(review)}>
-    <button type="button" disabled=${editing || loading} onClick=${data.refresh}>${t('detectPlex')}</button>
-    <p role="status">${loading ? t('readingSections') :
+  return html`<div role="group" aria-label=${serverText(t('plexResults'), server)} data-dirty=${Boolean(review)}>
+    <button type="button" disabled=${editing || loading} onClick=${data.refresh}>${serverText(t('detectPlex'), server)}</button>
+    <p role="status">${serverText(loading ? t('readingSections') :
       report?.status === 'matched' ? t('verifiedPlex')(report.matched_files) :
-      report?.suggestion ? t('emptyLibrary') : plexMessages[report?.reason === 'empty_section' ? 'no_items' : report?.status || report?.reason] || t('unknownPlexPath')}</p>
+      report?.suggestion ? t('emptyLibrary') : plexMessages[report?.reason === 'empty_section' ? 'no_items' : report?.status || report?.reason] || t('unknownPlexPath'), server)}</p>
     ${report?.status === 'matched' && html`<p>${report.same_path ? t('samePath') : t('suggestedRoot')}${t('colon')}<code>${report.visible_root}</code></p>`}
     ${report?.status === 'conflict' && html`<ul>${report.conflicts.map(row => html`<li>
       <code>${row.visible_root}</code> ${t('samplePath')}<code>${row.example}</code></li>`)}</ul>`}

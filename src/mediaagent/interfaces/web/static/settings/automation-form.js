@@ -1,7 +1,7 @@
 import { changedValues, useDraftBase } from './draft-base.js';
 import { html, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
-import { approvalChoices, approvalPresets as presets, fieldLabels, optionLabels, permissionNotes, settingsCopy, automationHelp, t } from '../strings.js';
+import { approvalChoices, approvalPresets as presets, fieldLabels, optionLabels, permissionNotes, mediaServer, serverText, settingsCopy, automationHelp, t } from '../strings.js';
 import { Info, PlanInfo } from '../ui.js';
 import { Feedback, lockReason, parseField, sameFieldInput, sourceNames, useAction } from './fields.js';
 import { AutomationList, describeOverride, inheritRulePolicy, triggerRules } from './automation.js';
@@ -27,7 +27,7 @@ export function matchingPreset(values) {
 export function followUpActions(rows) {
   const endpoint = kind => rows[kind + '.url']?.value || rows[kind + '.url_env']?.value;
   const actions = [];
-  if (endpoint('plex')) actions.push(['permissions.refresh_plex', settingsCopy.refreshPlex]);
+  if (endpoint('plex')) actions.push(['permissions.refresh_plex', serverText(settingsCopy.refreshPlex, mediaServer(rows))]);
   if (endpoint('tmm') || rows['tmm.executable']?.value) actions.push(['permissions.scrape_metadata', settingsCopy.writeMetadata]);
   // Subtitle copies use the local library. They have no external service to connect.
   if (rows['library.path']?.value) actions.push(['permissions.copy_subtitles', fieldLabels.copy_subtitles]);
@@ -97,12 +97,12 @@ export function automationDraft(rows, choice, edits, suggestions) {
 
 function AdvancedField({ path, row, value, edit, file, lists }) {
   const field = path.split('.')[1];
-  const caption = fieldLabels[path] || fieldLabels[field];
+  const caption = serverText(fieldLabels[path] || fieldLabels[field], lists.server);
   const locked = row.locked ? settingsCopy.adminLocked : lockReason(row, file);
   const options = controls[field];
   return html`<div class="setting" data-key=${path}>
     <label for=${path}><strong>${caption}</strong></label>
-    <${Info} label=${t('aboutField')(caption)} text=${automationHelp[field] || permissionNotes[field]} />
+    <${Info} label=${t('aboutField')(caption)} text=${serverText(automationHelp[field] || permissionNotes[field] || '', lists.server)} />
     ${locked && html`<p class="lock-note">${locked}</p>`}
     ${value === null ? html`<small>${t('defaultAfterSave')}</small>` :
       row.type === 'bool' ? html`<input id=${path} type="checkbox" role="switch" checked=${value}
@@ -155,7 +155,9 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
   }
   const rules = triggerRules(values['automation.triggers']);
   const overrides = rules.filter(rule => rule.approval || rule.execution);
-  const lists = { roots: sourceNames(data), instances: status.integrations.filter(i => i.kind === 'qbittorrent').map(i => i.name) };
+  const downloaders = status.integrations.filter(i => i.kind === 'qbittorrent');
+  const lists = { roots: sourceNames(data), server: mediaServer(rows), instances: downloaders.map(i => i.name),
+    restricted: downloaders.filter(i => i.features?.category === false).map(i => i.name) };
   function selectPreset(name) {
     // A preset replaces only the three policy fields. Keep independent permission and rule edits.
     setEdits(previous => {
@@ -234,7 +236,7 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
     </fieldset>
       ${actions.length > 0 && html`<div class="automation-followups panel"><h3>${settingsCopy.followUpActions}</h3>
         ${actions.map(([key, label]) => html`<label key=${key}><input type="checkbox" checked=${values[key]}
-          disabled=${action.busy || Boolean(locked(key))} onChange=${e => edit(key, e.target.checked)} aria-label=${label} /> <span>${label}<small>${permissionNotes[key.split('.')[1]]}</small></span></label>`)}
+          disabled=${action.busy || Boolean(locked(key))} onChange=${e => edit(key, e.target.checked)} aria-label=${label} /> <span>${label}<small>${serverText(permissionNotes[key.split('.')[1]], lists.server)}</small></span></label>`)}
         <small class=${actions.some(([key]) => key !== 'permissions.copy_subtitles' && !values[key]) ? '' : 'reserved-help'}>${settingsCopy.followUpPermissions}</small>
       </div>`}
     ${warning && html`<p role="status">${warning}</p>`}

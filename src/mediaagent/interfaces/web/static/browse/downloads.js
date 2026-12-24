@@ -1,5 +1,5 @@
 import { html, useEffect, useMemo, useRef, useState } from '../vendor/htm-preact.module.js';
-import { browseReason, approvalMode, downloadFiles, fileReviewReasons, label, placementStatus, plain, problemText, t } from '../strings.js';
+import { browseReason, approvalMode, downloadFiles, fileReviewReasons, serviceName, placementStatus, plain, problemText, t } from '../strings.js';
 import { ActionResult, ReviewStatus, Rows, WorkEntry, route, useReview, when } from '../review-ui.js';
 import { ListMonitor, useListPage } from '../list-monitor.js';
 import { useWorkDialog } from '../job-review.js';
@@ -97,10 +97,12 @@ function Torrent({ instance, item, changed, counted }) {
   }
   function fileRow(row) {
     const reason = row.unavailable_reason;
+    // Skipped files can be intentionally absent from the download directory.
+    const excluded = !row.selected && reason === 'download_not_selected' && !row.job_id;
     const action = row.job_id ? jobLink(row.job_id, t('allJobs')) :
       downloadFiles.reasons[reason] || (!data.blocked_reason && problemText(reason));
     return { key: row.index, cells: [plain(row.name), size(row.size), row.root && row.root + '/' + row.path,
-      html`<div>${browseReason(row.reason)}<div>${t(placementStatus[row.placement])}</div>
+      excluded ? action : html`<div>${browseReason(row.reason)}<div>${t(placementStatus[row.placement])}</div>
         ${fileReviewReasons[row.skip_reason] || problemText(row.skip_reason)} ${action}</div>`] };
   }
   return html`<details ref=${group} class="download-group" open=${expanded ?? (summary?.remaining > 0 || !!failed)}
@@ -122,7 +124,7 @@ function Torrent({ instance, item, changed, counted }) {
             onClick=${() => create(null, 'create')}>${t(review.busy && review.origin === 'create' ? 'creatingJob' : 'createDownloadJob')}</button>`}
         <${ActionResult} review=${review} at="create">${created && jobLink(created)}</${ActionResult}>
         <details><summary>${t('mappingCheck')}</summary>
-          <p>${item.category} · ${size(item.size)} · ${when(item.completed_on)}</p>
+          <p>${item.category && item.category + ' · '}${size(item.size)} · ${when(item.completed_on)}</p>
           <${Rows} caption=${t('fileReview')} columns=${['sourceFile','browseSize','mappedPath','status']}
             rows=${data.items.map(fileRow)} />
         </details>
@@ -158,7 +160,7 @@ async function list(instance, state, source, { query, path }, offset, signal) {
   return { items, next: offset };
 }
 
-function DownloadPages({ instance, state, source, filter, changed, searched }) {
+function DownloadPages({ instance, type, features, state, source, filter, changed, searched }) {
   const panel = useRef(null);
   const [offsets, setOffsets] = useState([0]);
   const [counts, setCounts] = useState({});
@@ -176,7 +178,8 @@ function DownloadPages({ instance, state, source, filter, changed, searched }) {
     setCounts({});
     setOffsets(index < page ? offsets.slice(0, -1) : [...offsets, data.next]);
   }
-  return html`<section ref=${panel} class="panel download-panel"><h2>${label('kind', 'qbittorrent')} · ${instance}</h2>
+  return html`<section ref=${panel} class="panel download-panel"><h2>${serviceName({ kind: 'qbittorrent', type })} · ${instance}</h2>
+    ${features?.submit === false && html`<p>${t('serviceChoice').readonly}</p>`}
     <${Pager} page=${page} move=${move} more=${data?.offset === offset && data.next != null} busy=${review.busy} />
     <${ReviewStatus} review=${review} />
     ${data && html`<${Page} offset=${data.offset} searched=${searched}>
@@ -190,19 +193,21 @@ function DownloadPages({ instance, state, source, filter, changed, searched }) {
 
 function Instances({ changed }) {
   const [selected, setSelected] = useState('');
-  const [state, setState] = useState('completed');
+  const [requestedState, setState] = useState('completed');
   const [root, setRoot] = useState('');
   const [path, setPath] = useState('');
   const [keyword, setKeyword] = useState('');
   const [filter, setFilter] = useState({ query: '', path: '', version: 0 });
   const setup = useReview(async signal => {
     const [status, sources] = await Promise.all([call('setup_status', {}, signal), call('list_sources', {}, signal)]);
-    return { sources, rows: status.integrations.filter(row => row.kind === 'qbittorrent').map(row => ({ id: row.name })) };
+    return { sources, rows: status.integrations.filter(row => row.kind === 'qbittorrent').map(row => ({ id: row.name, type: row.type, features: row.features })) };
   });
   const data = useListPage('changes', setup);
   const instance = data?.rows.some(row => row.id === selected) ? selected : '';
   const source = data?.sources.some(row => row.id === root) ? root : '';
   const instances = data?.rows.filter(row => !instance || row.id === instance);
+  const available = instances?.some(row => row.type && row.type !== 'qbittorrent') ? states.slice(0, 6) : states;
+  const state = available.includes(requestedState) ? requestedState : 'completed';
   return html`<section class="panel"><${ReviewStatus} review=${setup} />
     ${data && (instances.length ? html`<form class="download-filters" onSubmit=${e => {
       e.preventDefault();
@@ -217,14 +222,14 @@ function Instances({ changed }) {
         ${data.sources.map(({ id }) => html`<option value=${id}>${id}</option>`)}</select></label>
       <label class="field">${t('status')}<select aria-label=${t('status')} value=${state}
         onChange=${e => setState(e.currentTarget.value)}>
-        ${states.map(value => html`<option value=${value}>${t(value === 'all' ? 'browseAll' : value)}</option>`)}</select></label>
+        ${available.map(value => html`<option value=${value}>${t(value === 'all' ? 'browseAll' : value)}</option>`)}</select></label>
       <label class="field">${t('savePath')}<input value=${path} maxLength="2048"
         onInput=${e => setPath(e.currentTarget.value)} /></label>
       <label class="field">${t('keyword')}<input value=${keyword} maxLength="300"
         onInput=${e => setKeyword(e.currentTarget.value)} /></label><button>${t('search')}</button></form>`
       : html`<p>${t('noInstances')}</p>`)}
   </section>
-  ${instances?.map(({ id }, i) => html`<${DownloadPages} key=${[id, state, source, filter.version].join('/')} instance=${id}
+  ${instances?.map(({ id, type, features }, i) => html`<${DownloadPages} type=${type} features=${features} key=${[id, type, state, source, filter.version].join('/')} instance=${id}
     state=${state} source=${source} filter=${filter} searched=${!i && filter.version} changed=${changed} />`)}`;
 }
 

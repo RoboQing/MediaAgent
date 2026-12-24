@@ -15,32 +15,46 @@ from ..errors import AgentError
 from ..integrations.http import REQUEST_DEADLINE
 from ..integrations.probe_http import ProbeHTTP
 from ..integrations.scrapers.tmm import local_tmm_ready
-from .configuration import integration_instances
+from .configuration import integration_instances, service_details
 from .settings import verification_reason
 
 
 CANDIDATES = {
-    "qbittorrent": ("http://qbittorrent:8080", "http://host.docker.internal:8080"),
-    "plex": ("http://plex:32400", "http://host.docker.internal:32400"),
-    "tmm": ("http://tmm:7878", "http://host.docker.internal:7878"),
+    "qbittorrent": {"http://qbittorrent:8080": "qbittorrent", "http://host.docker.internal:8080": "qbittorrent",
+                    "http://transmission:9091": "transmission", "http://host.docker.internal:9091": "transmission",
+                    "http://deluge:8112": "deluge", "http://host.docker.internal:8112": "deluge"},
+    "plex": {"http://plex:32400": "plex", "http://host.docker.internal:32400": "plex",
+             "http://jellyfin:8096": "jellyfin", "http://emby:8096": "emby", "http://host.docker.internal:8096": "jellyfin"},
+    "tmm": {"http://tmm:7878": "tmm", "http://host.docker.internal:7878": "tmm"},
 }
-PUBLIC_PATH = {"qbittorrent": "/", "plex": "/identity", "tmm": "/api/docs"}
+PUBLIC_PATH = {"qbittorrent": "/", "plex": "/identity", "tmm": "/api/docs",
+               "transmission": "/transmission/web/", "deluge": "/", "jellyfin": "/System/Info/Public",
+               "emby": "/emby/System/Info/Public"}
 TIMEOUT = 2
 # Shared capacity also bounds overlapping rechecks when a resolver stalls.
 POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="service-check")
 
 
 def probe_candidate(kind, address):
+    kind = CANDIDATES.get(kind, {}).get(address, kind)
     client = ProbeHTTP(address, timeout=TIMEOUT, direct=True)
     client.response_limit = 524288 if kind == "tmm" else 65536
     try:
         body = client.request(PUBLIC_PATH[kind])
         if kind == "qbittorrent":
             return bool(re.search(rb"<title>\s*qBittorrent(?:\s+Web\s*UI)?\s*</title>", body, re.I))
+        if kind in {"transmission", "deluge"}:
+            title = re.search(rb"<title>\s*([^<]{1,100})</title>", body, re.I)
+            return bool(title and re.search(rb"\b" + kind.encode() + rb"\b", title[1], re.I))
         if kind == "plex":
             root = ElementTree.fromstring(body)
             return root.tag == "MediaContainer" and bool(root.get("machineIdentifier") and root.get("version"))
         reply = json.loads(body)
+        if kind in {"jellyfin", "emby"}:
+            if not isinstance(reply, dict) or not all(isinstance(reply.get(k), str) and reply[k] for k in ("Version", "Id")):
+                return False
+            # Both products use port 8096. Only accept a known product, never a remote-supplied name.
+            return {"Jellyfin Server": "jellyfin", "Emby Server": "emby"}.get(str(reply.get("ProductName")), False)
         info = reply.get("info") if isinstance(reply, dict) else None
         return (isinstance(info, dict) and isinstance(info.get("title"), str)
                 and "tinymediamanager" in info["title"].lower() and "openapi" in reply)
@@ -87,6 +101,7 @@ class ServiceDiscovery:
                 environment = {field: settings[field + "_env"] for field in ("url", *CREDENTIALS[kind])
                                if settings.get(field + "_env") and not settings.get(field + "_file")}
                 row = {"kind": kind, "name": name, "configured": True, "environment": environment}
+                row.update(service_details(kind, settings))
                 if kind == "qbittorrent":
                     mode = self.config.download_path_mode(name)
                     row["download_path"] = SETTINGS_CATALOG["downloadPaths"][mode or "missing"]
@@ -118,6 +133,12 @@ class ServiceDiscovery:
                 if not complete:
                     row.update(complete=False, message=verification_reason(TimeoutError(), row["kind"]))
                 address = addresses[0] if complete and len(addresses) == 1 else None
+                kind = row["kind"]
+                if kind in {"qbittorrent", "plex"} and addresses:
+                    row["candidate_types"] = {url: (results[url] if results[url] in ("jellyfin", "emby")
+                                                    else CANDIDATES[kind][url]) for url in addresses}
+                    if address:
+                        row["type"] = row["candidate_types"][address]
                 rows.append({**row, "status": "found" if addresses else "missing", "candidates": addresses,
                              "address": address})
         offline = []

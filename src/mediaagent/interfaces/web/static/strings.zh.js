@@ -7,6 +7,15 @@ export const strings = {
   tmmBusy: settingsCatalog.jobExplanations.tmm_busy[0] + settingsCatalog.jobExplanations.tmm_busy[2],
   languageNames: { auto: '跟随浏览器', zh: '中文', en: '英文' },
   saveLanguage: '保存界面语言',
+  serviceChoice: {
+    qbittorrent: '下载器类型', plex: '媒体服务器类型',
+    transmission: '填写 Transmission 服务地址或完整 RPC 地址。匿名访问时用户名和密码均留空。',
+    deluge: '填写 Deluge Web 地址和 Web 密码。请先在 Web 界面连接后台服务。',
+    anonymous: '请同时填写用户名和密码，或将两项都留空。',
+    readonly: '只读取已完成任务中的选中文件。不支持添加下载，也不匹配分类或标签。',
+    change: '切换服务需重新验证地址和凭据。原有凭据不会沿用。',
+    filters: '分类、标签和添加下载事件仅适用于 qBittorrent。',
+  },
   savePath: '保存路径',
   allSubtitleInputs: '手动浏览全部字幕',
   matchingSubtitleInputs: '只看本片字幕',
@@ -220,7 +229,7 @@ export const strings = {
   libraryWritable: "媒体库已保存，可以写入。",
   fileFlow: "文件流向",
   downloadFolder: "下载目录",
-  completedQbit: "qBittorrent 下载完成的文件",
+  completedQbit: "下载器中已完成的文件",
   pickDownloads: "请选择要整理的文件夹",
   libraryRoot: "媒体库目录",
   noneSelected: "尚未选择",
@@ -870,8 +879,8 @@ Object.assign(strings, {
 export const browseReasons = {
   reachable: '可访问', ok: '正常', broken: '链接失效', changed: '链接已变化', inaccessible: '无法访问',
   invalid_path: '文件路径无效。', unsafe_path: '路径不符合安全要求。', invalid_arguments: '请核对输入内容。',
-  invalid_download_data: '下载器返回了无效的文件信息。', unmapped_download: 'qBittorrent 的下载文件夹还没有加入待整理文件夹。',
-  qbittorrent_file_missing: 'MediaAgent 在对应目录中未找到 qBittorrent 报告的文件。',
+  invalid_download_data: '下载器返回了无效的文件信息。', unmapped_download: '下载器的下载文件夹还没有加入待整理文件夹。',
+  qbittorrent_file_missing: 'MediaAgent 在对应目录中未找到下载器报告的文件。',
   size_changed: '文件大小与下载记录不符。', file_unavailable: '源文件不存在或不可读。',
   download_changed: '下载尚未就绪或已变化。', permission_denied: '当前策略不允许此操作。',
   configuration: '请检查当前存储或服务配置。', storage_unavailable: '存储不可用，请检查挂载。',
@@ -896,8 +905,8 @@ export const libraryCopy = {
   unsavedSection: '这是建议的分区，尚未保存。可单独点击「保存媒体库」确认。',
   retrySections: '请点击「重新检查」再试。',
   pickSection: '请选择 Plex 中收录这个文件夹的媒体库。',
-  sectionId: (id, locations = []) => ['Plex 分区编号 ' + id, ...locations].join(' · '),
-  sectionLabel: name => 'Plex 分区 ' + name,
+  sectionId: (id, locations = [], server = 'Plex') => [server + ' 分区编号 ' + id, ...locations].join(' · '),
+  sectionLabel: (name, server = 'Plex') => server + ' 分区 ' + name,
   removeSection: name => '清除分区选择 ' + name,
   noSection: { movie: '没有影片库', tv: '没有剧集库' },
   unselectedSection: '请选择',
@@ -913,10 +922,10 @@ export const libraryCopy = {
   checkPlexSections: '请在「设置 → 媒体库」核对每个文件夹对应的 Plex 分区',
   destination: name => `放入 ${name}`,
   defaultReference: kind => settingsCatalog.libraryMessages.defaultReference.replace('{kind}', strings[kind]),
-  plexMatch: match => {
-    const label = 'Plex · ' + match.title;
-    if (match.indexed) return label + '（已通过收录文件确认） · ' + libraryCopy.sectionId(match.section);
-    if (match.verification_pending) return label + '（手动选择，等待 Plex 返回文件夹后核验）';
+  plexMatch: (match, server = 'Plex') => {
+    const label = server + ' · ' + match.title;
+    if (match.indexed) return label + '（已通过收录文件确认） · ' + libraryCopy.sectionId(match.section, [], server);
+    if (match.verification_pending) return label + '（手动选择，等待 ' + server + ' 返回文件夹后核验）';
     return label + (match.manual ? '（手动选择）' : '（按路径自动匹配）');
   },
   modeHelp: { hardlink: '两处共用一份文件，删除下载仍可播放。两个文件夹须位于同一磁盘并通过同一个上级文件夹共享',
@@ -1072,8 +1081,8 @@ export const settingsCopy = {
   missingInstallValue: name => '安装时未提供' + name + '。请补全后重启服务。',
   manualFolderHelp: '只有两个服务看到的文件夹名称不同时，才需要手动指定它们的对应关系。',
   selectChatService: '请选择用于对话的模型服务。',
-  downloadPath: (remote, local) => `qBittorrent 把文件下载到 ${remote}，MediaAgent 在 ${local} 读取`,
-  downloadSuggestion: (remote, local) => `qBittorrent 把文件下载到 ${remote}，已完成的文件与 ${local} 中的文件匹配。`,
+  downloadPath: (remote, local, name = 'qBittorrent') => `${name} 把文件下载到 ${remote}，MediaAgent 在 ${local} 读取`,
+  downloadSuggestion: (remote, local, name = 'qBittorrent') => `${name} 把文件下载到 ${remote}，已完成的文件与 ${local} 中的文件匹配。`,
   downloadChoice: (remote, local) => remote ? `已为 ${remote} 选择 ${local}，尚未保存。` : `已选择 ${local}，尚未保存。`,
   uncheckedDownloadPath: '已设置，待下载完成后核对。',
   unmatchedDownload: '这个位置的下载不会被整理；如果你从不下载到这里，可以忽略。',
@@ -1088,7 +1097,7 @@ export const settingsCopy = {
   autoSaveAfterTest: '测试通过后自动保存。',
   refreshPlex: fieldLabels['permissions.refresh_plex'],
   writeMetadata: fieldLabels['permissions.scrape_metadata'],
-  syncHelp: 'qBittorrent 下载完成后自动生成整理方案。关闭后需手动开始。',
+  syncHelp: '下载完成后自动生成整理方案。关闭后需手动开始。',
   followUpPermissions: '如果关闭已连接服务的操作权限，影片放入媒体库后，任务可能会停在刷新或写入影片信息这一步。',
   nextJobPolicy: '修改自下一次整理时生效',
   adminLocked: '此项已由管理员锁定。',

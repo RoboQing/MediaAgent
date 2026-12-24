@@ -22,7 +22,7 @@ from ..config import AgentError
 from ..config.catalog import SETTINGS_CATALOG
 from ..config.file_service import CALL_AUDIENCE
 from ..config.settings import DOWNLOAD_DEFAULTS
-from ..integrations.downloaders.qbittorrent import completion_snapshot, ready, reported_file_path, selected_media
+from ..integrations.downloaders import completion_snapshot, download_features, ready, reported_file_path, selected_media
 from ..integrations.http import contains_secret
 from ..integrations.resources import resource_object
 from ..paths.directories import open_directory
@@ -110,9 +110,18 @@ class DownloadService:
     def submit_downloads(self, resource_id: str):
         return self._queue_download(resource_id, self._task_policy("manual"))
 
+    def _download_client(self, instance):
+        return self.config.data.get("qbittorrent", {}).get(instance, {}).get("type", "qbittorrent")
+
+    def _require_submission(self, instance):
+        settings = self.config.data.get("qbittorrent", {}).get(instance, {})
+        if not download_features(settings)["submit"]:
+            raise AgentError("download_denied", msg("provider_rpc_submission"))
+
     def _queue_download(self, resource_id, task_policy):
         self.config.require("submit_downloads")
         policy = self.settings("download_policy")
+        self._require_submission(policy["instance"])
         torrent_hash, size, _ = self._candidate(resource_id, policy)
         instance = policy["instance"]
         key = f"requested:{instance}:{torrent_hash}"
@@ -120,6 +129,7 @@ class DownloadService:
         return self.store.enqueue("organize_and_scrape", TaskPayload(request=request, policy=task_policy), key, step=JobStep.DOWNLOAD)
 
     def _reverified_download(self, request):
+        self._require_submission(request.instance)
         if request.policy_version == self.config.policy_version:
             return request
         self.config.require("submit_downloads")
@@ -137,6 +147,7 @@ class DownloadService:
         snapshot = job.task.request
         if snapshot is None or snapshot.policy_version != self.config.policy_version:
             raise AgentError("policy_changed", msg("app_download_auth_changed"))
+        self._require_submission(snapshot.instance)
         qbit = self.qbit(snapshot.instance)
         torrent_hash = snapshot.torrent_hash
         current = qbit.torrent(torrent_hash)
@@ -238,8 +249,10 @@ class DownloadService:
                 raise AgentError("size_changed", msg("app_download_size_changed"))
             return tuple(fingerprint(info))
         except FileNotFoundError as exc:
-            message = "File not found at the mapped qBittorrent path"
-            details = {"message": message, "instance": instance}
+            client = self._download_client(instance)
+            message = ("File not found at the mapped qBittorrent path" if client == "qbittorrent"
+                       else msg("provider_rpc_missing"))
+            details = {"message": message, "instance": instance, "client": client}
             if path := public_diagnostic_path(self.config.data, reported_path):
                 details["reported_path"] = path
             raise AgentError("qbittorrent_file_missing", message, details=details) from exc
@@ -282,7 +295,8 @@ class DownloadService:
         detail, _ = self._download_inspection(instance, torrent_hash, range(offset, offset + limit))
         rows = detail["items"]
         paths = [(r["root"], r["path"]) for r in rows if "work_row" in r and r.get("path")]
-        jobs = self.store.download_job_history(instance, torrent_hash.lower(), paths, detail["job_id"])
+        jobs = self.store.download_job_history(instance, torrent_hash.lower(), paths, detail["job_id"],
+                                               client=self._download_client(instance))
         for job in jobs:
             job["policy"] = job["policy"] or self._task_policy("legacy").record()
             job["status_text"] = status_text(job["status"])
@@ -331,7 +345,8 @@ class DownloadService:
             if not row or file["reason"] != "reachable" or row["reason"] == "placed_elsewhere":
                 ref = {"root": root, "path": path}
                 if file["reason"] != "reachable":
-                    ref["explanation"] = explain(file["reason"], instance=instance, reported_path=file.get("reported_path"))
+                    ref["explanation"] = explain(file["reason"], instance=instance, reported_path=file.get("reported_path"),
+                                                 client=self._download_client(instance))
                 fallback, = self._work_rows(None, None, [ref], placements)
                 if row:
                     fallback.update(id=row["id"], index=row["index"])
@@ -429,7 +444,7 @@ class DownloadService:
         original = job_id = conflict = missing_path = event = None
         unavailable = None
         if not blocked:
-            event = completion_snapshot(instance, torrent, [ref.record() for ref in refs])
+            event = completion_snapshot(instance, torrent, [ref.record() for ref in refs], self._download_client(instance))
             key = completion_key(event)
             matches = list(self._download_jobs(event, key))
             if matches:
@@ -455,6 +470,7 @@ class DownloadService:
             detail["owner_job_id"] = conflict.owner_job_id
         if blocked:
             detail["blocked_explanation"] = explain(blocked, instance=instance, reported_path=missing_path,
+                                                    client=self._download_client(instance),
                                                     owner_job_id=detail.get("owner_job_id"))
         plan, saved = self._job_records(original) if original else (None, [])
         records = {original["id"]: (original, plan, saved)} if original else {}
@@ -633,7 +649,7 @@ class DownloadService:
         if save_path:
             pattern = save_path.casefold()
             items = [item for item in items if pattern in item.get("save_path", "").casefold()]
-        jobs = self.store.download_jobs(instance, [item["hash"] for item in items])
+        jobs = self.store.download_jobs(instance, [item["hash"] for item in items], client=self._download_client(instance))
         for item in items:
             job = jobs.get(item["hash"])
             item["job_id"], item["job_status"] = (job["id"], job["status"]) if job else (None, None)
@@ -679,13 +695,15 @@ class DownloadService:
 
     def _download_jobs(self, torrent, key):
         instance = torrent["instance"]
-        requested = self.store.job_for_event(f"requested:{instance}:{torrent['hash']}")
-        added = self.store.job_for_event(f"added:{instance}:{torrent['hash']}:{torrent['added_on']}")
-        if added and added["status"] not in {"CANCELLED", "FAILED"}:
-            yield added
-        if requested and (requested["status"] not in (*self.store.TERMINAL, "FAILED")
-                          or (saved := requested["body"].get("download")) and completion_key(saved) == key):
-            yield requested
+        # The original request and download-added events are scoped to qBittorrent.
+        if "client" not in torrent:
+            requested = self.store.job_for_event(f"requested:{instance}:{torrent['hash']}")
+            added = self.store.job_for_event(f"added:{instance}:{torrent['hash']}:{torrent['added_on']}")
+            if added and added["status"] not in {"CANCELLED", "FAILED"}:
+                yield added
+            if requested and (requested["status"] not in (*self.store.TERMINAL, "FAILED")
+                              or (saved := requested["body"].get("download")) and completion_key(saved) == key):
+                yield requested
         if completed := self.store.job_for_event(key):
             yield completed
 
@@ -748,7 +766,8 @@ class DownloadService:
                     continue
                 try:
                     adapter = self.qbit(instance)
-                    if any(rule.event == "download_added" for rule in self.config.automation.triggers):
+                    if download_features(settings)["added"] and any(
+                            rule.event == "download_added" for rule in self.config.automation.triggers):
                         jobs.extend(self._discover_added(adapter, errors))
                     for torrent, reported_paths in completed_downloads(adapter.completed()):
                         if "error" in torrent:
@@ -837,6 +856,6 @@ class DownloadService:
         snapshot = job.task.download
         if snapshot:
             current, reported_paths = self._find_download(snapshot["instance"], snapshot["hash"])
-            if not current or current["files"] != snapshot["files"] or current["added_on"] != snapshot["added_on"]:
+            if not current or completion_key(current) != completion_key(snapshot):
                 raise AgentError("download_changed", msg("app_download_changed"))
             self._check_download_files(snapshot, reported_paths, reviewing=reviewing)

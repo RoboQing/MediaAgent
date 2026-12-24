@@ -223,11 +223,12 @@ def setting_field(code, instance=None):
     return PROBLEMS.get(code, PROBLEMS["unknown"])[4]
 
 
-def explain(code, *, owner_job_id=None, symlink=False, instance=None, reported_path=None):
+def explain(code, *, owner_job_id=None, symlink=False, instance=None, reported_path=None, client=None):
     """The three-part explanation of one code. Unknown codes get a generic sentence."""
     what, causes, fix, page, _ = PROBLEMS.get(code, PROBLEMS["unknown"])
     if code == "qbittorrent_file_missing" and isinstance(reported_path, str) and reported_path:
-        what = msg("missing_qbit_file", reported_path=reported_path)
+        name = {"transmission": "Transmission", "deluge": "Deluge"}.get(client, "qBittorrent")
+        what = msg("missing_qbit_file", reported_path=reported_path, client=name)
     if code in FIELD_LOCATIONS:
         location = setting_label(FIELD_LOCATIONS[code])
         fix = fix.replace("{linkMode}", location).replace("{mappings}", location)
@@ -376,7 +377,8 @@ def job_problem(job, plan=None, decision=None, link_mode=None):
     items = (plan or {}).get("items") or []
     symlink = any(item.get("mode") == "symlink" for item in items) if items else link_mode == "symlink"
     instance = job.get("download_instance") or ((job.get("body") or {}).get("download") or {}).get("instance")
-    return explain(code, symlink=symlink, instance=instance, reported_path=details.get("reported_path"))
+    return explain(code, symlink=symlink, instance=instance, reported_path=details.get("reported_path"),
+                   client=details.get("client"))
 
 
 def failure_explanation(exc):
@@ -385,7 +387,7 @@ def failure_explanation(exc):
     if exc.code in FIELD_LOCATIONS:
         diagnostic = exc.details or {}
         return {"explanation": explain(exc.code, instance=diagnostic.get("instance"),
-                                       reported_path=diagnostic.get("reported_path"))}
+                                       reported_path=diagnostic.get("reported_path"), client=diagnostic.get("client"))}
     return {}
 
 
