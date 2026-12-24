@@ -193,10 +193,28 @@ def redact_history_urls(entry):
     return originals
 
 
+def correction_sources(entry, config):
+    """Bind only corrections that undo would restore to their original source locations."""
+    before = entry["before"].get("preferences.corrections") or []
+    after = entry["after"].get("preferences.corrections") or []
+    sources = {rule["source"] for rule in before if rule not in after}
+    if not sources:
+        return None
+    space = config.data.get("pathspace", {})
+    locations = {}
+    for source in sources:
+        root = space.get("roots", {}).get(source, {})
+        storage = space.get("storages", {}).get(root.get("storage"), {})
+        locations[source] = (str(config.roots.get(source)), config.mount_markers.get(source), root, storage.get("physical"))
+    return hashlib.sha256(encode(locations).encode()).hexdigest()
+
+
 def history_records(entry, runtime):
     from .proposals import plex_connection_stamp
     if "library.libraries" in entry["keys"]:
         entry["plex_endpoint"] = plex_connection_stamp(runtime.data)
+    if sources := correction_sources(entry, runtime):
+        entry["correction_sources"] = sources
     # Keep literal config values needed by undo outside the readable change history.
     originals = redact_history_urls(entry)
     records = {HISTORY + entry["id"]: entry}
@@ -212,6 +230,7 @@ def public_history(entry):
     from .proposals import integration_path
     redact_history_urls(entry)
     entry.pop("plex_endpoint", None)
+    entry.pop("correction_sources", None)
     for side in ("before", "after"):
         for row in (entry.get(side) or {}).get("library.libraries") or []:
             if "plex_section" in row:
@@ -717,7 +736,7 @@ class SettingsFile:
             raise AgentError("permission_denied", msg("config_deployment"), details={"reason": "deployment"})
         if not preserve_layout and "sections" in target.get("plex", {}):
             raise SettingError("invalid_arguments", "library.libraries", LIBRARY_MESSAGES["sectionEdit"])
-        # Changing only the interface language must keep legacy routing and its policy version intact.
+        # Display and planning preferences must keep legacy routing and its policy version intact.
         # During v0.2 migration the database overlay is part of the old routing policy.
         previous = parsed.base if migration_base is None else migration_base
         baseline = previous if preserve_layout else explicit_layout(previous)

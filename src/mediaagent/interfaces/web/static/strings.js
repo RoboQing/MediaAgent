@@ -76,6 +76,18 @@ export function label(group, value, fallback) {
 
 export const goalStatus = value => label('goalPhase', value, label('job', value));
 
+export function categoryText(values) {
+  const copy = t('categories');
+  return ['genres', 'countries', 'languages'].filter(key => values?.[key]?.length)
+    .map(key => copy[key] + t('colon') + values[key].join(', ')).join(' · ') || copy.unknown;
+}
+
+export function correctionTitle({ type, title, year, tmdb_id, season }) {
+  const parts = [t('matchTitle')(title, year), label('mediaType', type), t('tmdbId') + ' ' + tmdb_id];
+  if (season != null) parts.push(t('season') + ' ' + season);
+  return parts.join(' · ');
+}
+
 export function credentialTitle(kind, name) {
   return t('credentialTitle')(label('credentialService', kind), plain(name));
 }

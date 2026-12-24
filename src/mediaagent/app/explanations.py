@@ -10,7 +10,7 @@ import shlex
 from pathlib import Path
 
 from ..i18n import CatalogSection, language, msg, use_language
-from ..config.catalog import display, key_parts, lookup, setting_label, setting_page
+from ..config.catalog import SETTINGS_CATALOG, display, key_parts, lookup, setting_label, setting_page
 from ..config.file_service import needs_confirmation
 from ..errors import ErrorCode
 
@@ -19,6 +19,15 @@ TASK_MESSAGES = CatalogSection("taskMessages")
 HEALTH_MESSAGES = CatalogSection("healthMessages")
 SETTINGS_PAGES = CatalogSection("settingsPages")
 HOST_ACCESS = CatalogSection("hostAccess")
+
+
+def ignore_rule_text(rule):
+    """Render the evidence saved with this file, irrespective of today's rules."""
+    labels = SETTINGS_CATALOG["ignoreRules"]
+    if not rule:
+        return labels["keep"]
+    template = labels.get(rule.get("kind"), labels["other"])
+    return template.format(matched=rule.get("matched", ""))
 
 
 def web_change_note(key, row, writable, data):
@@ -280,6 +289,25 @@ def file_title(item, path):
     return title
 
 
+def correction_text(correction):
+    def work(item):
+        return f"{file_title(item, '')} · TMDB {item['tmdb_id']}"
+
+    rule = correction["rule"]
+    title = work({**rule, "episodes": correction.get("episodes")})
+    text = msg("correction_matched", pattern=rule["pattern"], work=title)
+    reason = correction.get("reason")
+    if reason in {"correction_ambiguous", "correction_cache_conflict"}:
+        return text + " " + msg(reason, other=work(correction["other"]))
+    if reason == "correction_ignore_conflict":
+        return text + " " + msg(reason, matched=correction["ignored"]["matched"])
+    if reason:
+        return text + " " + msg(reason)
+    if correction.get("risks"):
+        return text + " " + risk_text(correction["risks"])
+    return text
+
+
 def job_title(job, plan=None, decision=None):
     """Download name or recognised title for a job; never the internal goal identifier."""
     works = []
@@ -366,5 +394,10 @@ def review_notes(decision):
     notes = {}
     for index, hint in ((decision or {}).get("rule_hints") or {}).items():
         if isinstance(hint, dict):
-            notes[str(index)] = risk_text(hint.get("risks") or [])
+            correction = hint.get("correction")
+            if correction:
+                if correction.get("reason") or correction.get("risks"):
+                    notes[str(index)] = correction_text(correction)
+            else:
+                notes[str(index)] = risk_text(hint.get("risks") or [])
     return notes

@@ -122,6 +122,14 @@ def archive_confirmation(db, row):
                                    confirmed_at=row.confirmed_at))
 
 
+def unpair_replaced_video(row, changed):
+    """A subtitle's manual pairing and inherited skip belong to a particular video."""
+    owner = (row.skip_evidence or {}).get("video_index")
+    if row.video_index in changed or owner in changed:
+        return replace(row, video_index=None, skip_reason=None, skip_evidence=None)
+    return row
+
+
 def save_sources(db, job_id, files, *, video_indices: dict[int, int] | None = None):
     incoming = {}
     for source in files:
@@ -129,8 +137,14 @@ def save_sources(db, job_id, files, *, video_indices: dict[int, int] | None = No
         if key in incoming:
             raise AgentError("invalid_download_data", msg("fs_duplicate_source"))
         incoming[key] = source
+    rows = job_records(db, job_id)
+    changed = set()
+    for row in rows:
+        new = incoming.get((row.source.root, row.source.path))
+        if new is None or (row.source.fingerprint and new.fingerprint and row.source.fingerprint != new.fingerprint):
+            changed.add(row.position)
     position = 0
-    for row in job_records(db, job_id):
+    for row in rows:
         source = incoming.pop((row.source.root, row.source.path), None)
         if source is None:
             if row.confirmed_identity is None:
@@ -143,8 +157,10 @@ def save_sources(db, job_id, files, *, video_indices: dict[int, int] | None = No
         if source.fingerprint != row.source.fingerprint:
             archive_confirmation(db, row)
             save_record(db, FileRecord(source, job_id, position, row.id))
-        elif row.source != source or row.position != position:
-            save_record(db, replace(row, source=source, position=position))
+        else:
+            current = unpair_replaced_video(row, changed)
+            if current is not row or row.source != source or row.position != position:
+                save_record(db, replace(current, source=source, position=position))
         position += 1
     for index, source in enumerate(incoming.values(), position):
         save_record(db, FileRecord(source, job_id, index, video_index=(video_indices or {}).get(index)))
@@ -164,6 +180,16 @@ def write_decision(db, job_id, record, previous, now):
         record = replace(record, confirmed_at=now)
     if previous != record:
         save_record(db, record)
+
+
+def skipped_records(records):
+    """A subtitle follows a skip only while its video is still skipped in the same job."""
+    skipped = [r for r in records if r.skip_reason]
+    positions = {(r.job_id, r.position) for r in skipped}
+    for row in skipped:
+        owner = (row.skip_evidence or {}).get("video_index")
+        if owner is None or (row.job_id, owner) in positions:
+            yield row
 
 
 def decision(batch, records):
@@ -188,12 +214,12 @@ def decision(batch, records):
             result.setdefault("proposal", []).append({**row.proposal, "index": index})
         if row.issue is not None:
             result.setdefault("file_issues", {})[str(index)] = row.issue
-        if row.skip_reason:
-            result.setdefault("skipped_sources", []).append(
-                {**source, **(row.skip_evidence or {}), "reason": row.skip_reason})
         if row.review_reason:
             result.setdefault("deferred", []).append(
                 {**source, "reason": row.review_reason, "detail": row.review_detail or ""})
+    for row in skipped_records(records):
+        result.setdefault("skipped_sources", []).append(
+            {**row.source.record(), **(row.skip_evidence or {}), "reason": row.skip_reason})
     return result
 
 

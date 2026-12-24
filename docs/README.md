@@ -53,6 +53,8 @@
 
 ## 继续使用
 
+- **记住我的习惯** · [只收正片](guides/automation-and-approval.md#只把正片放进媒体库) · [记住这部剧的季号](guides/automation-and-approval.md#让下一集跟着这次修正走) · [动画单独入库](guides/automation-and-approval.md#动画想单独放一个库) · [文件名显示画质](guides/automation-and-approval.md#想让文件名带上画质)
+
 - **安装和设置** · [群晖与 Unraid](guides/nas-docker.md) · [首次配置](getting-started/first-configuration.md) · [网页导航](getting-started/webui.md#登录后的六个入口) · [更新日志](../CHANGELOG.md)
 - **整理现有内容** · [补充字幕](guides/subtitles.md) · [转换链接与迁移已有媒体库](guides/link-conversion-and-migration.md) · [授权下载](guides/authorized-downloads.md)
 - **了解 AI** · [如何识别和核验影片](concepts/recognition.md) · [接入模型、聊天和外部助手](guides/ai-backends-and-harness.md) · [权限与安全](concepts/security-model.md) · [AI 工具操作手册](agents/AGENTS.md)

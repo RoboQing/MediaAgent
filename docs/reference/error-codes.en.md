@@ -122,9 +122,3 @@ HTTP errors also include `host`, `origin` and `csrf` for failed request checks (
 | `scrape_failed` | TMM was unavailable or did not write a matching NFO. If job details mention `tmm_path`, compare the submitted folder with TMM data sources and correct `tmm.visible_root` or PathSpace. |
 | `scrape_unresolved` | Repeated submissions produced no matching metadata. Run `mediaagent services test-scrape`, check affected identities and NFOs, then use `mediaagent jobs resume JOB_ID`. |
 | `plex_pending` | Plex has yet to index all paths. The job retries automatically. |
-
-## Reserved codes
-
-| Code | Meaning |
-|---|---|
-| `pal_probe_failed`, `pal_revision` | Reserved for internal compatibility checks. Public builds do not emit these. |

@@ -43,8 +43,6 @@ class ErrorCode(StrEnum):
     IO_ERROR = "io_error"
     MISSING_DEPENDENCY = "missing_dependency"
     NOT_FOUND = "not_found"
-    PAL_PROBE_FAILED = "pal_probe_failed"
-    PAL_REVISION = "pal_revision"
     PERMISSION_DENIED = "permission_denied"
     PLAN_IMPACT = "plan_impact"
     PLAN_CHANGED = "plan_changed"

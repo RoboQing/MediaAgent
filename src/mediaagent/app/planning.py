@@ -12,15 +12,17 @@ from pathlib import Path
 from ..i18n import language, msg
 from ..capabilities import REFS, capability
 from ..config import AgentError
+from ..config.preferences import correction_match, match_ignore
 from ..domain import MEDIA, SUBTITLE, VIDEO, ExcludedWork, FileRecord, LinkPlan, MediaIdentity, MediaRef, OrganizationBody
 from ..library.duplicates import existing_work_dirs
 from ..library.files import fingerprint, readable_stat
 from ..paths.validation import relative, source_relative
 from ..intelligence import DecisionRequest
-from ..recognition.recognition import (identity, make_items, media_identity, packaged_extra, parse,
-                                       recognize, rule_risks, verify_backend_mappings)
+from ..recognition.recognition import (identity, make_items, media_identity, parse, recognize, rule_risks,
+                                       subtitle_pairs, verify_backend_mappings)
+from ..store.file_records import unpair_replaced_video
 from ..store.store import encode, source_revision
-from .explanations import TASK_MESSAGES, explain, hint_question, unresolved_question
+from .explanations import TASK_MESSAGES, correction_text, explain, hint_question, unresolved_question
 from .library import explain_mount_warning
 from .secrets import public_diagnostic_path
 from .uploads import upload_path
@@ -190,6 +192,14 @@ class PlanningService:
             if library is not None and not isinstance(library, str):
                 raise AgentError("invalid_mapping", msg("choose_sublibrary"))
             row = replace(row, preferred_library=library or None, review_reason=None, review_detail=None)
+            correction = (row.rule_hint or {}).get("correction")
+            if correction and ("ignore" in edit or "tmdb_id" in edit):
+                prior = row.identity.record() if row.identity else row.rule_hint.get("rule_guess", {})
+                if edit.get("ignore") is True or "tmdb_id" not in edit or media_identity(prior) != media_identity(edit):
+                    row = replace(row, rule_hint=None)
+                else:
+                    accepted = {key: value for key, value in correction.items() if key != "risks"}
+                    row = replace(row, rule_hint={"correction": accepted})
             if edit.get("ignore") is True:
                 row = replace(row, identity=None, review="ignore", origin="operator", skip_reason="operator", skip_evidence=None)
             elif edit.get("ignore") is False and "tmdb_id" not in edit:
@@ -206,15 +216,76 @@ class PlanningService:
             records[i] = row
         return selected
 
+    def _apply_ignore_rule(self, row):
+        # A batch with no feature retains its tentative matches for manual review.
+        rule = (row.skip_evidence or {}).get("rule") or match_ignore(self.config.ignore_rules, row.source.root, row.source.path)
+        if rule:
+            return replace(row, origin="rule", skip_reason="packaged_extra", skip_evidence={"rule": rule},
+                           review_reason=None, review_detail=None)
+        return row
+
+    def _verify_correction(self, tmdb, mapping):
+        """Preview and planning verify the file's own episodes with the same provider checks."""
+        if tmdb is None:
+            raise AgentError("configuration", msg("tmdb_required"))
+        try:
+            with recognition_request():
+                match = identity(tmdb, mapping, mapping.get("tmdb_id"), respect_content_filter=True)
+                return match, rule_risks(tmdb, match, self.config.verify_rules)
+        except AgentError as exc:
+            if exc.code == "invalid_mapping" or getattr(exc, "http_status", None) == 404:
+                restricted = (exc.details or {}).get("mapping_error") == "adult_content"
+                reason = "correction_restricted" if restricted else "correction_unverified"
+                code = "invalid_mapping"
+            else:
+                reason, code = "correction_unavailable", "remote_unavailable"
+            raise AgentError(code, msg(reason), details={"correction_reason": reason}) from exc
+
+    def _apply_correction(self, row, tmdb, matches, confirmed):
+        rule, mapping = matches[0]
+        evidence = {"rule": rule}
+        if "episodes" in mapping:
+            evidence["episodes"] = mapping["episodes"]
+        hint = {"correction": evidence}
+        row = replace(row, origin="correction", rule_hint=hint)
+        if len(matches) > 1:
+            evidence.update(reason="correction_ambiguous", other=matches[1][0])
+        elif ignored := match_ignore(self.config.ignore_rules, row.source.root, row.source.path):
+            evidence.update(reason="correction_ignore_conflict", ignored=ignored)
+        elif confirmed and media_identity(confirmed.record()) != mapping:
+            evidence.update(reason="correction_cache_conflict", other=confirmed.record())
+        else:
+            try:
+                match, risks = self._verify_correction(tmdb, mapping)
+            except AgentError as exc:
+                evidence["reason"] = (exc.details or {}).get("correction_reason", "tmdb_required")
+                return row
+            if confirmed and confirmed.edition:
+                match = replace(match, edition=confirmed.edition)
+            if not risks:
+                return replace(row, identity=match)
+            evidence["risks"] = risks
+            hint["rule_guess"] = match.record()
+        return row
+
     def _recognize(self, row, tmdb, goal, inherit):
-        if row.review:
+        if row.review and row.origin != "inherited":
+            # A regenerated plan relies on the operator's choice, even if the saved rule is gone.
+            if (row.rule_hint or {}).get("correction"):
+                return replace(row, rule_hint=None)
             return row
+        confirmed = row.identity if row.origin == "inherited" else None
         row = FileRecord(row.source, row.job_id, row.position, row.id, preferred_library=row.preferred_library)
-        if inherit and (match := self.store.confirmed_identity(row.source)):
-            return replace(row, identity=match, origin="inherited", review="confirmed")
-        if packaged_extra(row.source.path):
-            return replace(row, skip_reason="packaged_extra", origin="rule")
-        if goal != "organize_and_scrape":
+        matches = [(rule, mapping) for rule in self.config.corrections
+                   if (mapping := correction_match(rule, row.source.root, row.source.path))]
+        if inherit or matches:
+            confirmed = self.store.confirmed_identity(row.source)
+        if matches:
+            return self._apply_correction(row, tmdb, matches, confirmed)
+        if confirmed:
+            return replace(row, identity=confirmed, origin="inherited", review="confirmed")
+        row = self._apply_ignore_rule(row)
+        if row.skip_reason or goal != "organize_and_scrape":
             return row
         parsed = parse(Path(row.source.path).stem)
         try:
@@ -237,10 +308,14 @@ class PlanningService:
     def _resolved(records, videos):
         return {i: records[i].identity or "ignore" for i in videos if records[i].identity or records[i].skip_reason}
 
-    def _identify(self, refs, records, videos, tmdb, task_id, goal, inherit):
+    def _identify(self, refs, records, videos, pairs, tmdb, task_id, goal, inherit):
         task_type = "complex_collection" if len(videos) > 1 else "recognition"
         for i in videos:
             records[i] = self._recognize(records[i], tmdb, goal, inherit)
+        # A retry cannot undo an operator's skip or ask the model to skip a restored file again.
+        excluded = {i for i in videos if records[i].skip_reason == "packaged_extra"
+                    or records[i].review in {"ignore", "restored"} or records[i].origin == "correction"}
+        videos = [i for i in videos if i not in excluded]
         unresolved = sorted(set(videos) - self._resolved(records, videos).keys())
         if not unresolved or not task_id:
             return {}, unresolved
@@ -255,12 +330,16 @@ class PlanningService:
         question = hint_question(hints, refs) if hints else ""
         batch = {"planner_status": "requested", "question": question, "backend_indices": unresolved}
         if inherit:
-            self.store.save_decisions(task_id, records, batch)
-        extras = {i for i in videos if records[i].skip_reason == "packaged_extra"}
-        parents = {Path(ref["path"]).parent.as_posix() for ref in refs}
+            # Model requests may wait or fail. Commit rule skips with their subtitles
+            # only once the batch has a main video in _finish_plan.
+            provisional = [replace(row, skip_reason=None) if row.skip_reason == "packaged_extra" else row
+                           for row in records]
+            self.store.save_decisions(task_id, provisional, batch)
+        excluded.update(i for i, (owner, _) in pairs.items() if owner in excluded)
+        parents = {Path(ref["path"]).parent.as_posix() for i, ref in enumerate(refs) if i not in excluded}
         context = [{"index": i, "name": Path(ref["path"]).name, "source": ref["root"],
                     **({"path": ref["path"]} if len(parents) > 1 else {}), **hints.get(i, {})}
-                   for i, ref in enumerate(refs) if i not in extras]
+                   for i, ref in enumerate(refs) if i not in excluded]
         if len(parents) == 1:
             goal += f"\nSource collection directory: {next(iter(parents))}"
         request = DecisionRequest(task_id, goal, context, unresolved)
@@ -272,14 +351,12 @@ class PlanningService:
         batch.update(planner_status=result.status, question=result.question or question)
         if result.status not in {"resolved", "needs_input"}:
             return batch, unresolved
-        return self._verify_result(tmdb, request, task_type, result, batch, refs, records,
-                                   [i for i in videos if i not in extras])
+        return self._verify_result(tmdb, request, task_type, result, batch, refs, records, videos, excluded)
 
-    def _verify_result(self, tmdb, request, task_type, result, batch, refs, records, videos):
+    def _verify_result(self, tmdb, request, task_type, result, batch, refs, records, videos, excluded):
         allowed = set(request.unresolved)
         current = self._resolved(records, videos)
-        entries = [m for m in result.mappings if type(m.get("index")) is not int or m["index"] in videos
-                   or not 0 <= m["index"] < len(refs) or records[m["index"]].skip_reason != "packaged_extra"]
+        entries = [m for m in result.mappings if type(m.get("index")) is not int or m["index"] not in excluded]
         matched, skips, issues, unexpected = verify_backend_mappings(tmdb, entries, allowed, refs, current)
         proposed = {m["index"]: m for m in entries if type(m.get("index")) is int}
         rejected = sorted(i for i in issues if proposed[i].get("ignore") is not True)
@@ -328,7 +405,9 @@ class PlanningService:
             if not dispute:
                 for i in remaining:
                     entry = proposed.get(i, {})
-                    reason = f"unverified_{entry.get('reason') or 'supplement'}" if entry.get("ignore") is True else "unresolved"
+                    reason = "unverified_supplement" if entry.get("ignore") is True else "unresolved"
+                    if entry.get("ignore") is True and entry.get("reason") in ("adult_content", "duplicate_version"):
+                        reason = "unverified_" + entry["reason"]
                     records[i] = replace(records[i], review_reason=reason, review_detail=(issues.get(i) or batch["question"])[:300])
                 return batch, []
             batch["question"] = dispute
@@ -371,12 +450,19 @@ class PlanningService:
                 return {"status": "needs_input", "unresolved": sorted(unavailable),
                         "question": msg("some_unreadable")}
         records = self._source_records(task_id, refs)
+        if changed:
+            records = [unpair_replaced_video(row, changed) for row in records]
         videos = [i for i, row in enumerate(records) if Path(row.source.path).suffix.lower() in VIDEO]
         selected, batch, unresolved = set(), {}, []
         with recognition_request():
             tmdb = self.tmdb(required=False)
         if manual:
             selected = self._edit_records(records, refs, mappings, tmdb, unavailable or {}, changed)
+        download_files = job.task.download["files"] if job and job.task.download else ()
+        pairs = subtitle_pairs(records, download_files)
+        for i in pairs:
+            if records[i].skip_reason:
+                records[i] = replace(records[i], skip_reason=None, skip_evidence=None)
         if manual and task_id:
             batch = self.store.batch(task_id)
             sources = {(r.source.root, r.source.path): r.position for r in records}
@@ -386,12 +472,14 @@ class PlanningService:
             placed = {sources[key] for key, p in placements.items() if p.state == "placed"}
             videos = [i for i in videos if i not in placed]
             for i in videos:
-                if not records[i].identity and not records[i].skip_reason and not records[i].review and packaged_extra(refs[i]["path"]):
-                    records[i] = replace(records[i], origin="rule", skip_reason="packaged_extra")
+                row = records[i]
+                if not job.plan_id and not (row.identity or row.skip_reason or row.review or row.review_reason
+                                            or row.origin == "correction"):
+                    records[i] = self._apply_ignore_rule(row)
         else:
             with recognition_request():
-                batch, unresolved = self._identify(refs, records, videos, tmdb, task_id,
-                                                       job.goal if job else "organize_and_scrape", not job or not job.plan_id)
+                batch, unresolved = self._identify(refs, records, videos, pairs, tmdb, task_id,
+                                                   job.goal if job else "organize_and_scrape", not job or not job.plan_id)
         changed.update(self._refresh_plan_sources(refs, unavailable=unavailable))
         if changed and (review_token or any(m["index"] in changed and "source_revision" in m for m in mappings or [])):
             raise AgentError("plan_changed", msg("source_help"))
@@ -401,26 +489,33 @@ class PlanningService:
             records[i] = FileRecord(MediaRef.from_record(refs[i]), task_id, i)
         question = "" if manual else batch.get("question", "")
         if changed:
+            records = [unpair_replaced_video(row, changed) for row in records]
+            pairs = subtitle_pairs(records, download_files)
             question = self._changed_review(refs, changed)["question"]
         pending = set(unresolved).union(changed, unavailable or {})
-        result = self._finish_plan(refs, records, videos, pending, question, selected, job,
-                                   preview, review_token, unavailable or {}, mappings, approve)
+        result = self._finish_plan(refs, records, videos, pairs, pending, question, selected, job,
+                                   preview, review_token, unavailable or {}, mappings, approve, tmdb)
         if task_id and not preview:
             if result["status"] == "needs_input" and batch.get("planner_status") == "waiting" and not manual:
                 result["status"] = "waiting"
             result["_decisions"] = records, batch
         return result
 
-    def _finish_plan(self, refs, records, videos, pending, question, selected, job,
-                     preview, review_token, unavailable, mappings, approve):
+    def _finish_plan(self, refs, records, videos, pairs, pending, question, selected, job,
+                     preview, review_token, unavailable, mappings, approve, tmdb):
         policy = self._job_policy(job) if job else None
         resolved = self._resolved(records, videos)
-        skipped, deferred = [], []
+        retained = any(records[i].identity for i in videos if i not in unavailable)
+        skips, deferred, corrections = {}, [], []
         for i in videos:
             row = records[i]
             if i in unavailable:
                 resolved.pop(i, None)
                 continue
+            if correction := (row.rule_hint or {}).get("correction"):
+                corrections.append({"root": row.source.root, "path": row.source.path, **correction})
+                if not row.identity:
+                    question = question or correction_text(correction)
             if not selected and pending and row.skip_reason == "duplicate_version":
                 continue
             if row.review_reason:
@@ -435,14 +530,24 @@ class PlanningService:
                         records[i] = replace(row, skip_reason=None, skip_evidence=None, candidate=None, review="needs_review")
                         continue
                     skip["retained_source"] = refs[kept]
-                if row.skip_reason == "packaged_extra" and not any(records[j].identity for j in videos):
+                if row.skip_reason == "packaged_extra" and not retained:
                     pending.add(i)
                     records[i] = replace(row, skip_reason=None)
                     question = question or msg("only_extras")
                     continue
-                skipped.append(skip)
+                skips[i] = skip
             elif not row.identity:
                 pending.add(i)
+        for i, (owner, _) in pairs.items():
+            if owner not in skips or i in pending:
+                continue
+            video = skips[owner]
+            evidence = {"video_index": owner}
+            if "rule" in video:
+                evidence["rule"] = video["rule"]
+            records[i] = replace(records[i], skip_reason=video["reason"], skip_evidence=evidence)
+            skips[i] = {**refs[i], "reason": video["reason"], **evidence}
+        skipped = [skips[i] for i in sorted(skips)]
         if pending:
             incomplete = {"status": "needs_input", "unresolved": sorted(pending),
                           "question": question or unresolved_question(refs, pending), "skipped_sources": skipped}
@@ -454,12 +559,23 @@ class PlanningService:
         if any(work["type"] == "tv" for work in works):
             existing, ambiguous = existing_work_dirs(self.files.root("library"), self.store, works,
                                                        self.config.storage_version, listing)
+        classifications = {}
+        if self.config.categories:
+            for index, work in resolved.items():
+                if isinstance(work, MediaIdentity):
+                    row = records[index]
+                    classifications[index] = self._classification(
+                        work, row.source.root, tmdb, preferred=row.preferred_library,
+                        existing=existing.get((work.kind, work.tmdb_id)))
         readable = [{k: v for k, v in ref.items() if k != "fingerprint"} if i in unavailable else ref
                     for i, ref in enumerate(refs)]
         items = make_items(self.files, readable, resolved, self.config.link_mode, self.config.destinations,
-                           existing, self.config.layout["libraries"], records,
-                           job.task.download["files"] if job and job.task.download else ())
-        body = OrganizationBody(self.config.policy_version, self.config.storage_version, policy, ambiguous or None)
+                           existing, self.config.layout["libraries"], records, pairs, naming=self.config.naming,
+                           classifications=classifications)
+        selections = [{"root": refs[i]["root"], "path": refs[i]["path"], **selection}
+                      for i, selection in classifications.items()]
+        body = OrganizationBody(self.config.policy_version, self.config.storage_version, policy, ambiguous or None,
+                                corrections=corrections or None, classifications=selections or None)
         plan = LinkPlan("", "organization", "ready", body, tuple(items), {},
                         skipped_sources=skipped or None, needs_review=deferred or None)
         report = {"valid": True, "conflicts": {}}
@@ -566,6 +682,8 @@ class PlanningService:
         return {**report, "valid": report["valid"] and bool(plan.items) and not pending,
                 "review_token": hashlib.sha256(encode(evidence).encode()).hexdigest(),
                 "items": [i.record() for i in plan.items], "skipped_items": [i.record() for i in plan.skipped_items or ()],
+                **({"corrections": plan.body.corrections} if plan.body.corrections else {}),
+                **({"classifications": plan.body.classifications} if plan.body.classifications else {}),
                 "skipped_sources": plan.skipped_sources or [], "ambiguous_existing_works": plan.body.ambiguous_existing_works or [],
                 "deferred_sources": [*(plan.needs_review or []), *({**refs[i], "reason": "unresolved"} for i in sorted(pending))],
                 "unavailable": [{"root": refs[i]["root"], "path": refs[i]["path"], "explanation": explain(code)}

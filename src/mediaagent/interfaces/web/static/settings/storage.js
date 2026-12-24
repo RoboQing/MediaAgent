@@ -4,6 +4,8 @@ import { html, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke } from '../api.js';
 import { Notice, StorageLayout } from '../ui.js';
 import { LibraryEditor } from './libraries.js';
+import { CategoryRules } from './categories.js';
+import { NamingTemplates } from './naming.js';
 import { FolderChoice } from './folder-browser.js';
 import { Feedback, Fields, History, lockReason, segment, sourceNames, useAction, useFormDraft, useLoad } from './fields.js';
 import { matchesPage, sections } from './policy.js';
@@ -128,6 +130,7 @@ export function Storage({ data, status, version, guideStep }) {
       root=${value(libraryKey) || (guideStep ? roots.value?.recommended_library : '') || ''}
       chooseRoot=${p => edit(libraryKey, p)} markerEdits=${changes(true)} onSaved=${() => clear(true)} />
     <${Notice} message=${status?.library_error} />
+    ${!guideStep && html`<${CategoryRules} data=${data} version=${version} /><${NamingTemplates} data=${data} />`}
     ${!guideStep && html`<form class="settings-block" aria-label=${t('downloadFolder')} data-dirty=${sourcesDirty} onSubmit=${submitSources}>
       <h3>${t('downloadFolder')}</h3><p>${Object.keys(data.settings).some(k => k.startsWith('qbittorrent.')) ? t('completedQbit') : t('selectDownloads')}</p>
       <fieldset disabled=${!data.file.writable || sourcesSave.busy}>

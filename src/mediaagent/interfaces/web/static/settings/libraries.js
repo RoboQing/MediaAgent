@@ -6,6 +6,7 @@ import { Notice, TmdbLink } from '../ui.js';
 import { SectionChoice } from './services.js';
 import { Language } from './language.js';
 import { FolderChoice } from './folder-browser.js';
+import { categoriesKey } from './policy.js';
 import { Feedback, Fields, useAction, useLoad } from './fields.js';
 
 const compose = `services:
@@ -57,6 +58,7 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
   const initial = guideStep ? report?.suggestions || [] : saved('libraries');
   const rows = draft?.['library.libraries'] || initial;
   const rules = draft?.['library.exceptions'] ?? saved('exceptions') ?? [];
+  const categories = draft?.[categoriesKey] ?? data.settings[categoriesKey]?.value ?? [];
   const selected = rows.filter(row => !row.off);
   const catalog = plex.value?.revision === data.revision && !plex.loading && !plex.error ? plex.value : null;
   const sectionsLocked = !data.file.writable || data.settings['library.libraries']?.locked;
@@ -115,8 +117,10 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
     const edits = { 'library.libraries': source.map(r => r === original ? { ...r, ...values } : r) };
     if (Object.hasOwn(values, 'name') && values.name !== old) {
       for (const [key, name] of Object.entries(defaultKeys)) if (name === old) edits[key] = values.name;
-      if (rules.some(r => r.library === old)) {
-        edits['library.exceptions'] = rules.map(r => r.library === old ? { ...r, library: values.name } : r);
+      for (const [key, entries] of [['library.exceptions', rules], [categoriesKey, categories]]) {
+        if (entries.some(r => r.library === old)) {
+          edits[key] = entries.map(r => r.library === old ? { ...r, library: values.name } : r);
+        }
       }
     }
     return edits;
@@ -135,6 +139,7 @@ export function LibraryEditor({ data, guideStep, root, chooseRoot, markerEdits =
     const row = rows[index];
     if (defaults[row.type] === row.name) return setIssue(libraryCopy.defaultReference(row.type));
     if (rules.some(rule => rule.library === row.name)) return setIssue(t('removeLibraryExceptions'));
+    if (categories.some(rule => rule.library === row.name)) return setIssue(t('categories').referenced);
     change({ 'library.libraries': rows.filter((_, i) => i !== index) });
   }
   const checks = checksFor(linkReport?.link_checks, mode, path);

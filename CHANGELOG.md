@@ -1,5 +1,24 @@
 # 更新日志
 
+## v0.4.0
+
+这次可以把经常重复的整理选择记下来。在新任务里，先看哪些文件会被跳过，再看每一集会放进哪个库、叫什么名字。
+
+- **只收正片**。默认识别样片、预告片和花絮目录。任务里能看到跳过的理由和随片字幕，一次改回不会改动长期规则。
+- **记住这部剧的季号**。修正一集后，可以查看同批哪些文件也会匹配，再决定要不要记住。每集都会用自己的集号重新核验，遇到冲突会请你审阅。
+- **把动画电影单独放一个库**。可以从动画、纪录片、儿童、综艺、华语预设开始，试算熟悉的作品。已有剧集继续放在原来的目录里。
+- **预览文件名**。电影与剧集可以分开设置，也能加入画质。可在保存前查看视频和配套字幕的完整路径。
+
+这些设置只影响新方案。已经整理好的文件和待批准的方案保留原样。已有部署请先备份配置和状态目录，使用 v0.3.3 或更早版本的用户请先阅读 [v0.3.5 升级说明](https://github.com/RoboQing/MediaAgent/releases/tag/v0.3.5)。
+
+[设置整理偏好](https://github.com/RoboQing/MediaAgent/blob/v0.4.0/docs/guides/automation-and-approval.md) · [命令行用法](https://github.com/RoboQing/MediaAgent/blob/v0.4.0/docs/reference/cli.md)
+
+### English
+
+Preview which videos and subtitles will be skipped, remember a series correction for later episodes, route titles to libraries using TMDB metadata and try filename templates on a real job. Preferences apply to new plans. Existing files and pending plans keep their locations.
+
+[Set up your preferences](https://github.com/RoboQing/MediaAgent/blob/v0.4.0/docs/guides/automation-and-approval.en.md) · [CLI reference](https://github.com/RoboQing/MediaAgent/blob/v0.4.0/docs/reference/cli.en.md)
+
 ## v0.3.5
 
 本次发布合并了 v0.3.4 的整理流程改进和 v0.3.5 的双语支持。第一次使用可以从[图解入门](https://github.com/RoboQing/MediaAgent/blob/v0.3.5/docs/getting-started/first-run.md)开始。

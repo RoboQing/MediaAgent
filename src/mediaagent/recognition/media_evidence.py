@@ -21,12 +21,14 @@ ENTRIES = (
 def seconds(value):
     try:
         value = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return round(value, 3) if math.isfinite(value) and value >= 0 else None
 
 
 def tags(record, *names):
+    if not isinstance(record.get("tags"), dict):
+        return {}
     values = {key.casefold(): value for key, value in record.get("tags", {}).items()}
     return {key: value[:500] for key in names if isinstance(value := values.get(key), str) and value}
 
@@ -44,6 +46,9 @@ def probe_video(path, timeout=15):
         if len(result.stdout) > 2 * 1024 * 1024:
             raise ValueError("oversized ffprobe response")
         data = json.loads(result.stdout)
+        if (not isinstance(data, dict) or not isinstance(data.get("streams", []), list)
+                or not isinstance(data.get("format", {}), dict) or not isinstance(data.get("chapters", []), list)):
+            raise ValueError("unexpected ffprobe response")
     except FileNotFoundError as exc:
         raise AgentError("missing_dependency", msg("provider_ffprobe")) from exc
     except subprocess.TimeoutExpired as exc:
@@ -56,18 +61,20 @@ def probe_video(path, timeout=15):
     kind_fields = {"video": ("width", "height", "avg_frame_rate"), "audio": ("channels",), "subtitle": ()}
     streams = []
     for stream in data.get("streams", [])[:256]:
+        if not isinstance(stream, dict):
+            continue
         kind = stream.get("codec_type")
-        if kind not in kind_fields:
+        if not isinstance(kind, str) or kind not in kind_fields:
             continue
         disposition = stream.get("disposition", {})
-        if disposition.get("attached_pic"):
+        if not isinstance(disposition, dict) or disposition.get("attached_pic"):
             continue
         fields = ("index", "codec_name", *kind_fields[kind])
         streams.append({"type": kind, **{key: stream[key] for key in fields if key in stream},
                         **tags(stream, "language", "title"),
-                        **{key: bool(disposition[key]) for key in ("default", "forced") if key in disposition}})
+                        **{key: bool(disposition[key]) for key in ("default", "forced") if disposition.get(key) in (0, 1)}})
     info = data.get("format", {})
     chapters = [{"start_seconds": seconds(chapter.get("start_time")), "end_seconds": seconds(chapter.get("end_time")),
-                 **tags(chapter, "title")} for chapter in data.get("chapters", [])[:500]]
+                 **tags(chapter, "title")} for chapter in data.get("chapters", [])[:500] if isinstance(chapter, dict)]
     return {"size_bytes": before[2], "duration_seconds": seconds(info.get("duration")),
             "format": info.get("format_name"), **tags(info, "title"), "streams": streams, "chapters": chapters}

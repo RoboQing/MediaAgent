@@ -156,6 +156,11 @@
     "output": "Output price",
     "cache_read": "Cache read price",
     "cache_write": "Cache write price",
+    "preferences.categories": "Library routing rules",
+    "preferences.movie": "Movie filenames",
+    "preferences.tv": "TV filenames",
+    "preferences.ignore": "Ignore rules",
+    "preferences.corrections": "Saved corrections",
     "ui.language": "Interface language",
     "library.libraries": "Libraries",
     "library.exceptions": "Exceptions",
@@ -218,6 +223,17 @@
     "sources": "Download folder",
     "mount_markers": "Mount marker"
   },
+  "ignoreRules": {
+    "keep": "No ignore rule matched",
+    "sample": "Sample marker “{matched}”",
+    "trailer": "Trailer marker “{matched}”",
+    "extras": "Extras folder “{matched}”",
+    "suffix": "Filename ends with “{matched}”",
+    "folder": "Folder “{matched}”",
+    "other": "Matched an ignore rule",
+    "paths": "Choose 1 to 100 videos in a configured source folder.",
+    "video": "Select a video in this source folder."
+  },
   "sections": {
     "downloader": [
       "qbittorrent",
@@ -257,9 +273,14 @@
       "library.seed_nfo",
       "library.libraries",
       "library.defaults",
-      "library.exceptions"
+      "library.exceptions",
+      "preferences.categories",
+      "preferences.movie",
+      "preferences.tv"
     ],
     "automation": [
+      "preferences.ignore",
+      "preferences.corrections",
       "automation",
       "permissions",
       "permissions.refresh_plex"
@@ -615,8 +636,6 @@
     "io_error": ["Could not read or write the file.", ["The disk is full.", "Write access is missing.", "Storage disconnected temporarily."], "Check the available space and write access to the library folder.", "storage", null],
     "missing_dependency": ["A required component is missing.", ["The image lacks a component such as 7-Zip or ffprobe."], "Use the official image or install the missing component and restart.", null, null],
     "not_found": ["Item not found.", ["It has been deleted.", "The link has expired."], "Return to the list and select it again.", null, null],
-    "pal_probe_failed": ["An internal compatibility check failed.", ["This check is for internal testing only."], "No action needed. Report the issue if it persists.", null, null],
-    "pal_revision": ["An internal compatibility check failed.", ["This check is for internal testing only."], "No action needed. Report the issue if it persists.", null, null],
     "permission_denied": ["You do not have permission for this action.", ["Automation is set to Consult.", "The required permission is off.", "This action requires manual approval."], "Check the required permissions under Settings → {page}.", "automation", null],
     "plan_impact": ["Saving these settings will invalidate pending plans.", ["These plans depend on the current settings."], "Check how many plans are affected before saving.", null, null],
     "plan_changed": ["The plan changed after your review.", ["Files or recognition results were just updated."], "Review the latest plan.", null, null],

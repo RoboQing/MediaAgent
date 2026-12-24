@@ -9,8 +9,10 @@ MediaAgent checks each proposed movie or episode against TMDB before it can ente
 MediaAgent uses the following order of precedence.
 
 1. **Manually confirmed mappings.** Mappings confirmed in a job with `jobs resume --mappings` carry over to future plans for the same file, identified by its source and fingerprint. A mapping supplied to `mediaagent plan --mappings` applies only to that plan.
-2. **Filename rules.** Rules extract a title, year, season and episode, then look up the corresponding TMDB entry.
-3. **Model backend.** Files that rules cannot confirm go to a model along with rule suggestions and reasons for uncertainty. Without a model they go to manual review.
+2. **[Saved corrections](../guides/automation-and-approval.en.md#use-a-correction-for-the-next-episode).** When you choose to remember a match, future videos with the same source and filename pattern can reuse the title and season. Each file keeps its own episode numbers for verification. A conflict with a confirmed file, ignore rule or another correction needs review.
+3. **[Ignore rules](../guides/automation-and-approval.en.md#keep-just-the-main-feature).** By default, MediaAgent skips samples, trailers and videos in extras folders. Paired subtitles follow their video. Choose **Undo skip** to keep one video for this job.
+4. **Filename rules.** Rules extract a title, year, season and episode, then look up the corresponding TMDB entry.
+5. **Model backend.** Files that rules cannot confirm go to a model along with rule suggestions and reasons for uncertainty. Without a model they go to manual review.
 
 A manual mapping list looks like this.
 
@@ -60,7 +62,7 @@ If even one file in a collection needs model review, the model receives the coll
 
 When only part of a collection can be identified, verified files can still proceed. The rest stay in the download folder. The plan lists them in `notes.needs_review` with reasons and explanations. Unresolved files alone do not put the whole batch in `NEEDS_INPUT`. A configured independent reviewer must also agree with partial results.
 
-**Extras.** Logos, menus, NCOP/NCED, PV/CM, previews and TV spots can be skipped as extras when the model identifies them as such and the filename supports that classification. They appear in `notes.skipped_sources`. Without filename evidence, proposed skips appear in `needs_review` with `unverified_supplement`.
+**Extras.** If the model suggests skipping a disc menu or a creditless opening or ending, MediaAgent checks for filename markers such as Menu, NCOP or NCED. It can skip `Menu.mkv`. A numbered episode such as `A.Series.S00E01.Menu.mkv` needs your review. The model cannot turn a disabled sample, trailer or extras rule back on.
 
 **Duplicate versions.** The model may propose skipping an extra version of an episode if it identifies the retained file and both have the same verified identity.
 
@@ -70,6 +72,7 @@ The `include_adult` setting under `[tmdb]` defaults to `false`. It affects TMDB 
 
 - Regular searches exclude adult entries. Supplementary searches return only identification fields such as ID, title and date for adult candidates, marked `excluded`.
 - A filename rule matching such an entry skips it without calling a model.
+- MediaAgent checks the adult flag before saving a correction. If a saved rule matches a filtered title, the file waits for review.
 - When a model proposes skipping a file for `adult_content`, MediaAgent verifies the adult flag with TMDB before accepting the skip.
 
 Skipped files remain in the download folder and appear in `skipped_sources`. A direct `tmdb_id` mapping from a human or model verifies identity, season and episodes without checking the `adult` flag. Such mappings can still enter a plan.

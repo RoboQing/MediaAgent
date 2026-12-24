@@ -1,18 +1,21 @@
 """Inspect source media, library files and TMDB metadata."""
 
 import re
+import stat
 from itertools import islice
 
 from ..i18n import msg
 from ..capabilities import OFFSET, PAGE_100, TMDB_ID, capability
 from ..config import AgentError
 from ..config.catalog import SETTINGS_CATALOG
+from ..config.preferences import default_ignore_rules, match_ignore, validate_ignore_rules
 from ..domain import VIDEO
-from ..library.files import media_files
+from ..library.files import media_files, reparse
 from ..paths.validation import source_relative
 from ..recognition import anidb
 from ..recognition.media_evidence import probe_video
 from ..recognition.recognition import parse
+from .explanations import ignore_rule_text
 
 
 def _library_matches(root, queries):
@@ -25,6 +28,58 @@ def _library_matches(root, queries):
 
 
 class MediaQueryService:
+    def _ignore_preview_paths(self, source, paths):
+        root = self.files.root(source)
+        if paths is None:
+            for path, info in media_files(root):
+                if path.suffix.lower() in VIDEO and stat.S_ISREG(info.st_mode) and not reparse(info):
+                    yield source_relative(path.relative_to(root).as_posix()).as_posix()
+            return
+
+        if not isinstance(paths, list) or not 1 <= len(paths) <= 100 or not all(isinstance(p, str) for p in paths):
+            raise AgentError("invalid_arguments", SETTINGS_CATALOG["ignoreRules"]["paths"])
+        for name in dict.fromkeys(paths):
+            relative = source_relative(name).as_posix()
+            try:
+                path = self.files.file(root, relative)
+            except OSError as exc:
+                raise AgentError("file_unavailable", msg("restore_access")) from exc
+            if path.suffix.lower() not in VIDEO:
+                raise AgentError("invalid_media", SETTINGS_CATALOG["ignoreRules"]["video"])
+            yield relative
+
+    @capability("read", limit=PAGE_100, offset=OFFSET, paths={"minItems": 1, "maxItems": 100},
+                rules={"maxItems": 64})
+    def preview_ignore_rules(self, source: str | None = None, rules: list[dict] | None = None, paths: list[str] | None = None,
+                             limit: int = 50, offset: int = 0, expected_revision: str | None = None):
+        """Check saved or draft rules against actual source videos without creating a job."""
+        self.bounds(limit, offset, 100)
+        if expected_revision is not None and expected_revision != self.config.fingerprint[2]:
+            raise AgentError("configuration_changed", msg("revision"))
+        if source is None and rules is None and paths is None:
+            return {"rules": self.config.ignore_rules, "defaults": default_ignore_rules(),
+                    "revision": self.config.fingerprint[2]}
+        if source not in self.config.roots:
+            raise AgentError("not_found", msg("app_source_root"))
+        if rules is None:
+            rules = self.config.ignore_rules
+        else:
+            validate_ignore_rules(rules, self.config.roots)
+        # Matches come first. Count the whole source but retain only the requested prefix.
+        matches, others = [], []
+        total = matched = 0
+        for path in self._ignore_preview_paths(source, paths):
+            rule = match_ignore(rules, source, path)
+            total += 1
+            if rule:
+                matched += 1
+            group = matches if rule else others
+            if len(group) < offset + limit:
+                group.append((path, rule))
+        items = [{"path": path, "rule": rule, "reason_text": ignore_rule_text(rule)}
+                 for path, rule in (matches + others)[offset:offset + limit]]
+        return {"items": items, "total": total, "matched": matched, "defaults": default_ignore_rules()}
+
     @capability('read', audiences=('mcp', 'chat', 'goal'))
     def inspect_collection(self, source: str, directory: str = "", limit: int = 100, offset: int = 0):
         self.bounds(limit, offset)

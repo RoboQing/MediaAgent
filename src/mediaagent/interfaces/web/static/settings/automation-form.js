@@ -5,6 +5,9 @@ import { approvalChoices, approvalPresets as presets, fieldLabels, optionLabels,
 import { Info, PlanInfo } from '../ui.js';
 import { Feedback, lockReason, parseField, sameFieldInput, sourceNames, useAction } from './fields.js';
 import { AutomationList, describeOverride, inheritRulePolicy, triggerRules } from './automation.js';
+import { IgnoreRules } from './ignore-rules.js';
+import { SavedCorrections } from './corrections.js';
+import { ignoreKey } from './policy.js';
 
 const controls = { mode: ['consult', 'plan', 'managed', 'autonomous'], approval: ['manual', 'auto'], execution: ['dry_run', 'apply'] };
 const syncKey = 'automation.sync_downloads';
@@ -69,7 +72,8 @@ export function automationDraft(rows, choice, edits, suggestions) {
     }
   }
   const values = Object.fromEntries(Object.entries(rows)
-    .filter(([key]) => /^(automation|permissions)\./.test(key)).map(([key, row]) => [key, row.value]));
+    .filter(([key]) => key === ignoreKey || /^(automation|permissions)\./.test(key))
+    .map(([key, row]) => [key, row.value]));
   Object.assign(values, changes);
   const mode = values['automation.mode'] ?? 'plan';
   const approval = 'automation.approval';
@@ -240,6 +244,9 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
       <button type="button" disabled=${action.busy || Boolean(locked('automation.triggers'))}
         onClick=${() => edit('automation.triggers', inheritRulePolicy(rules))}>${t('inheritRules')}</button>
     </section>`}
+    ${!finish && rows[ignoreKey] && html`<${IgnoreRules} row=${rows[ignoreKey]} value=${values[ignoreKey]}
+      roots=${lists.roots} revision=${data.revision} refresh=${data.refresh}
+      busy=${action.busy} locked=${locked(ignoreKey)} edit=${v => edit(ignoreKey, v)} />`}
     <fieldset disabled=${action.busy}>
     <details><summary>${settingsCopy.advanced}</summary>
       <section><h3>${settingsCopy.approvalAndExecution}</h3>
@@ -260,5 +267,6 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
       ${waitingForReport && html`<small role="status">${settingsCopy.waitForServiceCheck}</small>`}
       <button type="submit" class="primary" disabled=${waitingForReport || action.busy || !data.file.writable || !finish && !changed}>
       ${finish ? settingsCopy.finish : t('save')}</button></div>
-  </form>`;
+  </form>
+  ${!finish && html`<${SavedCorrections} data=${data} />`}`;
 }

@@ -1,11 +1,32 @@
 """TMDB metadata client."""
 
+import re
+
+from ...domain import matches_tmdb_season
 from ...errors import AgentError
 from ...i18n import msg
 from ..http import HTTP, endpoint, secret
 
 
 ADULT_EXCLUDED = "adult titles are disabled; skip this release with reason adult_content"
+
+
+def category_facts(kind, record):
+    """Extract identifiers from verified work details. Keep empty lists distinct from missing data."""
+    facts = {}
+    genres = record.get("genres")
+    if isinstance(genres, list) and all(isinstance(g, dict) and type(g.get("id")) is int and g["id"] > 0 for g in genres):
+        facts["genres"] = [g["id"] for g in genres]
+    countries = record.get("origin_country")
+    if kind == "movie" and "production_countries" in record:
+        rows = record["production_countries"]
+        countries = [r.get("iso_3166_1") if isinstance(r, dict) else None for r in rows] if isinstance(rows, list) else None
+    if isinstance(countries, list) and all(isinstance(c, str) and re.fullmatch("[A-Z]{2}", c) for c in countries):
+        facts["countries"] = countries
+    language = record.get("original_language")
+    if isinstance(language, str) and re.fullmatch("[a-z]{2}", language):
+        facts["languages"] = [language]
+    return facts
 
 
 class TMDB:
@@ -65,7 +86,10 @@ class TMDB:
         return self.get(f"/{kind}/{tmdb_id}").get("adult") is True
 
     def episodes(self, tmdb_id, season):
-        return self.get(f"/tv/{int(tmdb_id)}/season/{int(season)}").get("episodes", [])
+        details = self.get(f"/tv/{int(tmdb_id)}/season/{int(season)}")
+        if not matches_tmdb_season(details, tmdb_id, season) or not isinstance(details.get("episodes", []), list):
+            raise AgentError("invalid_mapping", msg("correction_unverified"))
+        return details.get("episodes", [])
 
     def episode_groups(self, tmdb_id):
         """Alternative orderings (absolute, DVD, production, ...) that TMDB knows for a show."""

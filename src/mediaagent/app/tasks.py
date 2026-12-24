@@ -9,8 +9,9 @@ import hashlib
 from pathlib import Path
 from ..i18n import msg
 from ..capabilities import REFS, capability
-from .explanations import (PROBLEMS, TASK_MESSAGES, display_job, explain, failure_explanation, file_title, job_problem,
-                           job_title, recognition_failed, review_notes, status_text)
+from .categories import classification_text
+from .explanations import (PROBLEMS, TASK_MESSAGES, correction_text, display_job, explain, failure_explanation, file_title,
+                           ignore_rule_text, job_problem, job_title, recognition_failed, review_notes, status_text)
 from .planning import source_revision
 from .library import explain_mount_warning
 from .secrets import public_diagnostic_path
@@ -21,6 +22,7 @@ from ..config.catalog import SETTINGS_CATALOG
 from ..config.file_service import CALL_AUDIENCE
 from ..domain import SUBTITLE, VIDEO, FileRecord, Job, JobStatus, JobStep, MediaRef, Placement, TaskPayload, TaskPolicy, reviewed_items
 from ..jobs.job_steps import policy_changed, Transition, PLAN_ERRORS, PlanStep, advance_step, execution_status, failed_step, next_plan_step, planned_step
+from ..store.file_records import skipped_records, unpair_replaced_video
 from ..store.store import encode
 from ..recognition.recognition import media_identity, subtitle_owner, video_candidates
 
@@ -358,10 +360,11 @@ class TaskService:
         if job:
             if job["event_key"] and (snapshot := job["body"].get("download")):
                 records = [*self.store.download_reviews(snapshot), *records]
-            for row in records:
+            current = (r for r in records if r.source.fingerprint
+                       and r.source.fingerprint == sources.get((r.source.root, r.source.path)))
+            for row in skipped_records(current):
                 key = row.source.root, row.source.path
-                if row.skip_reason and row.source.fingerprint and row.source.fingerprint == sources.get(key):
-                    results.setdefault(key, Placement("skipped", job_id=row.job_id, skip_reason=row.skip_reason))
+                results.setdefault(key, Placement("skipped", job_id=row.job_id, skip_reason=row.skip_reason))
         return results
 
     def _placed_row(self, key, placement, job_id, position):
@@ -378,6 +381,10 @@ class TaskService:
         statuses = {**labels["status"], **downloads["placement"]}
         reasons = {**labels["reasons"], **downloads["skipReasons"], **downloads["reasons"]}
         targets = {key: (part, item) for part, _, key, item in reviewed_items(plan) if part in {"link", "conflict"}} if plan else {}
+        corrections = {(entry["root"], entry["path"]): {k: v for k, v in entry.items() if k not in {"root", "path"}}
+                       for entry in (plan or {}).get("notes", {}).get("corrections", [])}
+        classifications = {(entry["root"], entry["path"]): entry
+                           for entry in (plan or {}).get("notes", {}).get("classifications", [])}
         status = job["status"]
         conflicts = job.get("validation", {}).get("conflicts", {})
         approval_changed = status == "NEEDS_APPROVAL" and self._approval_changed(Job.from_record(job), plan)
@@ -463,6 +470,17 @@ class TaskService:
             target = placement.target if state in {"placed", "uncertain"} else (item or {}).get("target")
             note = job.get("review_notes", {}).get(str(index)) if hint and state != "conflict" and action == "correct" else None
             text = note or reasons.get(reason) or (PROBLEMS[reason][0] if reason in PROBLEMS else reasons.get(state))
+            rule = (row.skip_evidence or {}).get("rule") if reason == "packaged_extra" else None
+            if rule:
+                text = ignore_rule_text(rule)
+            elif state == "unrecognized" and not changed and (row.skip_evidence or {}).get("rule"):
+                text = msg("only_extras")
+            correction = None if changed else corrections.get(key) or (row.rule_hint or {}).get("correction")
+            classification = None if changed else classifications.get(key)
+            if correction and (state in {"approval", "planned", "preview", "placed"}
+                               or state in {"review", "unrecognized"} and action == "correct"):
+                reason = reason or correction.get("reason")
+                text = correction_text(correction)
             if reason == "placed_elsewhere":
                 text = labels["placedElsewhere"].format(target=placement.target)
             pairing = Path(path).suffix.lower() in SUBTITLE and (
@@ -486,6 +504,10 @@ class TaskService:
                 "target": target, "target_text": target or labels["unknownTarget"],
                 "library": (item or {}).get("library"), "mode": (item or {}).get("mode"),
                 "status": state, "status_text": statuses[state], "reason": reason, "reason_text": text,
+                **({"rule": rule} if rule else {}),
+                **({"correction": correction} if correction else {}),
+                **({"classification": {**classification, "reason_text": classification_text(classification)}}
+                   if classification else {}),
                 "action": action, "action_text": labels["actions"][action], "explanation": problem,
                 "candidate": candidate, "source_revision": revision, "editable": editable,
                 "unverified": bool(ref.get("unverified") and editable),
@@ -547,6 +569,8 @@ class TaskService:
             except (AgentError, OSError) as exc:
                 job["review_error"] = str(exc)
         version, observed, changed = self._review_context(job, plan=plan, refs=sources, records=records)
+        if changed:
+            records = [unpair_replaced_video(row, changed) for row in records]
         keys = {(ref["root"], ref["path"]): tuple(ref.get("fingerprint") or ()) for ref in observed}
         placements = self._placements(keys, job, records, evidence)
         if plan:
@@ -608,7 +632,8 @@ class TaskService:
                 {"root": r.source.root, "path": r.source.path, "fingerprint": list(r.source.fingerprint),
                  "identity": r.identity.record() if r.identity else "ignore",
                  **({"reason": "packaged_extra"} if r.skip_reason == "packaged_extra" else {})}
-                for r in active if r.review in {"confirmed", "ignore"} or r.skip_reason == "packaged_extra"]
+                for r in active if r.review in {"confirmed", "ignore"}
+                or r.skip_reason == "packaged_extra" and Path(r.source.path).suffix.lower() in VIDEO]
         if decision:
             job["decision"] = decision
         if "review_version" in job:
@@ -784,7 +809,8 @@ class TaskService:
         records = self.store.records(job.id)
         if job.status != JobStatus.COMPLETED or job.plan_id or not any(r.skip_reason for r in records):
             raise AgentError("invalid_state", msg("reopen_skipped"))
-        if type(index) is not int or not 0 <= index < len(records) or not records[index].skip_reason:
+        if (type(index) is not int or not 0 <= index < len(records) or not records[index].skip_reason
+                or Path(records[index].source.path).suffix.lower() not in VIDEO):
             raise AgentError("invalid_mapping", msg("select_skipped"))
         refs = job.task.refs()
         version, _, _ = self._review_context(row, refs=refs, records=records)

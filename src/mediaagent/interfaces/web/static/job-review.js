@@ -1,9 +1,10 @@
 import { statusInterval } from './list-monitor.js';
 import { readSettings, saveSettings } from './settings/revision.js';
-import { html, useEffect, useRef, useState } from './vendor/htm-preact.module.js';
+import { RememberCorrection } from './settings/corrections.js';
+import { html, useEffect, useLayoutEffect, useRef, useState } from './vendor/htm-preact.module.js';
 import { useLoad } from './settings/fields.js';
 import { invoke } from './api.js';
-import { jobApprovalMode, browseReason, pageProblems, label, libraryCopy, metadataDiagnostic, plain, t } from './strings.js';
+import { jobApprovalMode, browseReason, pageProblems, label, libraryCopy, locale, metadataDiagnostic, plain, t } from './strings.js';
 import { Disclosure, Explanation, Notice, reveal, TechnicalDetails, TmdbLink, useModal } from './ui.js';
 import { ActionResult, describe, failureText, JobProgress, ReviewStatus, RollbackAction, Rows, WorkEntry, route, useReview } from './review-ui.js';
 
@@ -158,7 +159,8 @@ function CorrectionDraft({ job, row, review, close, candidates = [] }) {
   const stale = replaced || changed || !current?.editable || version !== job.review_version || current.index !== file.index;
   const staleMessage = replaced ? t('mappingSourceReplaced') : current?.explanation?.what || t('mappingChanged');
   const input = useRef(null);
-  useEffect(() => { input.current?.focus(); input.current?.select(); }, [file]);
+  // Finish the row switch before the user can focus the next field.
+  useLayoutEffect(() => { input.current?.focus(); input.current?.select(); }, [file]);
   const candidate = file?.candidate || {};
   const edit = edits[file?.index] || {};
   const kind = edit.kind || candidate.type || (/S\d+E\d+/i.test(file?.path) ? 'tv' : 'movie');
@@ -193,6 +195,10 @@ function CorrectionDraft({ job, row, review, close, candidates = [] }) {
   const draft = !file?.video || skipped || !choosing ? edits
     : { ...edits, [file.index]: { ...edit, kind, season, episodes, choice: tmdbId } };
   const mappings = !stale && draftMappings(files, draft);
+  // A future match uses just this video's identity, never its library or edition.
+  const { library, edition, ...mapping } = !stale && file.video && draftMappings([file], draft)?.[0] || {};
+  const correction = { job_id: job.id, expected_plan_id: version, mapping };
+  const remember = file?.id + '/correction';
   const libraries = layout.value?.libraries.filter(item => item.type === kind) || [];
   const busy = review.busy || job.worker_busy;
   function switchFile(next) {
@@ -242,9 +248,14 @@ function CorrectionDraft({ job, row, review, close, candidates = [] }) {
         <option value="">${t('useSettings')}</option>
         ${libraries.map(item => html`<option value=${item.name}>${item.name}</option>`)}
       </select></label>`}
-    ${!stale && tmdbId && html`<div><${LibraryException} kind=${kind} tmdbId=${tmdbId} review=${review} at=${file.id} />
-      <small> ${t('saveAsException')}</small></div>`}
+    ${!stale && tmdbId && html`<div class="correction-options">
+      <div><${RememberCorrection} key=${JSON.stringify([title, correction, locale])} args=${correction}
+        busy=${busy} review=${review} at=${remember} /></div>
+      <div><${LibraryException} kind=${kind} tmdbId=${tmdbId} review=${review} at=${file.id} />
+        <small>${t('saveAsException')}</small></div>
     </div>`}
+    </div>`}
+    <${ActionResult} review=${review} at=${remember}>${review.error && t('corrections').separate}</${ActionResult}>
     ${stale && html`<p class="notice" role="alert" ref=${reveal} tabindex="-1">${staleMessage}</p>`}
     <${MappingPreview} ...${{ mappings, job, version, review, busy, close, stale, files, file, edits, change, skipButton, switchFile }}
       hint=${file?.video ? t(tmdbId ? 'checkMapping' : 'chooseWork') : t('pickPair')} />
@@ -343,7 +354,7 @@ function MappingPreview({ mappings, job, version, review, busy, close, hint, sta
     if (saved) close(saved, updated.status);
   }
   return html`<div>
-    ${!stale && html`<div class="folder-preview" aria-live="polite"><strong>${t('targetPath')}</strong>
+    ${!stale && html`<div class="folder-preview" aria-live="polite"><strong>${t('corrections').current} · ${t('targetPath')}</strong>
     ${preview.error ? html`<p role="alert" ref=${scrollNear}>${preview.error}</p>`
       : html`<p ref=${target && mappings.length ? showTarget : null}>${target || (mappings?.length && !result ? t('loading') : hint)}</p>`}
     ${result && html`${conflicts.length > 0 && html`<p role="alert">${t('previewConflict')}${conflicts.join(t('listSeparator'))}</p>`}
@@ -536,6 +547,8 @@ export function JobReview({ id, changed, compact }) {
     return html`<h3>${row?.title || job.title} · ${row?.status_text || job.status_text}</h3>
       <p><${JobProgress} job=${job} /></p>
       <p>${row?.explanation?.what || row?.reason_text}</p>
+      ${row?.correction && row.explanation?.what && html`<p>${row.reason_text}</p>`}
+      ${row?.classification && html`<p>${row.classification.reason_text}</p>`}
       <${Explanation} compact explanation=${row?.explanation} />
       ${job.explanation && html`<p>${job.explanation.what}</p><${Explanation} compact explanation=${job.explanation} />`}
       ${reviewPlan ? html`<h3>${t('approvalScope')(plan.items.length)}</h3>
@@ -577,7 +590,8 @@ export function JobReview({ id, changed, compact }) {
       html`<div>${plain(row.target_text)} ${library && html`<small>${libraryCopy.destination(library)}</small>`}</div>`,
       html`<div>${row.explanation && html`<${Explanation} explanation=${row.explanation} label=${row.path} />`}
         <p class="row-note">${row.status_text}</p>
-        ${!row.explanation && html`<p>${row.reason_text}</p>`}<div class="row-actions">
+        ${(!row.explanation || row.correction) && html`<p>${row.reason_text}</p>`}
+        ${row.classification && html`<p>${row.classification.reason_text}</p>`}<div class="row-actions">
         <${LibraryException} kind=${allowException && row.candidate?.type} tmdbId=${row.candidate?.tmdb_id} review=${review} at=${key} />
         ${confirmable.has(row.index) && html`<button disabled=${review.busy} onClick=${() => confirm(confirmFile, row.index)}>
           ${buttonText(confirmFile, 'confirmRecognition', 'confirming')}</button>`}

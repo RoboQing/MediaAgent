@@ -39,6 +39,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`approve_setup`](#approve_setup) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`browse_storage`](#browse_storage) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`cancel_task`](#cancel_task) | 变更 | ✓ | ✓ | ✓ |  |  |  |
+| [`change_correction`](#change_correction) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`change_library`](#change_library) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`chat`](#chat) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`check_links`](#check_links) | 只读 | ✓ | ✓ | ✓ |  |  |  |
@@ -105,6 +106,10 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`model_prices`](#model_prices) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`notify_download`](#notify_download) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`organize_download_file`](#organize_download_file) | 提议 | ✓ | ✓ |  |  |  |  |
+| [`preview_category`](#preview_category) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`preview_correction`](#preview_correction) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`preview_ignore_rules`](#preview_ignore_rules) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`preview_naming`](#preview_naming) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_recognition`](#preview_recognition) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_review`](#preview_review) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_rollback`](#preview_rollback) | 只读 | ✓ | ✓ |  |  |  |  |
@@ -124,6 +129,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`rollback`](#rollback) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`rollback_setup`](#rollback_setup) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`run_worker_once`](#run_worker_once) | 变更 | ✓ |  |  |  |  |  |
+| [`save_correction`](#save_correction) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`save_plex_libraries`](#save_plex_libraries) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`scan`](#scan) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`scrape_media`](#scrape_media) | 变更 | ✓ | ✓ |  |  |  |  |
@@ -251,6 +257,19 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | 参数 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `job_id` | `string` | 是 |  |
+
+### `change_correction`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：提交原规则和设置版本，修改目标季或移除指定修正。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `rule` | `object` | 是 |  |
+| `expected_revision` | `string` | 是 |  |
+| `season` | `integer` | 否 | `{"maximum": 99, "minimum": 0}` |
+| `remove` | `boolean` | 否 |  |
 
 ### `change_library`
 
@@ -1225,6 +1244,59 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `index` | `integer` | 是 | `{"minimum": 0}` |
 | `review_version` | `string` | 是 |  |
 
+### `preview_category`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：列出分类预设和候选媒体库，可用草稿规则和 TMDB 作品试算命中条件及目标库。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `kind` | `string` | 否 |  |
+| `tmdb_id` | `integer` | 否 |  |
+| `source` | `string` | 否 |  |
+| `rules` | `array<object>` | 否 |  |
+
+### `preview_correction`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：向 TMDB 核对作品及季集，列出候选来源和文件名模式、同批视频的识别变化以及保存所需的 token。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `job_id` | `string` | 是 |  |
+| `expected_plan_id` | `string` | 是 |  |
+| `mapping` | `object` | 是 |  |
+
+### `preview_ignore_rules`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：不传参数时列出当前规则、默认规则和设置版本。指定源目录后用当前或草稿规则检查视频，也可用 paths 限定文件。返回命中片段和原因，命中项排在前面。不会创建任务或保存设置。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `source` | `string` | 否 |  |
+| `rules` | `array<object>` | 否 | `{"maxItems": 64}` |
+| `paths` | `array<string>` | 否 | `{"maxItems": 100, "minItems": 1}` |
+| `limit` | `integer` | 否 | `{"maximum": 100, "minimum": 1}` |
+| `offset` | `integer` | 否 | `{"minimum": 0}` |
+| `expected_revision` | `string` | 否 |  |
+
+### `preview_naming`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：预览电影或剧集视频与字幕的文件名。默认使用示例，也可核对任务中的文件和可能的冲突。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `kind` | `string` | 是 | `{"enum": ["movie", "tv"]}` |
+| `template` | `string` | 否 |  |
+| `job_id` | `string` | 否 |  |
+| `index` | `integer` | 否 | `{"minimum": 0}` |
+
 ### `preview_recognition`
 
 - 副作用：只读（`read`）
@@ -1741,6 +1813,19 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 - 说明：运行一轮同步、扫描及到期任务处理，汇总结果和错误。
 
 无参数。
+
+### `save_correction`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：复核任务、源文件、TMDB 资料和设置版本后保存长期修正。不会修改或批准当前任务。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `job_id` | `string` | 是 |  |
+| `expected_plan_id` | `string` | 是 |  |
+| `mapping` | `object` | 是 |  |
+| `token` | `string` | 是 |  |
 
 ### `save_plex_libraries`
 

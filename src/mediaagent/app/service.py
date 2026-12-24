@@ -22,6 +22,9 @@ from .chat import ChatSessions, ChatWorkers
 from .goals import GoalService
 from .health import SCHEDULE, HealthService
 from .configuration import ConfigurationService
+from .categories import CategoryService
+from .corrections import CorrectionService
+from .naming import NamingService
 from .service_discovery import ServiceDiscovery
 from .settings import SettingsCapabilities
 from .inspection import InspectionService
@@ -71,8 +74,13 @@ class CallConfig:
         return getattr(self.current(), name)
 
 
+# Inspect the file without migrating or creating a state database on a fresh CLI invocation.
+FILE_INSPECTIONS = {"detect_plex_paths", "preview_ignore_rules", "preview_category", "preview_naming"}
+
+
 class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService,
               PlexPathService, QbitMappingService, MediaQueryService, DownloadService, PlanningService,
+              CategoryService, CorrectionService, NamingService,
               LibraryService, SubtitleService, UploadService, TaskService, WorkerService, GoalService,
               OverviewService, HealthService):
     """Shared application entry point for the CLI, MCP, and internal workflows."""
@@ -133,7 +141,7 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
         if inspect == "settings_check":
             return cls(Config(path, load=False), integrations, inspection_only=True)
         try:
-            return cls(Config(path), integrations, inspection_only=inspect == "detect_plex_paths",
+            return cls(Config(path), integrations, inspection_only=inspect in FILE_INSPECTIONS,
                        health_only=inspect == "health_report")
         except INVALID as exc:
             if inspect not in {"settings_show", "health_report"}:
@@ -182,7 +190,7 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
             raise AgentError("invalid_arguments", msg("app_caller"))
         if deferred and audience != "operator":
             raise AgentError("invalid_arguments", msg("app_defer_checks"))
-        if self.store is None and name not in {"settings_check", "settings_show", "detect_plex_paths", "health_report"}:
+        if self.store is None and name not in {"settings_check", "settings_show", "health_report", *FILE_INSPECTIONS}:
             raise AgentError("configuration", msg("app_invalid_config"))
         item = REGISTRY.validate(name, arguments, audience, deferred)
         context = AUDIT_INTERFACE.set(interface)
@@ -191,7 +199,7 @@ class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, Configuratio
         try:
             if (name not in {"run_worker_once", "health_report"}
                     and (self.call_config.bound.get() is None or audience == "chat")):
-                if name == "detect_plex_paths":
+                if name in FILE_INSPECTIONS and not (name == "preview_naming" and arguments.get("job_id")):
                     binding = self.call_config.bound.set(self.settings_file.inspection_config(check_hardlinks=False))
                 else:
                     if self.store is not None and name != "settings_check":

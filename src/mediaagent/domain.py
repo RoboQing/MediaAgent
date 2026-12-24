@@ -13,6 +13,15 @@ def valid_section_id(value):
     return isinstance(value, str) and re.fullmatch(PLEX_SECTION_ID, value) is not None
 
 
+def matches_tmdb_season(record, tmdb_id, season):
+    """TMDB may omit these fields on a season or episode, but supplied values must agree."""
+    if not isinstance(record, dict):
+        return False
+    show = record.get("show_id", tmdb_id)
+    number = record.get("season_number", season)
+    return type(show) is int and show == tmdb_id and type(number) is int and number == season
+
+
 @dataclass(frozen=True)
 class MediaRef:
     root: str
@@ -363,13 +372,17 @@ class OrganizationBody:
     ambiguous_existing_works: list[str] | None = None
     has_storage: bool = True
     empty_notes: bool = False
+    corrections: list[dict] | None = None
+    classifications: list[dict] | None = None
 
     @classmethod
     def from_record(cls, value):
         policy = value.get("task_policy")
         return cls(value["policy"], value.get("storage"), TaskPolicy.from_record(policy) if policy else None,
                    value.get("notes", {}).get("ambiguous_existing_works"),
-                   has_storage="storage" in value, empty_notes=value.get("notes") == {})
+                   has_storage="storage" in value, empty_notes=value.get("notes") == {},
+                   corrections=value.get("notes", {}).get("corrections"),
+                   classifications=value.get("notes", {}).get("classifications"))
 
     def stored_record(self):
         value = {"policy": self.policy}
@@ -381,6 +394,10 @@ class OrganizationBody:
             value["notes"] = {"ambiguous_existing_works": self.ambiguous_existing_works}
         elif self.empty_notes:
             value["notes"] = {}
+        if self.corrections is not None:
+            value.setdefault("notes", {})["corrections"] = self.corrections
+        if self.classifications is not None:
+            value.setdefault("notes", {})["classifications"] = self.classifications
         return value
 
     def record(self, items, *, skipped=None, skipped_items=None, skipped_sources=None, needs_review=None):

@@ -102,13 +102,24 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 查看或编辑配置，默认以简明文本显示，使用 --json 输出能力结果。
 
-子命令：`check`、`history`、`revert`、`set`、`show`、`unset`。
+子命令：`check`、`corrections`、`history`、`ignore`、`revert`、`set`、`show`、`unset`。
 
 #### `mediaagent config check`
 
 校验文件，显示错误位置。配置无效时返回非零退出码。
 
 无参数。
+
+#### `mediaagent config corrections`
+
+列出记住的修正。用 `--at N --season S` 修改目标季，或用 `--remove N` 删除，均需加上列表中的 `--revision`。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--remove` | 选项 | 否 | 整数 |  |
+| `--at` | 选项 | 否 | 整数 |  |
+| `--season` | 选项 | 否 | 整数 |  |
+| `--revision` | 选项 | 否 |  |  |
 
 #### `mediaagent config history`
 
@@ -118,6 +129,24 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | --- | --- | --- | --- | --- |
 | `--limit` | 选项 | 否 | 整数 | `100` |
 | `--offset` | 选项 | 否 | 整数 | `0` |
+
+#### `mediaagent config ignore`
+
+查看忽略规则。用 `--set suffix --value 花絮` 新增文件名结尾规则，加 `--at N` 替换第 N 条。用 `--remove N` 删除，`--reset` 恢复默认。加 `--preview downloads` 只试用，不保存。保存时加 `--revision REVISION` 可核对试用时的设置版本。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--set` | 选项 | 否 | `sample`、`trailer`、`extras`、`folder`、`suffix` |  |
+| `--remove` | 选项 | 否 | 整数 |  |
+| `--reset` | 开关 | 否 |  |  |
+| `--at` | 选项 | 否 | 整数 |  |
+| `--value` | 选项 | 否 |  |  |
+| `--source` | 选项 | 否 |  |  |
+| `--preview` | 选项 | 否 |  |  |
+| `--file` | 选项，可重复 | 否 |  |  |
+| `--limit` | 选项 | 否 | 整数 |  |
+| `--offset` | 选项 | 否 | 整数 |  |
+| `--revision` | 选项 | 否 |  |  |
 
 #### `mediaagent config revert`
 
@@ -254,7 +283,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 查看和处理整理任务。操作后显示任务状态、文件去向和下一步，批量批准逐项显示结果或错误。加 `--json` 获取原始结果。
 
-子命令：`approve`、`cancel`、`confirm`、`list`、`pending`、`replan`、`resume`、`show`、`skip-scrape`、`status`。
+子命令：`approve`、`cancel`、`confirm`、`list`、`pending`、`remember`、`replan`、`resume`、`show`、`skip-scrape`、`status`。
 
 #### `mediaagent jobs approve`
 
@@ -301,6 +330,17 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | --- | --- | --- | --- | --- |
 | `--limit` | 选项 | 否 | 整数 | `100` |
 | `--offset` | 选项 | 否 | 整数 | `0` |
+
+#### `mediaagent jobs remember`
+
+用 `--plan` 和 `--mappings` 预览一个视频的修正适用范围。核对后加上返回的 `--token` 为新方案保存修正。当前任务不变。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `job_id` | 位置参数 | 是 |  |  |
+| `--plan` | 选项 | 是 |  |  |
+| `--mappings` | 选项 | 是 |  |  |
+| `--token` | 选项 | 否 |  |  |
 
 #### `mediaagent jobs replan`
 
@@ -355,7 +395,7 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 
 管理媒体库。
 
-子命令：`add`、`list`、`remove`、`rename`、`set-default`、`set-folder`。
+子命令：`add`、`categories`、`list`、`naming`、`remove`、`rename`、`set-default`、`set-folder`。
 
 #### `mediaagent library add`
 
@@ -367,11 +407,44 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `kind` | 位置参数 | 是 | `movie`、`tv` |  |
 | `folder` | 位置参数，可省略 | 否 |  | `` |
 
+#### `mediaagent library categories`
+
+查看分类预设和已登记的媒体库。指定作品可试算去向。用 --save 和 --revision 保存规则。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `--kind` | 选项 | 否 | `movie`、`tv` |  |
+| `--tmdb-id` | 选项 | 否 | 整数 |  |
+| `--source` | 选项 | 否 |  |  |
+| `--at` | 选项 | 否 | 整数 |  |
+| `--remove` | 选项 | 否 | 整数 |  |
+| `--library` | 选项 | 否 |  |  |
+| `--preset` | 选项 | 否 |  |  |
+| `--genres` | 选项 | 否 | 整数 |  |
+| `--countries` | 选项 | 否 |  |  |
+| `--languages` | 选项 | 否 |  |  |
+| `--save` | 开关 | 否 |  |  |
+| `--revision` | 选项 | 否 |  |  |
+
 #### `mediaagent library list`
 
 列出媒体库、默认媒体库和例外。
 
 无参数。
+
+#### `mediaagent library naming`
+
+试用电影或剧集的文件名模板，可用任务文件核对去向。用 --reset 恢复默认，保存需加 --save 和 --revision。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `kind` | 位置参数 | 是 | `movie`、`tv` |  |
+| `--template` | 选项 | 否 |  |  |
+| `--reset` | 开关 | 否 |  |  |
+| `--job` | 选项 | 否 |  |  |
+| `--index` | 选项 | 否 | 整数 |  |
+| `--save` | 开关 | 否 |  |  |
+| `--revision` | 选项 | 否 |  |  |
 
 #### `mediaagent library remove`
 

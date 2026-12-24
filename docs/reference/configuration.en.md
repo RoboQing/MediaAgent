@@ -144,6 +144,54 @@ The storage form can repair several sources, the library and mount markers toget
 |---|---|
 | Source ID or `library` | Marker filename under the root. A missing file indicates offline storage |
 
+## `[preferences]`
+
+`ignore` lists the rules checked in order for a new plan. Defaults cover samples (`sample`), trailers (`trailer`) and extras folders (`extras`). Set it to `[]` to disable all rules. Only the first match is recorded for each video. Existing plans retain their file selections until you regenerate them.
+
+```toml
+[preferences]
+ignore = [
+  {kind = "sample"}, {kind = "trailer"}, {kind = "extras"},
+  {kind = "folder", value = "Interviews", source = "downloads"},
+  {kind = "suffix", value = ".outtakes"}
+]
+```
+
+`folder` matches a whole folder name. `suffix` matches the end of the filename before its extension. Both are case insensitive. For custom rules, use `source` to restrict a rule to one existing source name, or omit it for all sources. You can use up to 64 rules. The `value` of a custom rule takes 1 to 64 characters, including letters, digits, internal spaces, dots, hyphens and underscores. Include at least one letter or digit. Paths, wildcards and regular expressions are unsupported.
+
+**Remember titles and seasons.** `corrections` defaults to `[]` and accepts up to 256 entries. [Preview and save a rule](../guides/automation-and-approval.en.md#use-a-correction-for-the-next-episode) while reviewing a video. Changes apply to new plans. Both example entries belong in the existing `[preferences]` table.
+
+```toml
+corrections = [
+  {source = "downloads", pattern = "Show.2023.S01E{episode}", type = "tv", tmdb_id = 123, title = "Example series", year = 2023, season = 2},
+  {source = "downloads", pattern = "Dune.2021", type = "movie", tmdb_id = 438631, title = "Dune", year = 2021}
+]
+```
+
+- `source` names an existing source folder. Review that source’s rules before pointing the same name at another folder.
+- `pattern` matches the whole filename without its extension, ignoring case. It keeps the year, original season and any other tags. For TV, `{episode}` reads one episode or two consecutive episodes from each file. Set the target `season` to 0–99. Omit it for movies. Wildcards are unsupported.
+- `title` and `year` are display values. MediaAgent checks `type`, `tmdb_id` and each episode against TMDB again. Multiple matches or conflicts with an ignore rule or a file you already confirmed need review. Use `library.exceptions` to choose the library separately.
+
+**Choose a library using title metadata.** Empty `categories` leaves exceptions and defaults in effect. Add up to 64 ordered rules. The first rule that matches the library type and all conditions wins. Each rule needs a configured library name in `library` and at least one condition. Each condition can contain up to 32 distinct values. One matching value per condition is enough.
+
+- `genres` takes TMDB genre IDs such as `[16]` for animation.
+- `countries` takes two uppercase letters per country, for example `["JP"]`.
+- `languages` matches the original language using two lowercase letters, for example `["zh", "cn"]`.
+
+**Change filenames.** The defaults are `{title} ({year}){edition}` for `movie` and `{title} ({year}) - S{season}{episodes}` for `tv`. Include `{title}` or `{tmdb_id}` and keep the season and episode fields for TV. Add `{quality}` for video dimensions. Omit folders and extensions.
+
+The examples assume a TV library called `Anime`. Substitute a real TMDB ID and job ID. Replace `REVISION` with the revision from each preview. It changes after every write.
+
+```sh
+mediaagent library categories
+mediaagent library categories --preset animation --library Anime --kind tv --tmdb-id 19
+mediaagent library categories --preset animation --library Anime --save --revision REVISION
+mediaagent library naming tv --template '{title} - S{season}{episodes} [{quality}]' --job JOB_ID --index 0
+mediaagent library naming tv --template '{title} - S{season}{episodes} [{quality}]' --save --revision REVISION
+```
+
+Use `--at N` or `--remove N` to replace or remove a rule. Numbers start at 1. Use `--genres`, `--countries` and `--languages` for custom conditions. To reset a template, use `--reset`. Save edits with `--save --revision REVISION`. [Library and filename examples](../guides/automation-and-approval.en.md#give-animated-movies-their-own-library)
+
 ## `[automation]`
 
 | Key | Default | Meaning |

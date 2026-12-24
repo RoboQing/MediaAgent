@@ -156,6 +156,11 @@
     "output": "输出单价",
     "cache_read": "缓存读取单价",
     "cache_write": "缓存写入单价",
+    "preferences.categories": "媒体库分类规则",
+    "preferences.movie": "电影文件名",
+    "preferences.tv": "剧集文件名",
+    "preferences.ignore": "忽略规则",
+    "preferences.corrections": "记住的识别修正",
     "ui.language": "界面语言",
     "library.libraries": "媒体库",
     "library.exceptions": "例外",
@@ -218,6 +223,17 @@
     "sources": "下载目录",
     "mount_markers": "挂载标记"
   },
+  "ignoreRules": {
+    "keep": "未命中忽略规则",
+    "sample": "跳过样片，命中「{matched}」",
+    "trailer": "跳过预告片，命中「{matched}」",
+    "extras": "跳过花絮，位于「{matched}」文件夹",
+    "suffix": "跳过文件名以「{matched}」结尾的视频",
+    "folder": "跳过「{matched}」文件夹里的视频",
+    "other": "命中忽略规则",
+    "paths": "请选择已配置源目录里的 1 至 100 个视频。",
+    "video": "请选择该源目录下的视频文件。"
+  },
   "sections": {
     "downloader": [
       "qbittorrent",
@@ -257,9 +273,14 @@
       "library.seed_nfo",
       "library.libraries",
       "library.defaults",
-      "library.exceptions"
+      "library.exceptions",
+      "preferences.categories",
+      "preferences.movie",
+      "preferences.tv"
     ],
     "automation": [
+      "preferences.ignore",
+      "preferences.corrections",
       "automation",
       "permissions",
       "permissions.refresh_plex"
@@ -615,8 +636,6 @@
     "io_error": ["读写文件失败。", ["磁盘空间不足。", "没有写入权限。", "存储暂时断开了。"], "请检查磁盘的剩余空间和媒体库目录的写入权限。", "storage", null],
     "missing_dependency": ["缺少处理这个文件所需的组件。", ["镜像中没有安装 7-Zip、ffprobe 等组件。"], "使用官方镜像，或安装缺少的组件后重启。", null, null],
     "not_found": ["未找到这个条目。", ["它已经被删除。", "链接已经过期。"], "返回列表重新选择。", null, null],
-    "pal_probe_failed": ["内部兼容性检查没有通过。", ["这项检查只用于内部测试。"], "不需要处理；如果反复出现，请反馈问题。", null, null],
-    "pal_revision": ["内部兼容性检查没有通过。", ["这项检查只用于内部测试。"], "不需要处理；如果反复出现，请反馈问题。", null, null],
     "permission_denied": ["当前权限不允许这个操作。", ["自动化模式是「咨询」。", "对应的授权开关没有打开。", "这个操作需要你手动批准。"], "在 设置 → {page} 中核对这项操作需要的权限。", "automation", null],
     "plan_impact": ["保存设置会使待批准的整理计划过期。", ["这些计划使用的是当前设置。"], "请核对数量后决定是否继续保存。", null, null],
     "plan_changed": ["整理方案在你核对之后变了。", ["文件或识别结果刚刚更新。"], "请重新核对最新的整理方案。", null, null],

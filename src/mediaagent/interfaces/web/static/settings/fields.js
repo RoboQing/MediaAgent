@@ -2,7 +2,7 @@ import { locale, label, pageMetadata, settingsCopy, t } from '../strings.js';
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.module.js';
 import { invoke, errorText } from '../api.js';
 import { Disclosure, Icon, Notice } from '../ui.js';
-import { DraftReview, equalValue, useDraftBase } from './draft-base.js';
+import { DraftReview, displaySetting, equalValue, useDraftBase } from './draft-base.js';
 import { RetargetNotice, useContribution } from './page-draft.js';
 import { fieldHelp, fieldLabels, optionLabels, settingExamples } from '../strings.js';
 
@@ -293,11 +293,12 @@ export function canRevertSettings(row, settings) {
 }
 
 export function HistoryComparison({ row, format = text => text }) {
+  const value = (change, side) => displaySetting(change.key, row[side]?.[change.key], change[side]);
   if (!row.comparison.length) return html`<p>${row.source === 'legacy' &&
     (row.action === 'approve_setup' ? t('approveProposal') : t('rollbackProposal'))} ${t('unavailable')}</p>`;
   return html`${row.comparison.map(change => html`<p class="setting-comparison" key=${change.key}>
     <strong>${format(change.label)}</strong><br />
-    ${t('before')}${t('colon')}${change.before}<br />${t('after')}${t('colon')}${change.after}</p>`)}
+    ${t('before')}${t('colon')}${value(change, 'before')}<br />${t('after')}${t('colon')}${value(change, 'after')}</p>`)}
     <${Disclosure} title=${settingsCopy.configFields}><code>${row.keys.join(t('listSeparator'))}</code></${Disclosure}>`;
 }
 

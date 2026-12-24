@@ -39,6 +39,7 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | [`approve_setup`](#approve_setup) | Change | ✓ | ✓ |  |  |  |  |
 | [`browse_storage`](#browse_storage) | Read | ✓ | ✓ |  |  |  |  |
 | [`cancel_task`](#cancel_task) | Change | ✓ | ✓ | ✓ |  |  |  |
+| [`change_correction`](#change_correction) | Change | ✓ | ✓ |  |  |  |  |
 | [`change_library`](#change_library) | Change | ✓ | ✓ |  |  |  |  |
 | [`chat`](#chat) | Propose | ✓ | ✓ | ✓ |  |  |  |
 | [`check_links`](#check_links) | Read | ✓ | ✓ | ✓ |  |  |  |
@@ -105,6 +106,10 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | [`model_prices`](#model_prices) | Read | ✓ | ✓ |  |  |  |  |
 | [`notify_download`](#notify_download) | Propose | ✓ | ✓ | ✓ |  |  |  |
 | [`organize_download_file`](#organize_download_file) | Propose | ✓ | ✓ |  |  |  |  |
+| [`preview_category`](#preview_category) | Read | ✓ | ✓ |  |  |  |  |
+| [`preview_correction`](#preview_correction) | Read | ✓ | ✓ |  |  |  |  |
+| [`preview_ignore_rules`](#preview_ignore_rules) | Read | ✓ | ✓ |  |  |  |  |
+| [`preview_naming`](#preview_naming) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_recognition`](#preview_recognition) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_review`](#preview_review) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_rollback`](#preview_rollback) | Read | ✓ | ✓ |  |  |  |  |
@@ -124,6 +129,7 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | [`rollback`](#rollback) | Change | ✓ | ✓ |  |  |  |  |
 | [`rollback_setup`](#rollback_setup) | Change | ✓ | ✓ |  |  |  |  |
 | [`run_worker_once`](#run_worker_once) | Change | ✓ |  |  |  |  |  |
+| [`save_correction`](#save_correction) | Change | ✓ | ✓ |  |  |  |  |
 | [`save_plex_libraries`](#save_plex_libraries) | Change | ✓ | ✓ |  |  |  |  |
 | [`scan`](#scan) | Propose | ✓ | ✓ | ✓ |  |  |  |
 | [`scrape_media`](#scrape_media) | Change | ✓ | ✓ |  |  |  |  |
@@ -251,6 +257,19 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | Parameter | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `job_id` | `string` | Yes |  |
+
+### `change_correction`
+
+- **Effect** Change (`mutate`)
+- **Available to** `operator`, `web`
+- Change the season or remove a saved correction. Supply the full existing rule and the reviewed settings revision.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `rule` | `object` | Yes |  |
+| `expected_revision` | `string` | Yes |  |
+| `season` | `integer` | No | `{"maximum": 99, "minimum": 0}` |
+| `remove` | `boolean` | No |  |
 
 ### `change_library`
 
@@ -1225,6 +1244,59 @@ No arguments.
 | `index` | `integer` | Yes | `{"minimum": 0}` |
 | `review_version` | `string` | Yes |  |
 
+### `preview_category`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- List presets and libraries. Try draft rules against a TMDB title and explain which library would receive it.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `kind` | `string` | No |  |
+| `tmdb_id` | `integer` | No |  |
+| `source` | `string` | No |  |
+| `rules` | `array<object>` | No |  |
+
+### `preview_correction`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- Verify one match against TMDB. Show the proposed source and filename pattern, the effect on each video in the job and a token for saving.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `job_id` | `string` | Yes |  |
+| `expected_plan_id` | `string` | Yes |  |
+| `mapping` | `object` | Yes |  |
+
+### `preview_ignore_rules`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- With no arguments, list current rules, defaults and the settings revision. Supply a source to test saved or draft rules on its videos or on selected paths within it. Return matched text and reasons, with matches first. Creates no jobs and saves no settings.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `source` | `string` | No |  |
+| `rules` | `array<object>` | No | `{"maxItems": 64}` |
+| `paths` | `array<string>` | No | `{"maxItems": 100, "minItems": 1}` |
+| `limit` | `integer` | No | `{"maximum": 100, "minimum": 1}` |
+| `offset` | `integer` | No | `{"minimum": 0}` |
+| `expected_revision` | `string` | No |  |
+
+### `preview_naming`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- Show movie or TV filenames and subtitle targets using a sample or a verified file from a job. Report possible conflicts.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `kind` | `string` | Yes | `{"enum": ["movie", "tv"]}` |
+| `template` | `string` | No |  |
+| `job_id` | `string` | No |  |
+| `index` | `integer` | No | `{"minimum": 0}` |
+
 ### `preview_recognition`
 
 - **Effect** Read (`read`)
@@ -1741,6 +1813,19 @@ No arguments.
 - Run one round of synchronization, scans and due jobs. Return results and errors.
 
 No arguments.
+
+### `save_correction`
+
+- **Effect** Change (`mutate`)
+- **Available to** `operator`, `web`
+- Recheck the reviewed job, sources, TMDB records and settings. Save the correction for future plans only.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `job_id` | `string` | Yes |  |
+| `expected_plan_id` | `string` | Yes |  |
+| `mapping` | `object` | Yes |  |
+| `token` | `string` | Yes |  |
 
 ### `save_plex_libraries`
 

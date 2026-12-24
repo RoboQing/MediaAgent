@@ -1,35 +1,30 @@
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
-from ..config.libraries import owner_for
+from ..config.libraries import TYPES, owner_for
+from ..config.preferences import DEFAULT_TEMPLATES, EPISODE, packaged_extra
 from ..library.nfo import normalized
 from ..errors import AgentError
 from ..i18n import msg, settings_catalog
-from ..domain import SUBTITLE, VIDEO, ExcludedWork, MediaIdentity, MediaRef
+from ..domain import SUBTITLE, VIDEO, ExcludedWork, MediaIdentity, MediaRef, matches_tmdb_season
+from .naming import checked_filename, filename_values, render_filename, source_values
 
 TV = re.compile(r"^(?P<title>.+?)[ ._\-]+S(?P<season>\d{1,2})E(?P<first>\d{1,3})(?:-?E(?P<last>\d{1,3}))?(?=$|[ ._\-\[])", re.I)
 MOVIE = re.compile(r"^(?P<title>.+?)[ ._\-(]+(?P<year>(?:19|20)\d{2})(?=$|[ ._\-)\[])")
-# Non-story disc and broadcast extras. Calibrated on a 2,536-file labelled library: the terms match one
-# linked file there. Duration alone is no evidence, since many real specials run under five minutes.
-SUPPLEMENT = re.compile(r"(?:^|[\s._\[\]()#-])(?:NC(?:OP|ED)\d*|(?:PV|CM)(?:\s*#?\d+)?|trailers?|teaser|menu\d*|"
+# A model can identify disc and broadcast extras. Sample, trailer and folder
+# rules belong to the operator and cannot be re-enabled by the model.
+SUPPLEMENT = re.compile(r"(?:^|[\s._\[\]()#-])(?:NC(?:OP|ED)\d*|(?:PV|CM)(?:\s*#?\d+)?|menu\d*|"
                         r"web[ ._\-]+yokoku|(?:producer[ ._-]+)?logo|creditless(?:[ ._-]+(?:opening|ending|op|ed))?\d*|"
-                        r"non[ ._-]?credit(?:[ ._-]+ver\.?)?|ノンクレジット(?:OP|ED)?\d*|preview|予告|tv[ ._-]?spot|"
+                        r"non[ ._-]?credit(?:[ ._-]+ver\.?)?|ノンクレジット(?:OP|ED)?\d*|tv[ ._-]?spot|"
                         r"(?:event)?spot\d+)(?=$|[\s._\[\]()#\d-])", re.IGNORECASE)
 
 
-EXTRA_FOLDERS = {"sample", "samples", "extra", "extras", "featurettes", "bonus", "bonus features", "样片", "花絮"}
-SAMPLE_MARKER = re.compile(r"(?:^|[\W_])sample(?:[\W_]*[0-9]{1,2})?[\W_]*\Z", re.I)
-
-
-def packaged_extra(path):
-    path = Path(path)
-    # A word inside a film title (e.g. Sample Film) is insufficient evidence.
-    return any(part.casefold() in EXTRA_FOLDERS for part in path.parts[:-1]) or bool(SAMPLE_MARKER.search(path.stem))
-
-
 def obvious_supplement(path):
-    return packaged_extra(path) or SUPPLEMENT.search(Path(path).stem) is not None
+    # Numbered episodes need review even when the episode title contains e.g. Menu.
+    stem = Path(path).stem
+    return SUPPLEMENT.search(stem) is not None and not EPISODE.search(stem) and not packaged_extra(path)
 
 
 def media_identity(mapping):
@@ -136,14 +131,17 @@ def invalid_mapping(reason):
     return AgentError("invalid_mapping", message, details={"mapping_error": reason})
 
 
-def identity(tmdb, mapping, tmdb_id):
-    kind = mapping.get("type")
+def work_details(tmdb, kind, tmdb_id, *, respect_content_filter=False):
+    """Look up a work without requiring a specific episode for a library preview."""
     if kind not in ("movie", "tv") or type(tmdb_id) is not int or tmdb_id <= 0:
         raise invalid_mapping("tmdb_id")
     record = tmdb.get(f"/{kind}/{tmdb_id}")
     if (not isinstance(record, dict) or type(record.get("id")) is not int or record["id"] != tmdb_id
-            or record.get("excluded")):
+            or record.get("media_type", kind) != kind or record.get("excluded") or type(record.get("adult", False)) is not bool):
         raise invalid_mapping("tmdb_unverified")
+    # A reusable rule must respect the search filter even when its ID was entered directly.
+    if respect_content_filter and record.get("adult") is True and getattr(tmdb, "include_adult", False) is not True:
+        raise AgentError("invalid_mapping", msg("correction_restricted"), details={"mapping_error": "adult_content"})
     key = "title" if kind == "movie" else "name"
     date = "release_date" if kind == "movie" else "first_air_date"
     title = safe_name(record[key]) if isinstance(record.get(key), str) else ""
@@ -151,25 +149,35 @@ def identity(tmdb, mapping, tmdb_id):
     if not title or not re.fullmatch(r"[0-9]{4}", year):
         raise invalid_mapping("tmdb_missing_details")
     aliases = ()
-    season, episodes, edition = None, (), None
     original = record.get("original_title" if kind == "movie" else "original_name")
     if isinstance(original, str) and (alias := safe_name(original)) and normalized(alias) != normalized(title):
         aliases = (alias,)
+    return MediaIdentity(kind, tmdb_id, title, int(year), aliases=aliases), record
+
+
+def identity(tmdb, mapping, tmdb_id, *, respect_content_filter=False):
+    kind = mapping.get("type")
+    work, _ = work_details(tmdb, kind, tmdb_id, respect_content_filter=respect_content_filter)
+    season, episodes, edition = None, (), None
     if kind == "tv":
         season, episodes = mapping.get("season"), mapping.get("episodes")
         if (type(season) is not int or season < 0 or not isinstance(episodes, list)
                 or not 1 <= len(episodes) <= 2 or any(type(n) is not int or n < 1 for n in episodes)
                 or episodes != list(range(episodes[0], episodes[0] + len(episodes)))):
             raise invalid_mapping("episode_range")
-        valid = {entry["episode_number"] for entry in tmdb.episodes(tmdb_id, season)
-                 if isinstance(entry, dict) and type(entry.get("episode_number")) is int}
+        valid = set()
+        for entry in tmdb.episodes(tmdb_id, season):
+            if not matches_tmdb_season(entry, tmdb_id, season):
+                raise invalid_mapping("tmdb_unverified")
+            if type(entry.get("episode_number")) is int:
+                valid.add(entry["episode_number"])
         if not set(episodes) <= valid:
             raise invalid_mapping("tmdb_missing_episodes")
     if mapping.get("edition"):
         if kind != "movie" or not isinstance(mapping["edition"], str) or not safe_name(mapping["edition"]):
             raise invalid_mapping("invalid_edition")
         edition = safe_name(mapping["edition"])
-    return MediaIdentity(kind, tmdb_id, title, int(year), season, tuple(episodes), aliases, edition)
+    return replace(work, season=season, episodes=tuple(episodes), edition=edition)
 
 
 # TMDB episode group types that renumber episodes: absolute, DVD, digital, production, TV.
@@ -195,20 +203,21 @@ def rule_risks(tmdb, match, mode):
     return risks
 
 
-def target_for(path, match, existing=None, folder=None):
+def target_for(path, match, existing=None, folder=None, *, template=None, values=None):
+    template = DEFAULT_TEMPLATES[match.kind] if template is None else template
+    values = values or filename_values(match)
     label = f"{match.title} ({match.year})"
     if match.kind == "movie":
-        edition = " {edition-" + match.edition + "}" if match.edition else ""
-        return f"{folder or 'Movies'}/{label}/{label}{edition}{path.suffix.lower()}"
-    season = match.season
-    numbers = "-".join(f"E{number:02d}" for number in match.episodes)
-    if existing:
-        # Keep new episodes beside the show's existing folder and season naming.
-        folder = existing["path"]
-        label = folder.rsplit("/", 1)[-1]
-        season_folder = existing["seasons"].get(season, f"Season {season:02d}")
-        return f"{folder}/{season_folder}/{label} - S{season:02d}{numbers}{path.suffix.lower()}"
-    return f"{folder or 'TV'}/{label}/Season {season:02d}/{label} - S{season:02d}{numbers}{path.suffix.lower()}"
+        directory = f"{folder or 'Movies'}/{label}"
+    else:
+        series = existing["path"] if existing else f"{folder or 'TV'}/{label}"
+        seasons = existing["seasons"] if existing else {}
+        directory = series + "/" + seasons.get(match.season, f"Season {match.season:02d}")
+        if existing and template == DEFAULT_TEMPLATES["tv"]:
+            # By default, continue the existing show's own folder and naming convention.
+            name = f"{Path(series).name} - S{values['season']}{values['episodes']}"
+            return directory + "/" + checked_filename("tv", name, path.suffix.lower())
+    return directory + "/" + render_filename(path, match, template, values)
 
 
 def video_candidates(entries):
@@ -236,7 +245,64 @@ def subtitle_owner(root, path, videos):
     return None, ""
 
 
-def make_items(files, refs, mapping, mode, destinations=(), existing=None, libraries=(), records=None, download_files=()):
+def subtitle_pairs(records, download_files):
+    """Use the same owner and language suffix for planning links and recording omissions."""
+    videos = video_candidates((r.source.root, r.source.path, i) for i, r in enumerate(records))
+    # A manually reassigned subtitle may still be named for a sibling outside this job.
+    original = videos
+    if download_files and any(r.video_index is not None for r in records):
+        original = video_candidates((f["root"], f["path"], None) for f in download_files)
+    pairs = {}
+    for index, row in enumerate(records):
+        root, path = row.source.root, Path(row.source.path)
+        if path.suffix.lower() not in SUBTITLE:
+            continue
+        if row.video_index is None:
+            pairs[index] = subtitle_owner(root, path, videos)
+        else:
+            _, suffix = subtitle_owner(root, path, original)
+            pairs[index] = row.video_index, suffix or path.suffix
+    return pairs
+
+
+def subtitle_target(video_target, suffix, kind):
+    path = Path(video_target)
+    suffix = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", suffix)
+    return path.with_name(checked_filename(kind, path.stem, suffix)).as_posix()
+
+
+def select_library(decision, source, preferred, existing, destinations, libraries, matches=()):
+    """Keep existing shows and explicit choices ahead of exceptions, categories and defaults."""
+    choices = {row["name"]: row for row in libraries if row["type"] == decision.kind}
+    if preferred and preferred not in choices:
+        raise AgentError("invalid_mapping", msg("choose_type"))
+    if existing:
+        owner = owner_for(existing["path"] + "/", libraries)
+        if preferred and (not owner or owner["name"] != preferred):
+            raise AgentError("invalid_mapping", msg("existing_show"))
+        return {"reason": "existing", "library": owner and owner["name"], "folder": existing["path"],
+                "destination": preferred}
+    if preferred:
+        return {"reason": "preferred", "library": preferred, "folder": choices[preferred]["folder"],
+                "destination": preferred}
+    # routing_rules always ends with one default per media type, after any legacy routes and exceptions.
+    for index, route in enumerate(destinations):
+        if (route.get("type", decision.kind) != decision.kind or route.get("source", source) != source
+                or route.get("tmdb_id", decision.tmdb_id) != decision.tmdb_id):
+            continue
+        default = index >= len(destinations) - len(TYPES)
+        if default and matches:
+            library = choices[matches[0]["library"]]
+            return {"reason": "category", "library": library["name"], "folder": library["folder"],
+                    "destination": library["name"]}
+        owner = owner_for(route["path"] + "/", libraries)
+        return {"reason": "default" if default else "exception", "library": owner and owner["name"],
+                "folder": route["path"], "destination": route.get("name", route["path"])}
+    raise AgentError("configuration", msg("choose_type"))
+
+
+def make_items(files, refs, mapping, mode, destinations, existing, libraries, records, pairs, *,
+               naming=None, classifications=None, values=None):
     refs = [MediaRef.from_record(ref) for ref in refs]
     planned = {}
     for index, ref in enumerate(refs):
@@ -247,27 +313,18 @@ def make_items(files, refs, mapping, mode, destinations=(), existing=None, libra
         if decision is None or decision == "ignore":
             continue
         work = (existing or {}).get((decision.kind, decision.tmdb_id))
-        folder = destination_name = None
-        preferred = records[index].preferred_library if records else None
-        if preferred:
-            library = next((lib for lib in libraries if lib["name"] == preferred and lib["type"] == decision.kind), None)
-            if not library:
-                raise AgentError("invalid_mapping", msg("choose_type"))
-            folder, destination_name = library["folder"], preferred
-        for destination in destinations if not work and not preferred else ():
-            if destination.get("type", decision.kind) != decision.kind:
-                continue
-            if destination.get("source", ref.root) != ref.root:
-                continue
-            if "tmdb_id" in destination and destination["tmdb_id"] != decision.tmdb_id:
-                continue
-            folder = destination["path"]
-            destination_name = destination.get("name", folder)
-            break
-        target = target_for(path, decision, work, folder)
+        preferred = records[index].preferred_library
+        route = (classifications or {}).get(index) or select_library(
+            decision, ref.root, preferred, work, destinations, libraries)
+        folder, destination_name = route["folder"], route["destination"]
+        template = (naming or DEFAULT_TEMPLATES)[decision.kind]
+        fields = (values or {}).get(index) or source_values(files, ref, decision, template)
+        target = target_for(path, decision, work, folder, template=template, values=fields)
         owner = owner_for(target, libraries)
         if preferred and (not owner or owner["name"] != preferred):
             raise AgentError("invalid_mapping", msg("existing_show"))
+        if route["reason"] == "category" and (not owner or owner["name"] != route["library"]):
+            raise AgentError("invalid_mapping", msg("category_owner"))
         item = files.item(ref.root, ref.path, target, mode, identity=decision, library=owner["name"] if owner else None,
                           destination=destination_name, existing_work=work["path"] if work else None)
         if ref.fingerprint is not None and item.fingerprint != ref.fingerprint:
@@ -275,28 +332,16 @@ def make_items(files, refs, mapping, mode, destinations=(), existing=None, libra
         if ref.size is not None and item.fingerprint[2] != ref.size:
             raise AgentError("storage_unavailable", msg("provider_unstable_video", path=ref.path))
         planned[index] = item
-    videos = video_candidates((ref.root, ref.path, planned.get(i)) for i, ref in enumerate(refs))
-    # A manually reassigned subtitle may still be named for a sibling outside this job.
-    original = videos
-    if download_files and records and any(r.video_index is not None for r in records):
-        original = video_candidates((f["root"], f["path"], None) for f in download_files)
     items = list(planned.values())
-    for index, ref in enumerate(refs):
-        path = Path(ref.path)
-        if path.suffix.lower() not in SUBTITLE or ref.fingerprint is None:
+    for index, (owner, suffix) in pairs.items():
+        ref = refs[index]
+        if ref.fingerprint is None:
             continue
-        if records and (chosen := records[index].video_index) is not None:
-            _, suffix = subtitle_owner(ref.root, path, original)
-            video = planned.get(chosen)
-            if video and (video.root != ref.root or Path(video.source).parent != path.parent):
+        if video := planned.get(owner):
+            if video.root != ref.root or Path(video.source).parent != Path(ref.path).parent:
                 raise AgentError("invalid_mapping", msg("same_folder_sub"))
-            suffix = suffix or path.suffix
-        else:
-            video, suffix = subtitle_owner(ref.root, path, videos)
-        if video is not None:
-            target = str(Path(video.target).with_suffix("")).replace("\\", "/")
-            suffix = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", suffix)
-            item = files.item(ref.root, ref.path, target + suffix, mode, link_type=video.identity.kind,
+            target = subtitle_target(video.target, suffix, video.identity.kind)
+            item = files.item(ref.root, ref.path, target, mode, link_type=video.identity.kind,
                               video_target=video.target, library=video.library)
             if item.fingerprint != ref.fingerprint:
                 raise AgentError("source_changed", msg("provider_changed_subtitle", path=ref.path))

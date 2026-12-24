@@ -13,6 +13,8 @@ from typing import NotRequired, TypedDict
 
 from ..i18n import msg
 from .libraries import library_layout, requires_legacy_routing, routing_rules
+from .preferences import (DEFAULT_TEMPLATES, default_ignore_rules, validate_categories, validate_corrections,
+                          validate_ignore_rules, validate_template)
 from .web_hosts import parse_authority
 from .document import Document
 from .catalog import PERMISSIONS, VALIDATION_MESSAGES, display, key_parts, lookup, validate_catalog, validate_types, entries
@@ -458,6 +460,11 @@ class Config:
         if not isinstance(ui, dict) or ui.get("language", "auto") not in ("auto", "zh", "en"):
             raise SettingError("configuration", "ui.language", msg("invalid_language"))
         self.ui_language = ui.get("language", "auto")
+        preferences = data.get("preferences", {})
+        self.ignore_rules = validate_ignore_rules(preferences.get("ignore", default_ignore_rules()), self.roots)
+        self.corrections = validate_corrections(preferences.get("corrections", []), self.roots)
+        self.naming = {kind: validate_template(kind, preferences.get(kind, default))
+                       for kind, default in DEFAULT_TEMPLATES.items()}
         self.web = checked("web", parse_web, data.get("web", {}))
         self.permissions = checked("permissions", parse_permissions, data.get("permissions", {}))
         self.automation = checked("automation", Automation.parse, data.get("automation", {}))
@@ -465,6 +472,7 @@ class Config:
             raise AgentError("configuration", msg("config_unknown_source", field="automation.schedules"))
         legacy_rules = checked("destinations", parse_destinations, data.get("destinations", []))
         self.layout = library_layout(data)
+        self.categories = validate_categories(preferences.get("categories", []), self.layout["libraries"])
         self.destinations = routing_rules(self.layout)
         if legacy_rules and ("libraries" not in data.get("library", {}) or requires_legacy_routing(data)):
             self.destinations = [*legacy_rules, *self.destinations]
@@ -487,6 +495,7 @@ class Config:
         if "pathspace" in data:
             storage.append(data["pathspace"])
         self.storage_version = hashlib.sha256(json.dumps(storage, sort_keys=True).encode()).hexdigest()
+        # Recognition preferences affect only new plans. Execution still checks policy and storage.
         snapshot = [self.mode, self.permissions, self.link_mode, self.seed_nfo, storage,
                     self.data.get("download_policy", {}), self.data.get("resource_source", {}),
                     self.data.get("qbittorrent", {}), self.data.get("automation", {}),

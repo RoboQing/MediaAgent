@@ -122,9 +122,3 @@ Web HTTP 层还会返回 `host`、`origin`、`csrf`（403，对应请求头校�
 | `scrape_failed` | TMM 不可用，或刮削后缺少匹配的 NFO。任务详情出现 `tmm_path` 时，把提交的目录与 TMM 数据源对照，修正 `tmm.visible_root` 或 PathSpace 视图 |
 | `scrape_unresolved` | 多次提交后 TMM 仍未生成匹配的元数据，需要人工处理。可用 `mediaagent services test-scrape` 验证路径。部分条目失败时核对其身份和 NFO，修正后用 `mediaagent jobs resume JOB_ID` 继续 |
 | `plex_pending` | Plex 尚未收录全部路径，任务会自动重试 |
-
-## 保留
-
-| 错误码 | 含义 |
-|---|---|
-| `pal_probe_failed`、`pal_revision` | 保留给内部兼容性测试，公开版本不会产生 |

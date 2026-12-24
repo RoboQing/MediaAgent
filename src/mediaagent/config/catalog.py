@@ -39,6 +39,8 @@ class Setting:
 
     def owning_table(self, path):
         """Group fixed settings under their root and named objects under their instance."""
+        if path[0] == "preferences":
+            return display(path)  # Each list has its own editor and revision checks.
         parent = self.path[:-1]
         depth = max((i + 1 for i, part in enumerate(parent) if part == "*"),
                     default=len(parent) if self.path[-1] == "*" else 1)
@@ -128,6 +130,8 @@ def credentials(section, names):
 
 register("state", "path")
 register("ui", "language")
+register("preferences", "ignore corrections categories", list)
+register("preferences", "movie tv")
 for listener in ("web", "mcp", "goal_mcp"):
     register(listener, "bind tls_certificate tls_key")
     register(listener, "port", int)

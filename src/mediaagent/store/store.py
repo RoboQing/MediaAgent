@@ -152,8 +152,20 @@ class MemoryReader:
         self.db = db
 
     def recall(self, scope):
+        if self.db is None:
+            return None
         result = self.db.execute("SELECT value FROM memory WHERE scope=?", (scope,)).fetchone()
         return json.loads(result[0]) if result else None
+
+    def prior_show_targets(self, storage, work_ids):
+        if self.db is None:
+            return []
+        return self.db.execute("""SELECT DISTINCT json_extract(f.item, '$.tmdb_id'), json_extract(f.item, '$.target')
+            FROM plans p JOIN plan_items f ON f.plan_id=p.id AND f.part='link'
+            WHERE p.kind='organization' AND json_extract(p.body, '$.storage')=?
+              AND json_extract(f.item, '$.type')='tv'
+              AND json_extract(f.item, '$.tmdb_id') IN (SELECT value FROM json_each(?))""",
+                               (storage, encode(list(work_ids)))).fetchall()
 
 
 class Store:
@@ -366,12 +378,7 @@ class Store:
 
     def prior_show_targets(self, storage, work_ids):
         with self.connect() as db:
-            return db.execute("""SELECT DISTINCT json_extract(f.item, '$.tmdb_id'), json_extract(f.item, '$.target')
-                FROM plans p JOIN plan_items f ON f.plan_id=p.id AND f.part='link'
-                WHERE p.kind='organization' AND json_extract(p.body, '$.storage')=?
-                  AND json_extract(f.item, '$.type')='tv'
-                  AND json_extract(f.item, '$.tmdb_id') IN (SELECT value FROM json_each(?))""",
-                              (storage, encode(list(work_ids)))).fetchall()
+            return MemoryReader(db).prior_show_targets(storage, work_ids)
 
     @staticmethod
     def _plan_body(db, row):
@@ -1048,19 +1055,25 @@ class Store:
         return [(scope, json.loads(value), updated) for scope, value, updated in rows]
 
     @staticmethod
-    def recall_existing(directory, scope, *, prefix=False):
+    @contextmanager
+    def read_existing(directory):
         """Inspect existing shared state without initializing or migrating a store."""
         path = directory / "mediaagent.sqlite3"
         if not path.exists():
-            return [] if prefix else None
+            yield MemoryReader(None)
+            return
         try:
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-                if prefix:
-                    return Store._recall_all(db, scope)
-                row = db.execute("SELECT value FROM memory WHERE scope=?", (scope,)).fetchone()
+                yield MemoryReader(db)
         except sqlite3.Error:
             raise AgentError("configuration", msg("fs_migration_state")) from None
-        return json.loads(row[0]) if row else None
+
+    @staticmethod
+    def recall_existing(directory, scope, *, prefix=False):
+        with Store.read_existing(directory) as reader:
+            if prefix:
+                return Store._recall_all(reader.db, scope) if reader.db is not None else []
+            return reader.recall(scope)
 
     def recall(self, scope):
         with self.connect() as db:

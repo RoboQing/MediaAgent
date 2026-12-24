@@ -22,6 +22,7 @@ from ..app.configuration import REVIEW, parse_authority
 from ..app.secrets import private_reference
 from ..app.service import REGISTRY, Service, configured_language, confirm_plan_impact
 from ..app.worker import schedule_rounds
+from . import library_cli
 from .cli_text import MESSAGES, text
 
 
@@ -130,6 +131,65 @@ def web_hosts(service, args):
                         {"key": key, "value": updated, "expected_revision": snapshot["revision"]})
         notices = result["notices"]
     return {"allowed_hosts": updated, "notices": notices}
+
+
+def ignore_settings(service, args):
+    key = "preferences.ignore"
+    report = invoke(service, args, "preview_ignore_rules", {})
+    if args.revision is not None and args.revision != report["revision"]:
+        raise AgentError("configuration_changed", text("ignore_stale"))
+    rules = list(report["rules"])
+    if not args.kind and any(v is not None for v in (args.value, args.source, args.at)):
+        raise AgentError("invalid_arguments", text("ignore_set_required"))
+    if args.preview is None and any(v is not None for v in (args.file, args.offset, args.limit)):
+        raise AgentError("invalid_arguments", text("ignore_preview_required"))
+    index = args.at if args.kind else args.remove
+    if index is not None and not 1 <= index <= len(rules):
+        raise AgentError("invalid_arguments", text("ignore_index"))
+    if args.remove is not None:
+        rules.pop(index - 1)
+    elif args.reset:
+        rules = report["defaults"]
+    elif args.kind:
+        rule = {"kind": args.kind}
+        if args.source is not None:
+            rule["source"] = args.source
+        if args.value is not None:
+            rule["value"] = args.value
+        if index is None:
+            rules.append(rule)
+        else:
+            rules[index - 1] = rule
+    result = {"rules": rules, "revision": report["revision"]}
+    if args.preview is not None:
+        request = {"source": args.preview, "rules": rules, "expected_revision": report["revision"]}
+        for key_name, value in (("paths", args.file), ("limit", args.limit), ("offset", args.offset)):
+            if value is not None:
+                request[key_name] = value
+        result["preview"] = invoke(service, args, "preview_ignore_rules", request)
+    elif args.kind or args.reset or args.remove is not None:
+        change = {"unset": True} if args.reset else {"value": rules}
+        result.update(invoke(service, args, "settings_update",
+                             {"key": key, "expected_revision": report["revision"], **change}))
+    return result
+
+
+def correction_settings(service, args):
+    key = "preferences.corrections"
+    report = invoke(service, args, "settings_show", {"key": key})
+    rules = report["settings"][key]["value"]
+    index = args.remove if args.remove is not None else args.at
+    if index is None and args.season is None and args.revision is None:
+        return {"rules": rules, "revision": report["revision"]}
+    if not args.revision or index is None or (args.at is None) != (args.season is None):
+        raise AgentError("invalid_arguments", text("correction_edit"))
+    if args.revision != report["revision"]:
+        raise AgentError("configuration_changed", text("correction_reload"))
+    if not 1 <= index <= len(rules):
+        raise AgentError("invalid_arguments", text("correction_edit"))
+    action = {"remove": True} if args.remove is not None else {"season": args.season}
+    return invoke(service, args, "change_correction",
+                  {"rule": rules[index - 1], "expected_revision": args.revision, **action})
 
 
 def web_reset_password(service):
@@ -314,6 +374,14 @@ def capability_call(args):
                               **({"restore_index": args.restore_index} if args.restore_index is not None else {})}
     if command == "jobs skip-scrape":
         return "skip_scrape", {"job_id": args.job_id}
+    if command == "jobs remember":
+        mappings = load_json(args.mappings)
+        if not isinstance(mappings, list) or len(mappings) != 1 or not isinstance(mappings[0], dict):
+            raise AgentError("invalid_arguments", text("correction_one"))
+        draft = {"job_id": args.job_id, "expected_plan_id": args.plan, "mapping": mappings[0]}
+        if args.token is not None:
+            return "save_correction", {**draft, "token": args.token}
+        return "preview_correction", draft
     if command == "jobs resume":
         mappings = load_json(args.mappings)
         if args.preview_review:
@@ -475,6 +543,7 @@ def build_parser(parser_type=ArgumentParser):
         commands.add_parser(key)
     libraries = commands.add_parser("library").add_subparsers(dest="library_command", required=True)
     libraries.add_parser("list")
+    library_cli.add_commands(libraries)
     for action in ("add", "rename", "set-folder", "remove", "set-default"):
         command = libraries.add_parser(action)
         command.add_argument("name")
@@ -642,6 +711,11 @@ def build_parser(parser_type=ArgumentParser):
     batch = jobs.add_parser("approve")
     batch.add_argument("--plan", type=reviewed_plan, action="append", help=text("plans_help"))
     batch.add_argument("job_ids", nargs="+")
+    remember = jobs.add_parser("remember", description=text("remember_help"))
+    remember.add_argument("job_id")
+    remember.add_argument("--plan", type=reviewed_plan, required=True, help=text("revision_help"))
+    remember.add_argument("--mappings", required=True, help=text("correction_one"))
+    remember.add_argument("--token", type=reviewed_plan, help=text("correction_token"))
     for key in ("status", "show", "cancel", "resume", "replan", "confirm", "skip-scrape"):
         job = jobs.add_parser(key)
         job.add_argument("job_id")
@@ -662,6 +736,26 @@ def build_parser(parser_type=ArgumentParser):
             job.add_argument("--review-token", type=reviewed_plan, help=text("token_help"))
     settings = commands.add_parser("config").add_subparsers(dest="config_command", required=True)
     settings.add_parser("show").add_argument("key", nargs="?")
+    corrections = settings.add_parser("corrections", description=text("correction_help"))
+    action = corrections.add_mutually_exclusive_group()
+    action.add_argument("--remove", type=int, metavar="N", help=text("ignore_remove"))
+    action.add_argument("--at", type=int, metavar="N", help=text("correction_at"))
+    corrections.add_argument("--season", type=int, help=text("correction_season"))
+    corrections.add_argument("--revision", help=text("ignore_revision_help"))
+    ignore = settings.add_parser("ignore", description=text("ignore_help"))
+    action = ignore.add_mutually_exclusive_group()
+    action.add_argument("--set", dest="kind", choices=("sample", "trailer", "extras", "folder", "suffix"),
+                        help=text("ignore_set"))
+    action.add_argument("--remove", type=int, metavar="N", help=text("ignore_remove"))
+    action.add_argument("--reset", action="store_true", help=text("ignore_reset"))
+    ignore.add_argument("--at", type=int, metavar="N", help=text("ignore_at"))
+    ignore.add_argument("--value", help=text("ignore_value"))
+    ignore.add_argument("--source", help=text("ignore_source"))
+    ignore.add_argument("--preview", metavar="SOURCE", help=text("ignore_preview"))
+    ignore.add_argument("--file", action="append", help=text("ignore_file"))
+    ignore.add_argument("--limit", type=int)
+    ignore.add_argument("--offset", type=int)
+    ignore.add_argument("--revision", help=text("ignore_revision_help"))
     update = settings.add_parser("set")
     update.add_argument("key")
     update.add_argument("value")
@@ -764,10 +858,12 @@ def work_lines(job, args, *, reported=None):
         yield f"  {row['status_text']}  {row['title']}  {row['action_text']}"
         source = f"{row['root']}/{row['path']}" if row["root"] else row["path"]
         yield f"    {source} → {row['target_text']}"
+        if classification := row.get("classification"):
+            yield "    " + classification["reason_text"]
         if problem := row["explanation"]:
             if problem != reported:
                 yield from format_explanation(problem, job["id"], args)
-        elif row["reason_text"]:
+        if row["reason_text"] and (not problem or row.get("correction")):
             yield "    " + row["reason_text"]
 
 
@@ -987,6 +1083,56 @@ def format_proposal(args, result):
         if status == "APPLIED":
             lines.append(command("get_setup_proposal"))
     return terminal_lines(line for line in lines if line)
+
+
+def correction_label(rule):
+    season = f" · S{rule['season']}" if rule["type"] == "tv" else ""
+    return (f"{rule['title']} ({rule['year']}) · TMDB {rule['tmdb_id']}{season}"
+            f" · {rule['source']} · {rule['pattern']}")
+
+
+def format_corrections(result, args):
+    if "rules" in result:
+        lines = [f"{i} · {correction_label(rule)}" for i, rule in enumerate(result["rules"], 1)]
+        if not lines:
+            return text("correction_empty")
+        lines.append(text("correction_revision", revision=result["revision"]))
+        return terminal_lines(lines)
+    if "token" in result:
+        lines = [text("correction_draft"), correction_label(result["rule"])]
+        if result["previous"]:
+            lines.append(text("correction_replace", rule=correction_label(result["previous"])))
+        for item in result["items"]:
+            status = text("correction_match" if item["matched"] else "correction_other")
+            lines.append(f"{status} · {item['root']}/{item['path']} · {item['before']} → {item['after']}")
+        lines.append(review_command(args, "jobs", "remember", args.job_id, "--plan", args.plan,
+                                    "--mappings", args.mappings, "--token", result["token"]))
+        return terminal_lines(lines)
+    if not result["id"]:
+        return text("no_changes")
+    return terminal_lines([text("correction_saved"),
+                           review_command(args, "config", "revert", result["id"]), *result.get("notices", [])])
+
+
+def format_ignore_settings(result, args):
+    lines = []
+    for index, rule in enumerate(result["rules"], 1):
+        parts = [str(index), text("ignore_" + rule["kind"]), rule["kind"]]
+        if "value" in rule:
+            parts.extend([rule["value"], rule.get("source", text("ignore_any"))])
+        lines.append(" · ".join(parts))
+    if not lines:
+        lines.append(text("ignore_empty"))
+    if preview := result.get("preview"):
+        lines.append(text("ignore_count", matched=preview["matched"], total=preview["total"]))
+        lines.extend(f"{item['path']} · {item['reason_text']}" for item in preview["items"])
+    elif "id" in result:
+        undo = review_command(args, "config", "revert", result["id"]) if result["id"] else None
+        lines.append(text("ignore_saved", command=undo) if undo else text("no_changes"))
+        lines.extend(result.get("notices", []))
+    if "id" not in result:
+        lines.append(text("ignore_revision", revision=result["revision"]))
+    return terminal_lines(lines)
 
 
 def format_config(result):
@@ -1280,6 +1426,15 @@ def run_cli(arguments):
         if (command_path(args) == "services detect-paths" and args.target == "plex"
                 and not (args.sections or args.select)):
             inspect = "detect_plex_paths"
+        if command_path(args) == "config ignore" and (args.preview is not None or not (
+                args.kind or args.reset or args.remove is not None)):
+            inspect = "preview_ignore_rules"
+        if command_path(args) == "library naming" and not args.job and not args.save:
+            inspect = "preview_naming"
+        if command_path(args) == "library categories" and not args.save:
+            inspect = "preview_category"
+        if command == "call" and args.capability == "preview_ignore_rules":
+            inspect = args.capability
         service = Service.from_file(args.config, inspect=inspect)
         if command == "private-input":
             private_input(service, args.reference, args.proposal)
@@ -1337,6 +1492,14 @@ def run_cli(arguments):
                                           else credential_prompt(field)) for field in fields}
             result = reviewed_write(args, service.add_service, args.kind, args.name,
                                     {**args.settings, "url": args.url}, values)
+        elif command_path(args) == "library categories":
+            result = library_cli.categories(args, partial(invoke, service, args))
+        elif command_path(args) == "library naming":
+            result = library_cli.naming(args, partial(invoke, service, args))
+        elif command_path(args) == "config corrections":
+            result = correction_settings(service, args)
+        elif command_path(args) == "config ignore":
+            result = ignore_settings(service, args)
         elif command_path(args) == "credentials set":
             result = set_credentials(service, args)
         elif command_path(args) == "goals serve":
@@ -1428,6 +1591,10 @@ def run_cli(arguments):
             if warning := result.get("mount_explanation"):
                 lines.extend(format_explanation(warning, args.job_id, args))
             print(terminal_text("\n".join(lines)))
+        elif command_path(args) in {"library categories", "library naming"} and not args.json:
+            print(terminal_lines(library_cli.describe(args, result, review_command)))
+        elif command_path(args) in {"jobs remember", "config corrections"} and not args.json:
+            print(format_corrections(result, args))
         elif command_path(args) in {"jobs status", "jobs show"} and not args.json:
             print(format_job(result, output, args))
         elif command_path(args) in {"jobs list", "jobs pending"} and not args.json:
@@ -1449,6 +1616,8 @@ def run_cli(arguments):
                     print(terminal_text(f"{row['id']}  {message} {problem['fix']}"))
         elif command == "usage" and not args.json:
             print(format_usage(result))
+        elif command_path(args) == "config ignore" and not args.json:
+            print(format_ignore_settings(result, args))
         elif command == "config" and not args.json:
             print(format_config(result))
         elif command == "audit" and not args.json:

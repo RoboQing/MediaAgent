@@ -1,5 +1,6 @@
 import { createContext, html, useContext, useRef } from '../vendor/htm-preact.module.js';
-import { fieldLabels, optionLabels, settingsCopy } from '../strings.js';
+import { categoryText, correctionTitle, fieldLabels, optionLabels, settingsCopy, t } from '../strings.js';
+import { categoriesKey, correctionsKey, ignoreKey, preferenceDependencies } from './policy.js';
 
 export const SettingsRows = createContext({});
 export const ReferencedTables = createContext(null);
@@ -30,7 +31,7 @@ export function useDraftBase(dirty, discard, displayedRows) {
     return effective => {
       const current = effective.settings;
       const allKeys = [...new Set([...Object.keys(submittedBase), ...Object.keys(current)])];
-      const scope = new Set([...tables, ...referenced]);
+      const scope = new Set([...tables, ...referenced, ...preferenceDependencies(keys)]);
       for (const key of [...keys, ...bound]) {
         const row = submittedBase[key] || current[key];
         // Dynamic rows may first appear on save. Their parent is the owning table.
@@ -89,7 +90,23 @@ export function changedValues(previous, next) {
   return Object.fromEntries(Object.entries(next).filter(([key, value]) => !equalValue(previous[key], value)));
 }
 
-function display(value) {
+export function displaySetting(key, value, fallback) {
+  if (key === categoriesKey && (value === null || Array.isArray(value))) {
+    return value?.map(rule => `${categoryText(rule)} → ${rule.library}`).join('\n') || t('categories').empty;
+  }
+  if (value === null && (key === 'preferences.movie' || key === 'preferences.tv')) return settingsCopy.defaultValue;
+  if (key === correctionsKey && (value === null || Array.isArray(value))) {
+    return value?.map(rule => `${rule.source}/${rule.pattern} → ${correctionTitle(rule)}`).join('\n') || t('corrections').empty;
+  }
+  if (key === ignoreKey) {
+    if (value === null) return settingsCopy.defaultValue;
+    if (Array.isArray(value)) {
+      const copy = t('ignore');
+      return value.map(rule => rule.value == null ? copy[rule.kind][0] :
+        [copy[rule.kind], rule.value, rule.source || copy.anySource].join(' · ')).join(t('listSeparator')) || copy.none;
+    }
+  }
+  if (fallback != null) return fallback;
   if (value == null) return settingsCopy.unset;
   if (typeof value === 'boolean') return optionLabels[value];
   return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
@@ -107,9 +124,9 @@ export function DraftReview({ conflict, close }) {
       const row = conflict.current[key];
       const value = row?.credential ? (row.status === 'missing' ? settingsCopy.unset : settingsCopy.set) : row?.value;
       return html`<section><strong>${fieldLabels[key] || fieldLabels[key.split('.').at(-1)] || key}</strong>
-        <dl><div><dt>${settingsCopy.currentSettings}</dt><dd><pre>${display(value)}</pre></dd></div>
+        <dl><div><dt>${settingsCopy.currentSettings}</dt><dd><pre>${displaySetting(key, value)}</pre></dd></div>
         ${!row?.credential && Object.hasOwn(conflict.edits, key) && html`<div><dt>${settingsCopy.submittedDraft}</dt>
-          <dd><pre>${display(conflict.edits[key] ?? settingsCopy.reset)}</pre></dd></div>`}</dl></section>`;
+          <dd><pre>${displaySetting(key, conflict.edits[key] ?? settingsCopy.reset)}</pre></dd></div>`}</dl></section>`;
     })}
     ${conflict.reason && html`<p>${conflict.reason}</p>`}
     ${conflict.keep && html`<button type="button" onClick=${() => resolve('keep')}>${settingsCopy.keepReviewedDraft}</button>`}

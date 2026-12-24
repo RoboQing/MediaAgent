@@ -102,13 +102,24 @@ Read mount information for selected containers on the Docker host.
 
 Inspect or change settings. Use `--json` for the full result.
 
-Subcommands include `check`, `history`, `revert`, `set`, `show`, `unset`.
+Subcommands include `check`, `corrections`, `history`, `ignore`, `revert`, `set`, `show`, `unset`.
 
 #### `mediaagent config check`
 
 Check the configuration and report error locations. Invalid files produce a nonzero exit status.
 
 No arguments.
+
+#### `mediaagent config corrections`
+
+List saved corrections. Use `--at N --season S` to change a season or `--remove N` to delete a rule. Both changes require the displayed `--revision`.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `--remove` | Option | No | Integer |  |
+| `--at` | Option | No | Integer |  |
+| `--season` | Option | No | Integer |  |
+| `--revision` | Option | No |  |  |
 
 #### `mediaagent config history`
 
@@ -118,6 +129,24 @@ Review changes, previous and new values, and record IDs, newest first. Credentia
 | --- | --- | --- | --- | --- |
 | `--limit` | Option | No | Integer | `100` |
 | `--offset` | Option | No | Integer | `0` |
+
+#### `mediaagent config ignore`
+
+List ignore rules. Append one with `--set suffix --value bonus` or use `--at N` to replace rule N. Use `--remove N` to delete or `--reset` for defaults. Add `--preview downloads` to try changes without saving. Use `--revision REVISION` when saving to check the settings still match the preview.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `--set` | Option | No | `sample`, `trailer`, `extras`, `folder`, `suffix` |  |
+| `--remove` | Option | No | Integer |  |
+| `--reset` | Flag | No |  |  |
+| `--at` | Option | No | Integer |  |
+| `--value` | Option | No |  |  |
+| `--source` | Option | No |  |  |
+| `--preview` | Option | No |  |  |
+| `--file` | Repeatable option | No |  |  |
+| `--limit` | Option | No | Integer |  |
+| `--offset` | Option | No | Integer |  |
+| `--revision` | Option | No |  |  |
 
 #### `mediaagent config revert`
 
@@ -254,7 +283,7 @@ No arguments.
 
 Inspect and manage jobs. Results show status, destinations and next steps. Batch approvals show each outcome. Use `--json` for scripts.
 
-Subcommands include `approve`, `cancel`, `confirm`, `list`, `pending`, `replan`, `resume`, `show`, `skip-scrape`, `status`.
+Subcommands include `approve`, `cancel`, `confirm`, `list`, `pending`, `remember`, `replan`, `resume`, `show`, `skip-scrape`, `status`.
 
 #### `mediaagent jobs approve`
 
@@ -301,6 +330,17 @@ List `NEEDS_APPROVAL` and `NEEDS_INPUT` jobs. Review before using `jobs approve`
 | --- | --- | --- | --- | --- |
 | `--limit` | Option | No | Integer | `100` |
 | `--offset` | Option | No | Integer | `0` |
+
+#### `mediaagent jobs remember`
+
+Preview one corrected video from a review with `--plan` and `--mappings`. Add the returned `--token` to save a rule for new plans. The current job stays unchanged.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `job_id` | Positional | Yes |  |  |
+| `--plan` | Option | Yes |  |  |
+| `--mappings` | Option | Yes |  |  |
+| `--token` | Option | No |  |  |
 
 #### `mediaagent jobs replan`
 
@@ -355,7 +395,7 @@ Show job status, step, plan ID and identification records.
 
 Manage movie and TV libraries.
 
-Subcommands include `add`, `list`, `remove`, `rename`, `set-default`, `set-folder`.
+Subcommands include `add`, `categories`, `list`, `naming`, `remove`, `rename`, `set-default`, `set-folder`.
 
 #### `mediaagent library add`
 
@@ -367,11 +407,44 @@ Add a library by name, content type and folder.
 | `kind` | Positional | Yes | `movie`, `tv` |  |
 | `folder` | Positional, optional | No |  | `` |
 
+#### `mediaagent library categories`
+
+List presets and destination libraries or try rules with a title. Save using --save and --revision.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `--kind` | Option | No | `movie`, `tv` |  |
+| `--tmdb-id` | Option | No | Integer |  |
+| `--source` | Option | No |  |  |
+| `--at` | Option | No | Integer |  |
+| `--remove` | Option | No | Integer |  |
+| `--library` | Option | No |  |  |
+| `--preset` | Option | No |  |  |
+| `--genres` | Option | No | Integer |  |
+| `--countries` | Option | No |  |  |
+| `--languages` | Option | No |  |  |
+| `--save` | Flag | No |  |  |
+| `--revision` | Option | No |  |  |
+
 #### `mediaagent library list`
 
 List libraries, defaults and routing exceptions.
 
 No arguments.
+
+#### `mediaagent library naming`
+
+Try movie or TV filenames on an example or a file from a job. Use --reset for defaults. Save using --save and --revision.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `kind` | Positional | Yes | `movie`, `tv` |  |
+| `--template` | Option | No |  |  |
+| `--reset` | Flag | No |  |  |
+| `--job` | Option | No |  |  |
+| `--index` | Option | No | Integer |  |
+| `--save` | Flag | No |  |  |
+| `--revision` | Option | No |  |  |
 
 #### `mediaagent library remove`
 

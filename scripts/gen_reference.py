@@ -41,6 +41,8 @@ LONG_SCHEMA = 80
 # Page text is localized here so the CLI and MCP descriptions keep their public contracts.
 COMMAND_DESCRIPTIONS = {
     "library": "管理媒体库。",
+    "library categories": "查看分类预设和已登记的媒体库。指定作品可试算去向。用 --save 和 --revision 保存规则。",
+    "library naming": "试用电影或剧集的文件名模板，可用任务文件核对去向。用 --reset 恢复默认，保存需加 --save 和 --revision。",
     "library list": "列出媒体库、默认媒体库和例外。",
     "library add": "按名称、内容类型和文件夹添加媒体库。",
     "library rename": "重命名媒体库，并更新对它的引用。",
@@ -75,6 +77,8 @@ COMMAND_DESCRIPTIONS = {
     "sessions rename": "更改会话标题，最多 80 个可打印字符。",
     "sessions delete": "删除指定会话和历史。会话有运行中的轮次时无法删除。",
     "config": "查看或编辑配置，默认以简明文本显示，使用 --json 输出能力结果。",
+    "config corrections": "列出记住的修正。用 `--at N --season S` 修改目标季，或用 `--remove N` 删除，均需加上列表中的 `--revision`。",
+    "config ignore": "查看忽略规则。用 `--set suffix --value 花絮` 新增文件名结尾规则，加 `--at N` 替换第 N 条。用 `--remove N` 删除，`--reset` 恢复默认。加 `--preview downloads` 只试用，不保存。保存时加 `--revision REVISION` 可核对试用时的设置版本。",
     "config show": "按 TOML 键查看生效值、权限、锁定、重启标记和文件状态。省略键可查看全部。",
     "config set": "设置一个键。值使用 TOML 字面量，未加引号的普通单词按字符串处理。CLI 可设置 confirm 层的键，会提示该键敏感。网页修改敏感权限需在当前会话中重新验证管理员密码；凭据引用通过验证并更换凭据来修改。",
     "credentials": "私密录入现有服务的新凭据并验证连接。",
@@ -104,6 +108,7 @@ COMMAND_DESCRIPTIONS = {
     "jobs pending": "列出 `NEEDS_APPROVAL` 和 `NEEDS_INPUT` 任务。前者核对后用 `jobs approve` 批准，后者按步骤用 `jobs resume --mappings` 补充映射或修正刮削问题后用 `jobs resume` 重试。",
     "jobs replan": "按当前设置为同一任务重新生成方案。只看效果时生成预览。人工审阅或已手动保存过修正的任务等待确认，其余符合条件的任务可自动执行。对演练任务加 --formal 可为本任务生成待批准的正式方案。全部跳过的任务可用 --restore-index 和 --plan（审阅版本）恢复单个文件。",
     "jobs skip-scrape": "跳过等待中或失败的刮削，继续刷新并核验 Plex。",
+    "jobs remember": "用 `--plan` 和 `--mappings` 预览一个视频的修正适用范围。核对后加上返回的 `--token` 为新方案保存修正。当前任务不变。",
     "jobs resume": "继续任务或提交人工映射。用 --plan 指定 `jobs show` 的 review_version，--mappings 提供映射文件。加 --preview 预览单条映射，--preview-review 预览整份草稿。用相同的映射和版本，加 --review-token TOKEN 保存预览过的修改。再同时提供 --approve 即可确认并整理。",
     "jobs show": "查看任务详情、待核对的文件清单及每行的 source_revision。",
     "jobs status": "查看指定任务的状态、步骤、整理方案 ID 和识别记录。",
@@ -226,6 +231,12 @@ CAPABILITY_DESCRIPTIONS = {
     "migrate_links": "为媒体库已有链接生成硬链接或符号链接转换方案。",
     "organize_download_file": "按下载文件序号和核对版本，为剩余的一个视频及配套字幕创建整理任务，返回新任务或已有任务的编号。",
     "notify_download": "处理指定种子的完成通知，返回对应的整理任务。",
+    "preview_category": "列出分类预设和候选媒体库，可用草稿规则和 TMDB 作品试算命中条件及目标库。",
+    "preview_naming": "预览电影或剧集视频与字幕的文件名。默认使用示例，也可核对任务中的文件和可能的冲突。",
+    "preview_correction": "向 TMDB 核对作品及季集，列出候选来源和文件名模式、同批视频的识别变化以及保存所需的 token。",
+    "save_correction": "复核任务、源文件、TMDB 资料和设置版本后保存长期修正。不会修改或批准当前任务。",
+    "change_correction": "提交原规则和设置版本，修改目标季或移除指定修正。",
+    "preview_ignore_rules": "不传参数时列出当前规则、默认规则和设置版本。指定源目录后用当前或草稿规则检查视频，也可用 paths 限定文件。返回命中片段和原因，命中项排在前面。不会创建任务或保存设置。",
     "probe_source_media": "读取最多四个指定源视频的时长、章节和轨道信息。对于难以辨认的动画，可以对单个视频设置 `include_anidb=true`，用文件哈希查询 AniDB 发行版和分集标题，再核对 TMDB 编号。",
     "probe_subtitle_tracks": "检查媒体库视频的内嵌字幕轨。",
     "propose_credential_rotation": "提议更换已有服务的凭据。管理员私下录入并批准后，系统测试连接，通过后保存。",
@@ -269,6 +280,8 @@ CAPABILITY_DESCRIPTIONS = {
 }
 EN_COMMANDS = {
     "library": "Manage movie and TV libraries.",
+    "library categories": "List presets and destination libraries or try rules with a title. Save using --save and --revision.",
+    "library naming": "Try movie or TV filenames on an example or a file from a job. Use --reset for defaults. Save using --save and --revision.",
     "library list": "List libraries, defaults and routing exceptions.",
     "library add": "Add a library by name, content type and folder.",
     "library rename": "Rename a library and update references to its name.",
@@ -313,6 +326,8 @@ EN_COMMANDS = {
     "sessions rename": "Give a session a title of up to 80 printable characters.",
     "sessions delete": "Delete a session and its history. Wait for any running turn to finish.",
     "config": "Inspect or change settings. Use `--json` for the full result.",
+    "config corrections": "List saved corrections. Use `--at N --season S` to change a season or `--remove N` to delete a rule. Both changes require the displayed `--revision`.",
+    "config ignore": "List ignore rules. Append one with `--set suffix --value bonus` or use `--at N` to replace rule N. Use `--remove N` to delete or `--reset` for defaults. Add `--preview downloads` to try changes without saving. Use `--revision REVISION` when saving to check the settings still match the preview.",
     "config show": "Show the effective value, access tier, lock, restart requirements and file status for a TOML key. Omit the key for all settings.",
     "config set": "Set one key, using a TOML literal or a plain word for a string. The CLI warns about sensitive `confirm` keys. "
                   "The web app requires recent password verification for sensitive permissions. Rotate credentials through connection tests.",
@@ -358,6 +373,7 @@ EN_COMMANDS = {
                    "Use `--formal` to request an actionable plan for a preview. For an entirely skipped job, "
                    "provide `--restore-index` and the review version as `--plan` to reopen a file.",
     "jobs skip-scrape": "Skip a pending or failed scrape and continue with Plex refresh and verification.",
+    "jobs remember": "Preview one corrected video from a review with `--plan` and `--mappings`. Add the returned `--token` to save a rule for new plans. The current job stays unchanged.",
     "jobs resume": "Continue a job or submit corrections. Pass `review_version` from `jobs show` as `--plan` and a file as `--mappings`. "
                    "Use `--preview` for a single mapping or `--preview-review` for the whole draft. Submit the same mappings and version "
                    "with `--review-token TOKEN` to save. Add `--approve` to confirm and organize in one step.",
@@ -498,6 +514,12 @@ EN_CAPABILITIES = {
     "migrate_links": "Prepare a conversion of existing library links to hard links or symbolic links.",
     "organize_download_file": "Check the file index and review version, then create or reuse a job for one remaining video and its subtitles.",
     "notify_download": "Process a completion notification for one torrent and return the corresponding job.",
+    "preview_category": "List presets and libraries. Try draft rules against a TMDB title and explain which library would receive it.",
+    "preview_naming": "Show movie or TV filenames and subtitle targets using a sample or a verified file from a job. Report possible conflicts.",
+    "preview_correction": "Verify one match against TMDB. Show the proposed source and filename pattern, the effect on each video in the job and a token for saving.",
+    "save_correction": "Recheck the reviewed job, sources, TMDB records and settings. Save the correction for future plans only.",
+    "change_correction": "Change the season or remove a saved correction. Supply the full existing rule and the reviewed settings revision.",
+    "preview_ignore_rules": "With no arguments, list current rules, defaults and the settings revision. Supply a source to test saved or draft rules on its videos or on selected paths within it. Return matched text and reasons, with matches first. Creates no jobs and saves no settings.",
     "probe_source_media": "Read duration, chapters and tracks for up to four source videos. For difficult anime matches, set "
                           "`include_anidb=true` for one file to query AniDB by hash and check the resulting episode against TMDB.",
     "probe_subtitle_tracks": "Check embedded subtitle tracks in a library video.",

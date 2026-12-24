@@ -14,7 +14,7 @@
 # Harness image
 !scripts/harness_runner.py
 
-# Development image targets: test, eval and pal-probe
+# Development image targets: test and eval
 !.github/release_images.py
 !tests/test*.py
 !tests/fixtures/*.json

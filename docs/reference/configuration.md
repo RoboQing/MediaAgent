@@ -137,6 +137,54 @@ MediaAgent、WebUI 和 CLI 共用一个配置文件。查找顺序是 `--config`
 |---|---|
 | 源标识或 `library` | 该根目录下的标记文件名。文件不存在时视为存储离线 |
 
+## `[preferences]`
+
+`ignore` 是新方案按顺序检查的忽略规则列表。默认启用样片（`sample`）、预告片（`trailer`）和花絮目录（`extras`）。设为 `[]` 可关闭全部规则。每个视频只记录第一个匹配的规则。已有方案保留原来的文件选择，重新生成方案才会重新检查。
+
+```toml
+[preferences]
+ignore = [
+  {kind = "sample"}, {kind = "trailer"}, {kind = "extras"},
+  {kind = "folder", value = "幕后访谈", source = "downloads"},
+  {kind = "suffix", value = ".花絮"}
+]
+```
+
+`folder` 按完整文件夹名匹配，`suffix` 按扩展名前的结尾文字匹配。两者都忽略大小写。自定义规则的 `source` 可指定一个已有源名，留空时请省略这个键。最多 64 条规则。每条自定义规则的 `value` 为 1 至 64 个字符，支持文字、数字、内部空格、点、短横线和下划线，至少含一个文字或数字。无需填写路径、通配符或正则表达式。
+
+**记住作品和目标季。** `corrections` 默认为 `[]`，最多 256 条。建议在审阅视频时[预览并保存规则](../guides/automation-and-approval.md#让下一集跟着这次修正走)。保存只影响新方案。下面的两条规则放在同一个 `[preferences]` 表内。
+
+```toml
+corrections = [
+  {source = "downloads", pattern = "Show.2023.S01E{episode}", type = "tv", tmdb_id = 123, title = "示例剧集", year = 2023, season = 2},
+  {source = "downloads", pattern = "Dune.2021", type = "movie", tmdb_id = 438631, title = "沙丘", year = 2021}
+]
+```
+
+- `source` 是已有源目录的名称。若把同名来源改到另一个目录，请先检查该来源的规则。
+- `pattern` 匹配去掉扩展名的完整文件名，忽略大小写，保留年份、原季号和其他标记。剧集用 `{episode}` 表示从文件名读取的单集或连续两集，目标季 `season` 为 0 至 99。电影无此字段。不能用通配符匹配整批影片。
+- `title` 和 `year` 用于显示。整理时会按 `type` 和 `tmdb_id` 重新核验作品及季集。命中多条、与忽略规则或已确认的文件身份冲突时，需要人工核对。选库另见 `library.exceptions`。
+
+**按作品资料选库。** `categories` 为空时按原来的媒体库例外和默认库选择。最多 64 条，按顺序使用第一条符合类型和条件的规则。每条的 `library` 必须是已登记的库名，至少指定以下一项。每组最多 32 个不重复的值。同组匹配任一值，不同组需同时匹配。
+
+- `genres` 使用 TMDB 类型编号，例如动画是 `[16]`。
+- `countries` 使用两位大写地区代码，例如 `["JP"]`。
+- `languages` 使用原始语言的两位小写代码，例如 `["zh", "cn"]`。
+
+**只改文件名。** `movie` 默认是 `{title} ({year}){edition}`，`tv` 默认是 `{title} ({year}) - S{season}{episodes}`。保留 `{title}` 或 `{tmdb_id}`，剧集还需保留季和集。可选 `{quality}` 显示视频宽高。不要写目录和扩展名。
+
+假设已有名为 `Anime` 的剧集库。试算时换成真实的 TMDB 编号和任务编号，保存时用刚看到的版本替换 `REVISION`。每次保存后版本都会变化。
+
+```sh
+mediaagent library categories
+mediaagent library categories --preset animation --library Anime --kind tv --tmdb-id 19
+mediaagent library categories --preset animation --library Anime --save --revision REVISION
+mediaagent library naming tv --template '{title} - S{season}{episodes} [{quality}]' --job JOB_ID --index 0
+mediaagent library naming tv --template '{title} - S{season}{episodes} [{quality}]' --save --revision REVISION
+```
+
+替换或删除分类用 `--at N` 或 `--remove N`，从 1 开始。自定义条件可用 `--genres`、`--countries`、`--languages`。命名可用 `--reset` 重设。以上修改都需加 `--save --revision REVISION` 才写入。[选库和命名示例](../guides/automation-and-approval.md#动画想单独放一个库)
+
 ## `[automation]`
 
 | 键 | 默认 | 说明 |

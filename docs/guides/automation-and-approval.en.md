@@ -37,6 +37,40 @@ For a live run, make sure **Advanced → Allowed actions** permits creating link
 
 A warning about separate rules means matching downloads may use other approval or execution modes. To apply your choices consistently, use the option to make these rules follow the selected settings, then save.
 
+## Keep just the main feature
+
+Suppose your source folder contains `Dune.2021.mkv`, `Dune.trailer.mkv` and `Dune.trailer.zh.srt`. By default only the movie goes into your library. The trailer and its subtitles stay in the source folder. The job shows why MediaAgent skipped each file. Downloads and seeding continue as usual.
+
+**Want this trailer?** In a job awaiting review, find the trailer in the file list and choose **Undo skip**. Its paired subtitles come back with it. Check the title and destination before you approve. Your next download will still use the same rules. If every video in a batch matches a rule, MediaAgent asks you to review the batch.
+
+**Want to change what gets skipped next time?** Open **Settings → Automation → Ignore rules**.
+
+1. Switch off any of **Samples**, **Trailers** and **Extras folders**. The built-in rules leave videos with episode numbers such as `S00E01` alone so you keep specials.
+2. To skip videos inside any folder called `Interviews`, choose **Add ignore rule**, select **Folder name** and enter `Interviews`. For files such as `Dune.interview.mkv`, select **Filename ending** and enter `.interview`. You can restrict either rule to one source folder.
+3. Pick a source and choose **Test rules** to check which videos would be skipped. Testing creates no jobs. Choose **Save** to keep the changes or **Cancel** to discard them. To return to the original three rules, restore the defaults and save.
+
+New plans use the saved rules. Existing plans stay as you reviewed them. To apply your changes to an existing job, regenerate the plan and review it again.
+
+## Give animated movies their own library
+
+Suppose you want animated movies in **Animated Movies**, other movies in **Movies**, and animated series in **TV**. One movie rule is enough.
+
+1. In **Settings → Libraries**, add **Animated Movies**, choose the **Movie** type and save. Use the same type when adding that folder to Plex, Emby or Jellyfin.
+2. Under **Library routing rules**, choose **Add category rule**, select **Animation** and choose **Animated Movies** as the destination. The library type limits the rule to movies.
+3. Choose a familiar movie and enter its TMDB ID. Check the proposed library and the reason before saving the rule.
+
+There are also presets for documentaries, kids, variety shows and Chinese-language titles. For Japanese animation, start with Animation and add `JP` as the country. Both conditions must match. If you enter several comma-separated values in one field, any of those values can match.
+
+**What if a movie matches both Animation and Kids?** Move the rule you prefer up the list. The first match wins. New episodes stay alongside existing episodes. Your choice for this job and saved library exceptions take precedence over category rules. Titles that match no rule use the default library for their type.
+
+## Include resolution in a filename
+
+Open **Settings → Libraries → Filename templates**. Select **Built-in example** and add ` [{quality}]` at the end of the TV filename. For example, `{title} - S{season}{episodes} [{quality}]` gives `North Shore - S01E02-E03 [3840x2160].mkv`. Matching subtitles follow the video name and keep their language markers and extensions.
+
+Choose a verified video from a job to check its folder, subtitle paths and potential conflicts. Resolution comes from the video stream. If it cannot be read, the preview shows `unknown`. Remove the field if you prefer to omit it. Select **Save filename template** after checking the result.
+
+Templates control filenames only. **Changing rules and templates leaves existing files and pending plans in place.** To use new settings in a pending job, regenerate the plan and review the destinations.
+
 ## What to review
 
 Home, pending items, history and download details all open the same plan. Review the plan or open the full job to see the whole batch. If candidates already exist, you can review all matches together.
@@ -52,7 +86,21 @@ Suppose you downloaded two episodes and one Chinese subtitle. Episode 1 was iden
 
 Saving just one row records that movie or episode's identity. **After a manual save, even an Automatic job waits for confirmation.** For a preview job, finishing the review produces only a preview.
 
-Skip a video to leave it at the source. Undo the skip to bring it back. MediaAgent usually skips samples and extras in a batch with a main feature. If the batch contains only samples or extras, it asks you to check them.
+To skip a video just for this job, choose **Skip**. The file stays in the source folder.
+
+### Use a correction for the next episode
+
+Your download is named `Seasons.2023.S01E03.mkv`, but your metadata provider lists these episodes under season 2. Here’s how to put the next episode in season 2 as well.
+
+1. Choose **Correct match** for this video, pick the series and set the season to 2. To **correct this job only**, go straight to reviewing the destinations.
+2. To keep this choice for later, select **Remember this match**. Compare the current and proposed matches for the videos in this batch. Choose **Cancel rule** if the scope looks wrong.
+3. Choose **Save match rule**. **This job is still waiting for you.** Other videos in it keep their current matches. Review the destinations and subtitles, then confirm and organize or save your edits for later.
+
+When `Seasons.2023.S01E04.mkv` arrives in the same source folder, MediaAgent checks season 2, **episode 4**. The `{episode}` marker takes its value from the new filename. A different source name, year, original season or similar title will not match. Missing episodes, uncertain numbering for specials and conflicting rules may need your review.
+
+**Want to change the season or forget a rule?** Go to **Settings → Automation → Saved corrections** and expand the title. Edit **Target season** and save, or choose **Remove match rule**. Movies match the entire filename without its extension. To change the title, preview a new correction for the same pattern and check which rule it will replace.
+
+If you point a source at a new location, check its rules first. Saved rules follow the source name. After a change of location, settings history blocks restoring old rules for that source.
 
 ### Review and approve a plan
 
@@ -113,6 +161,26 @@ For a remaining video, run `mediaagent download-files INSTANCE HASH` and copy th
 </details>
 
 <details>
+<summary>Test an ignore rule before you save it</summary>
+
+Suppose you want to skip files ending in `.interview` only in the source named `downloads`. List the current rules, then try the change.
+
+```sh
+mediaagent config ignore
+mediaagent config ignore --set suffix --value .interview --source downloads --preview downloads
+```
+
+Check the matches and replace `REVISION` below with the revision from the test output. If someone has changed the settings in the meantime, test again.
+
+```sh
+mediaagent config ignore --set suffix --value .interview --source downloads --revision REVISION
+```
+
+`--source` limits where the saved rule applies. `--preview` selects the folder to test this time. To see which files a job skipped and why, run `mediaagent jobs show JOB_ID`.
+
+</details>
+
+<details>
 <summary>Confirm, correct or skip one match</summary>
 
 Run `mediaagent jobs show JOB_ID`, find the video in `work_rows` and note its `index` and the job's `review_version`. For a correct candidate, confirm just that row.
@@ -148,6 +216,27 @@ mediaagent jobs resume JOB_ID --plan REVIEW_VERSION --mappings mapping.json --re
 Omit `--approve` to save just the correction. Run `mediaagent jobs show JOB_ID` again to see the latest plan. After `plan_changed`, check and preview again. The earlier `--preview` option still previews a single match.
 
 To skip a file use `[{"index":0,"ignore":true}]`. To restore it use `[{"index":0,"ignore":false}]`. Indices start at zero. For a file marked `source_changed`, check the new file and include the latest `source_revision`. See [Identification and verification](../concepts/recognition.en.md).
+
+</details>
+
+<details>
+<summary>Remember a match, change its season or remove it</summary>
+
+Run `mediaagent jobs show JOB_ID` and copy the job’s `review_version` and the video’s source, filename, index and `source_revision`. Use the format in the previous section to put **one video** in `mapping.json`. Preview the matches, then use the returned `token` in the second command.
+
+```sh
+mediaagent jobs remember JOB_ID --plan REVIEW_VERSION --mappings mapping.json
+mediaagent jobs remember JOB_ID --plan REVIEW_VERSION --mappings mapping.json --token TOKEN
+```
+
+Neither command approves the job. Follow the previous section to apply the correction to this job as well. For saved rules, start by listing their numbers and the settings revision. This example changes rule 1 to season 2.
+
+```sh
+mediaagent config corrections
+mediaagent config corrections --at 1 --season 2 --revision REVISION
+```
+
+To remove a rule, list the rules again and check its number. Use the latest revision in `mediaagent config corrections --remove 1 --revision REVISION`. Saving also prints an undo command.
 
 </details>
 

@@ -14,11 +14,13 @@ from ..capabilities import OFFSET, PAGE_100, capability
 from ..i18n import msg, language
 from ..config.libraries import apply_plex_choices, library_layout, plex_assignments, plex_sections_include, requires_legacy_routing, validate_layout
 from ..config.catalog import SETTINGS_CATALOG, TMM_PENDING_MINUTES, LIBRARY_MESSAGES, PERMISSIONS, backend_selection, default_model_url, model_provider, display, lookup, visible_entries, key_parts, setting_label
-from ..config.file_service import (CALL_AUDIENCE, HISTORY, INVALID, PLEX_PROVISIONAL, PRIVATE_PENDING, SNAPSHOT, assign, file_error,
-                                   flattened, hardlink_storage_error, instance_guards, public_history, require_confirmation)
+from ..config.file_service import (CALL_AUDIENCE, HISTORY, INVALID, PLEX_PROVISIONAL, PRIVATE_PENDING, SNAPSHOT, assign,
+                                   correction_sources, file_error, flattened, hardlink_storage_error, instance_guards,
+                                   public_history, require_confirmation)
 from ..config.proposals import (CREDENTIALS, allocate_references, can_rollback, check_reference_ownership, effective_endpoint, endpoint_subjects,
                                 endpoints_match, integration_path, integration_settings, proposal_heads, recorded_endpoint,
                                 resolved_endpoint, subject_hash, table_paths, validate_storage_root, verify)
+from ..config.preferences import DEFAULT_TEMPLATES, default_ignore_rules
 from ..config.settings import DOWNLOAD_DEFAULTS, default_hosts, mapping_warnings
 from ..intelligence import (CHAT_DEFAULTS, MODEL_DEFAULTS, MODEL_URLS, MODEL_PRESETS,
                             CONNECTION_MESSAGES, model_endpoint, list_models, listing_provider, test_connection)
@@ -301,13 +303,16 @@ def settings_locks(store, wait_timeout=None, *, setup_held=False):
         yield
 
 
-LIBRARY_FIELDS = {"library.path", "mount_markers.library", "library.libraries", "library.exceptions",
+LIBRARY_FIELDS = {"library.path", "mount_markers.library", "library.libraries", "library.exceptions", "preferences.categories",
                   "library.defaults.movie", "library.defaults.tv", "library.language", "tmdb.language", "library.link_mode",
                   "library.seed_nfo", "recognition.verify", "anidb.enabled", "anidb.local_port"}
 
 
-def _check_revert(base, current, changes, expected, undo_removal):
+def _check_revert(parsed, current, changes, expected, undo_removal):
     """Check the saved section and field fingerprints against this attempt's input."""
+    base = parsed.base
+    if correction_sources(expected, parsed) != expected.get("correction_sources"):
+        raise AgentError("configuration_changed", msg("config_correction_remapped"))
     for subject, states in expected.get("sections", {}).items():
         if subject_hash(base, subject, resolve_endpoint=False) != states["after"]["fingerprint"]:
             raise AgentError("configuration_changed", msg("service_changed"))
@@ -366,13 +371,14 @@ def _check_redirect(before, after, changes, expected, confirm_redirect, operator
 
 
 def _prune_empty_tables(target, changes, changed):
-    # TOML can omit implicit parents once their last backend is removed.
+    # TOML can omit implicit parents once their last backend or preference is removed.
     removing_model = any(key.startswith("intelligence.backends.") and key.endswith(".type") and changes[key] is None
                          for key in changed)
     # Undo an add (or remove an instance) without leaving empty tables.
     for path in sorted(map(key_parts, changed), key=len, reverse=True):
         model_route = removing_model and path[:2] == ("intelligence", "routing")
-        if path[0] not in CREDENTIALS and path[:2] != ("intelligence", "backends") and not model_route:
+        if (path[0] not in CREDENTIALS and path[0] != "preferences"
+                and path[:2] != ("intelligence", "backends") and not model_route):
             continue
         for depth in range(len(path) - 1, 0, -1):
             if not removing_model and path[:depth] in {("intelligence",), ("intelligence", "backends")}:
@@ -401,6 +407,25 @@ def _prepare_library_form(config, current, parsed, requested, changes):
         changes["mount_markers.library"] = marker
     else:
         changes.pop("mount_markers.library", None)
+
+
+def _rename_category_libraries(parsed, changes):
+    """A rename can keep references only when the same library can be identified."""
+    rows = changes.get("library.libraries")
+    if not parsed.categories or not isinstance(rows, list) or "preferences.categories" in changes:
+        return
+    old = {row["name"]: row for row in parsed.layout["libraries"]}
+    by_name = {row["name"]: row for row in rows}
+    renamed = {row["folder"]: row for row in rows if row["name"] not in old}
+    updated = []
+    for index, rule in enumerate(parsed.categories, 1):
+        previous = old[rule["library"]]
+        current = by_name.get(previous["name"]) or renamed.get(previous["folder"])
+        if not current or current.get("type") != previous["type"]:
+            raise SettingError("configuration", "preferences.categories", msg("category_in_use", index=index))
+        updated.append({**rule, "library": current["name"]})
+    if updated != parsed.categories:
+        changes["preferences.categories"] = updated
 
 
 def _prepare_removal(base, current, changes, remove, removed_hash):
@@ -497,6 +522,8 @@ class SettingsCapabilities:
             return {"settings": {}, "file": self.settings_file.state()}
         config = self.config
         data = {**config.data, "ui": {"language": config.ui_language},
+                "preferences": {"ignore": config.ignore_rules, "corrections": config.corrections,
+                                "categories": config.categories, **config.naming},
                 "automation": {**asdict(config.automation), **config.data.get("automation", {})},
                 "permissions": {**dict.fromkeys(PERMISSIONS, False), **config.permissions}, "web": {"locked": [], **config.web},
                 "uploads": config.uploads, "recognition": {"verify": config.verify_rules},
@@ -533,6 +560,12 @@ class SettingsCapabilities:
                 row.update(override=source, tier="read_only", default=False)
                 if spec.path[-1] == "url":
                     value = None  # An environment-provided URL may itself contain private data.
+            if path == "preferences.ignore":
+                row["default_value"] = default_ignore_rules()
+            if path in {"preferences.corrections", "preferences.categories"}:
+                row["default_value"] = []
+            if parts[0] == "preferences" and parts[-1] in DEFAULT_TEMPLATES:
+                row["default_value"] = DEFAULT_TEMPLATES[parts[-1]]
             if path == "tmdb.language":
                 row["effective_value"] = config.language
             if spec.credential:
@@ -1181,7 +1214,7 @@ class SettingsCapabilities:
         writer = self.settings_file
         removing = bool(remove) or undo_removal
         if expected:
-            _check_revert(parsed.base, current, changes, expected, undo_removal)
+            _check_revert(parsed, current, changes, expected, undo_removal)
         for key, value in changes.items():
             assign(target, key, value)
         if expected:
@@ -1298,6 +1331,8 @@ class SettingsCapabilities:
             changes.clear()
             changes.update(requested)
             choices = self._prepare_plex_choices(changes, parsed, plex_choices, plex_endpoint, reviewed_detection)
+            if not expected:
+                _rename_category_libraries(parsed, changes)
             impact_scope["plex_choices"] = choices
             current = flattened(parsed.base)
             if library_form:
@@ -1345,14 +1380,15 @@ class SettingsCapabilities:
             forget.append("download-sync:fresh-setup")
         # Guide completion holds setup while checking the reviewed fingerprints.
         locks = nullcontext() if locks_held else settings_locks(self.store, setup_held=bool(guide_records))
-        language_only = requested.keys() == {"ui.language"}
+        preferences_only = bool(requested) and all(
+            key == "ui.language" or key.startswith("preferences.") for key in requested)
         with locks:
             entry, verification = writer.write_locked(
-                prepare, "cli" if operator else "web", setting_paths=changes, preserve_layout=language_only,
+                prepare, "cli" if operator else "web", setting_paths=changes, preserve_layout=preferences_only,
                 stage=stage_page if private_bindings else lambda _: staged,
                 credential_subjects=sorted(endpoint_subjects(private_bindings or {})),
                 credential_subject=":".join(remove) if remove else (expected or {}).get("credential_subject"),
-                skip_unchanged=language_only or storage_batch or plex_choices is not None or remove == ("tmm", "default"),
+                skip_unchanged=preferences_only or storage_batch or plex_choices is not None or remove == ("tmm", "default"),
                 extra=verified, forget=forget, impact_scope=impact_scope, removing_service=removing,
                 confirm_write=confirm_write)
             if entry is None and (plex_choices is not None or library_form):
@@ -1429,6 +1465,8 @@ class SettingsCapabilities:
         if not isinstance(changes, dict) or not revision:
             raise AgentError("invalid_arguments", msg("automation_revision"))
         for key in changes:
+            if key == "preferences.ignore" and guide_records is None:
+                continue
             path = key_parts(key)
             if len(path) != 2 or path[0] not in {"automation", "permissions"} or display(path) != key or not lookup(path):
                 raise AgentError("invalid_arguments", msg("automation_fields"))
@@ -1544,7 +1582,8 @@ class SettingsCapabilities:
                 raise AgentError("invalid_arguments", msg("library_revision"))
             for field in value.keys() & LANGUAGE_KEYS:
                 validate_language(field, value[field])
-            return self.save_settings(value, storage_batch=True, expected_revision=expected_revision, plex_endpoint=plex_endpoint)
+            return self.save_settings(value, storage_batch=value.keys() != {"preferences.categories"},
+                                      expected_revision=expected_revision, plex_endpoint=plex_endpoint)
         if key == "storage" and not unset:
             if not isinstance(value, dict):
                 raise AgentError("invalid_arguments", PAGE_MESSAGES["storage_form"])
@@ -1564,6 +1603,8 @@ class SettingsCapabilities:
                 result["effective"] = self.settings_show()
             return result
         path = key_parts(key)
+        if path == ("preferences", "corrections") and CALL_AUDIENCE.get() != "operator":
+            raise AgentError("permission_denied", msg("config_correction_review"))
         if unset and len(path) == 3 and path[:2] == ("intelligence", "backends"):
             return self.save_settings({}, remove=("model", path[2]), expected_revision=expected_revision)
         if unset and ((len(path) == 2 and path[0] == "qbittorrent") or

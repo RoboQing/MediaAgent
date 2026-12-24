@@ -393,6 +393,11 @@ dialog.correction select { display: block; width: 100%; margin: .35rem 0 0; padd
 .correction .check { padding: .6rem .4rem; border-radius: .4rem; flex-wrap: wrap; }
 .correction .check:hover, .correction .check:has(:checked) { background: var(--wash); }
 .correction small { font-size: .875rem; color: var(--muted); }
+.correction-options { display: grid; gap: .6rem; margin-top: .5rem; }
+.correction-options > div > small { display: inline-block; margin: .25rem 0 .25rem .4rem; }
+.correction-scope { border: 1px solid var(--line); border-radius: .5rem; padding: .75rem; }
+.correction-scope h3 { margin-top: 0; }
+.correction-scope .review-files { max-height: 32vh; overflow: auto; margin-top: .6rem; }
 .correction .folder-preview { padding: .75rem; margin-top: .75rem; background: var(--ground); border-radius: .4rem; font-size: .9rem; }
 .correction .folder-preview + fieldset { margin-top: 1rem; }
 .review-files { margin: 0; padding: 0; list-style: none; }

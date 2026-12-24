@@ -53,6 +53,8 @@ With **Preview only**, the job ends and the plan remains in the history. With **
 
 ## Explore the guide
 
+- **Your preferences** · [Skip extras](guides/automation-and-approval.en.md#keep-just-the-main-feature) · [Remember a season](guides/automation-and-approval.en.md#use-a-correction-for-the-next-episode) · [Route animated movies](guides/automation-and-approval.en.md#give-animated-movies-their-own-library) · [Add resolution to filenames](guides/automation-and-approval.en.md#include-resolution-in-a-filename)
+
 - **Setup** · [Synology and Unraid](guides/nas-docker.en.md) · [First configuration](getting-started/first-configuration.en.md) · [Web navigation](getting-started/webui.en.md#navigation) · [Release notes in Chinese](../CHANGELOG.md)
 - **Existing files** · [Subtitles](guides/subtitles.en.md) · [Convert links and migrate a library](guides/link-conversion-and-migration.en.md) · [Authorized downloads](guides/authorized-downloads.en.md)
 - **AI and access** · [Identification and verification](concepts/recognition.en.md) · [Models, chat and external assistants](guides/ai-backends-and-harness.en.md) · [Security model](concepts/security-model.en.md) · [Operator handbook for AI assistants](agents/AGENTS.en.md)
