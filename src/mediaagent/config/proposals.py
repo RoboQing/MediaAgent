@@ -17,7 +17,7 @@ from ..intelligence import model_endpoint, test_connection
 from ..i18n import msg
 from ..errors import SettingError
 from ..integrations.http import HTTP, endpoint, secret, secret_directory
-from ..integrations.resources import resource_object
+from ..integrations.resources import catalog_settings, resource_object
 from ..integrations.scrapers.tmm import probe_tmm, tmm_probe_timeout
 from .libraries import apply_plex_choices, explicit_layout, library_layout, plex_assignments, plex_sections_include
 from .catalog import DEPLOYMENT, LIBRARY_MESSAGES, display, key_parts, lookup
@@ -425,6 +425,8 @@ def verify(config, change, integrations, *, require_credentials=True, details=No
     External clients come from the injected integrations, and their replies are untrusted.
     """
     kind, settings = change["kind"], change["settings"]
+    if kind == "resource_source":
+        settings = catalog_settings(settings, config.catalog_plugin)
     if kind == "model":
         result = test_connection(settings)
         if result["code"] != "ok":

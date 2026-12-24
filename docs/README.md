@@ -61,6 +61,10 @@
 - **已整理，但看不到海报或影片**时，先看文件是否已经放好，再[检查 TMM 和 Plex](guides/troubleshooting.md#tmm-与-plex)。
 - 遇到**其他问题**，可以[按现象排查](guides/troubleshooting.md)或[查看任务停在哪一步](concepts/jobs.md)。
 
+## 让几台电脑用同一套忽略规则
+
+可以把文件夹名和文件名后缀写进一个 JSON 文件，在每台设备的「设置 → 系统 → 插件」预览并启用。想先看效果，试试预装的 **Behind the Scenes**。[试用插件、分享规则或接入自己的资源目录](guides/plugins.md)
+
 ## 继续使用
 
 - **记住我的习惯** · [只收正片](guides/automation-and-approval.md#只把正片放进媒体库) · [记住这部剧的季号](guides/automation-and-approval.md#让下一集跟着这次修正走) · [动画单独入库](guides/automation-and-approval.md#动画想单独放一个库) · [文件名显示画质](guides/automation-and-approval.md#想让文件名带上画质)

@@ -42,6 +42,7 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | [`cancel_task`](#cancel_task) | Change | ✓ | ✓ | ✓ |  |  |  |
 | [`change_correction`](#change_correction) | Change | ✓ | ✓ |  |  |  |  |
 | [`change_library`](#change_library) | Change | ✓ | ✓ |  |  |  |  |
+| [`change_plugin`](#change_plugin) | Change | ✓ | ✓ |  |  |  |  |
 | [`chat`](#chat) | Propose | ✓ | ✓ | ✓ |  |  |  |
 | [`check_links`](#check_links) | Read | ✓ | ✓ | ✓ |  |  |  |
 | [`compare_episode_titles`](#compare_episode_titles) | Read | ✓ | ✓ | ✓ | ✓ | ✓ |  |
@@ -97,6 +98,7 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | [`list_pending_approvals`](#list_pending_approvals) | Read | ✓ | ✓ | ✓ |  |  |  |
 | [`list_pending_items`](#list_pending_items) | Read | ✓ | ✓ |  |  |  |  |
 | [`list_plex_sections`](#list_plex_sections) | Read | ✓ | ✓ |  |  |  |  |
+| [`list_plugins`](#list_plugins) | Read | ✓ | ✓ |  |  |  |  |
 | [`list_seasons`](#list_seasons) | Read | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`list_setup_proposals`](#list_setup_proposals) | Read | ✓ | ✓ | ✓ |  |  |  |
 | [`list_sources`](#list_sources) | Read | ✓ | ✓ | ✓ | ✓ |  | ✓ |
@@ -113,6 +115,7 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | [`preview_ignore_rules`](#preview_ignore_rules) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_metadata`](#preview_metadata) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_naming`](#preview_naming) | Read | ✓ | ✓ |  |  |  |  |
+| [`preview_plugin`](#preview_plugin) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_recognition`](#preview_recognition) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_renames`](#preview_renames) | Read | ✓ | ✓ |  |  |  |  |
 | [`preview_review`](#preview_review) | Read | ✓ | ✓ |  |  |  |  |
@@ -301,6 +304,21 @@ MCP tools use the names and parameters listed here. `mediaagent mcp` exposes ent
 | `value` | `string` | No |  |
 | `kind` | `string` | No |  |
 | `folder` | `string` | No |  |
+
+### `change_plugin`
+
+- **Effect** Change (`mutate`)
+- **Available to** `operator`, `web`
+- Install, update, enable, disable or remove a plugin. Check the preview digest on install and update.
+- **Web confirmation** Changes at the `confirm` tier require administrator password verification within the past five minutes.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `action` | `string` | Yes |  |
+| `expected_revision` | `string` | Yes |  |
+| `plugin_id` | `string` | Yes |  |
+| `manifest` | `object` | No |  |
+| `expected_digest` | `string` | No |  |
 
 ### `chat`
 
@@ -1141,6 +1159,14 @@ No arguments.
 
 No arguments.
 
+### `list_plugins`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- List plugins, their contents and activation states.
+
+No arguments.
+
 ### `list_seasons`
 
 - **Effect** Read (`read`)
@@ -1333,6 +1359,16 @@ No arguments.
 | `template` | `string` | No |  |
 | `job_id` | `string` | No |  |
 | `index` | `integer` | No | `{"minimum": 0}` |
+
+### `preview_plugin`
+
+- **Effect** Read (`read`)
+- **Available to** `operator`, `web`
+- Check plugin contents and version. Return a digest and settings revision.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `manifest` | `object` | Yes |  |
 
 ### `preview_recognition`
 

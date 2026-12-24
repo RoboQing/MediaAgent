@@ -23,6 +23,7 @@ from .goals import GoalService
 from .health import SCHEDULE, HealthService
 from .configuration import ConfigurationService
 from .placement import PlacementService
+from .plugins import PluginService
 from .categories import CategoryService
 from .corrections import CorrectionService
 from .naming import NamingService
@@ -81,7 +82,7 @@ FILE_INSPECTIONS = {"detect_plex_paths", "preview_ignore_rules", "preview_catego
 
 class Service(ServiceDiscovery, ChatSessions, SettingsCapabilities, ConfigurationService, InspectionService,
               PlexPathService, QbitMappingService, MediaQueryService, DownloadService, PlanningService,
-              CategoryService, CorrectionService, NamingService,
+              CategoryService, CorrectionService, NamingService, PluginService,
               LibraryService, PlacementService, SubtitleService, UploadService, TaskService, WorkerService, GoalService,
               OverviewService, HealthService):
     """Shared application entry point for the CLI, MCP, and internal workflows."""

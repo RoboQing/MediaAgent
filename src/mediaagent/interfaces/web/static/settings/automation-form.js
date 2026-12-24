@@ -255,6 +255,7 @@ export function AutomationForm({ data, status, finish, recommend, services, repo
         onClick=${() => edit('automation.triggers', inheritRulePolicy(rules))}>${t('inheritRules')}</button>
     </section>`}
     ${!finish && rows[ignoreKey] && html`<${IgnoreRules} row=${rows[ignoreKey]} value=${values[ignoreKey]}
+      pluginsActive=${Boolean(rows['plugins.filters']?.value?.length)}
       roots=${lists.roots} revision=${data.revision} refresh=${data.refresh}
       busy=${action.busy} locked=${locked(ignoreKey)} edit=${v => edit(ignoreKey, v)} />`}
     <fieldset disabled=${action.busy}>

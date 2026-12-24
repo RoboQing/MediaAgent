@@ -61,6 +61,10 @@ With **Preview only**, the job ends and the plan remains in the history. With **
 - **Missing artwork or a movie.** Check placement first, then [TMM and Plex](guides/troubleshooting.en.md#tmm-and-plex).
 - **Other problems.** [Troubleshoot by symptom](guides/troubleshooting.en.md) or [check the job step](concepts/jobs.en.md).
 
+## Share ignore rules across machines
+
+Put folder names and filename suffixes in a JSON file and preview it under **Settings → System → Plugins** on each machine. To try it first, enable the bundled **Behind the Scenes** plugin. [Try plugins, share rules or connect a catalog](guides/plugins.en.md)
+
 ## Explore the guide
 
 - **Your preferences** · [Skip extras](guides/automation-and-approval.en.md#keep-just-the-main-feature) · [Remember a season](guides/automation-and-approval.en.md#use-a-correction-for-the-next-episode) · [Route animated movies](guides/automation-and-approval.en.md#give-animated-movies-their-own-library) · [Add resolution to filenames](guides/automation-and-approval.en.md#include-resolution-in-a-filename)

@@ -607,6 +607,73 @@ Build a plan from source files, filename rules and optional manual mappings.
 | `files` | Positional | Yes |  |  |
 | `--mappings` | Option | No |  |  |
 
+### `mediaagent plugins`
+
+Review and manage plugins.
+
+Subcommands include `disable`, `enable`, `install`, `list`, `preview`, `remove`, `update`.
+
+#### `mediaagent plugins disable`
+
+Turn off a plugin and keep it installed.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `plugin_id` | Positional | Yes |  |  |
+| `--revision` | Option | Yes |  |  |
+
+#### `mediaagent plugins enable`
+
+Activate a plugin by ID. Activating a catalog switches from the current catalog.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `plugin_id` | Positional | Yes |  |  |
+| `--revision` | Option | Yes |  |  |
+
+#### `mediaagent plugins install`
+
+Install the previewed file with its digest and revision. Enable it separately.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `manifest` | Positional | Yes |  |  |
+| `--digest` | Option | Yes |  |  |
+| `--revision` | Option | Yes |  |  |
+
+#### `mediaagent plugins list`
+
+List installed plugins, activation states and the current settings revision.
+
+No arguments.
+
+#### `mediaagent plugins preview`
+
+Validate a JSON file locally and return the action, content digest and settings revision.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `manifest` | Positional | Yes |  |  |
+
+#### `mediaagent plugins remove`
+
+Remove a custom plugin and keep existing jobs.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `plugin_id` | Positional | Yes |  |  |
+| `--revision` | Option | Yes |  |  |
+
+#### `mediaagent plugins update`
+
+Replace a plugin with the reviewed version. Enable it again after updating.
+
+| Argument | Form | Required | Values | Default |
+| --- | --- | --- | --- | --- |
+| `manifest` | Positional | Yes |  |  |
+| `--digest` | Option | Yes |  |  |
+| `--revision` | Option | Yes |  |  |
+
 ### `mediaagent preview-subtitles`
 
 Check each subtitle destination and get a digest for confirmation.

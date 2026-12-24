@@ -18,6 +18,7 @@
 !.github/release_images.py
 !tests/test*.py
 !tests/fixtures/*.json
+!examples/plugins/*.json
 !tests/acceptance_fakes.py
 !tests/mount_fakes.py
 !tests/web_auth_fixture.py

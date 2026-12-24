@@ -1,6 +1,18 @@
 """Application messages. Only named fields accept runtime data."""
 
 MESSAGES = {
+    "plugin_editor": ("请在插件页或用 plugins 命令预览和管理插件。", "Use the Plugins page or the plugins command to review and manage plugins."),
+    "plugin_invalid": ("插件格式不正确，请检查字段和规则。", "Check the fields and rules in this plugin."),
+    "plugin_disabled": ("授权资源目录插件已停用。", "The authorized catalog plugin is disabled."),
+    "plugin_size": ("一个插件文件最多 16 KiB。", "A plugin file can be at most 16 KiB."),
+    "plugin_limit": ("最多可安装 24 个自定义插件。", "You can install up to 24 custom plugins."),
+    "plugin_api": ("此版本只支持插件接口 1。", "This version supports plugin API 1."),
+    "plugin_kind": ("请选择资源目录或忽略规则插件。", "Choose a catalog or ignore plugin."),
+    "plugin_duplicate": ("插件标识重复或已保留，请更换标识。", "This plugin ID is in use or reserved. Choose another ID."),
+    "plugin_missing": ("插件尚未安装或类型不符。", "This plugin is missing or has a different type."),
+    "plugin_changed": ("插件或设置有变化，请重新预览。", "The plugin or settings changed. Preview again."),
+    "plugin_version": ("更新时请保留插件类型并提高版本号。", "Keep the plugin type and increase its version for updates."),
+    "plugin_builtin": ("预装插件可以停用。需要替代时，请使用新的插件标识。", "Disable a bundled plugin or install a replacement under a new ID."),
     "desktop_open": ("打开 MediaAgent", "Open MediaAgent"),
     "desktop_quit": ("退出", "Quit"),
     "desktop_setup": ("首次设置码 {code}", "Setup code {code}"),
@@ -1211,4 +1223,6 @@ MESSAGES = {
         "无法在此存储上安全地改名，已保留文件。",
         "This storage does not support safe renaming. The files were kept.",
     ),
+    "plugin_ignore_reason": ("{reason}（插件「{name}」）", "{reason} (plugin “{name}”)"),
+    "plugin_ignore_review": ("插件「{name}」命中「{matched}」。", "Plugin “{name}” matched “{matched}”."),
 }

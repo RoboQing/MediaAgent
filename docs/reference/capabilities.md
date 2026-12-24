@@ -42,6 +42,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`cancel_task`](#cancel_task) | 变更 | ✓ | ✓ | ✓ |  |  |  |
 | [`change_correction`](#change_correction) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`change_library`](#change_library) | 变更 | ✓ | ✓ |  |  |  |  |
+| [`change_plugin`](#change_plugin) | 变更 | ✓ | ✓ |  |  |  |  |
 | [`chat`](#chat) | 提议 | ✓ | ✓ | ✓ |  |  |  |
 | [`check_links`](#check_links) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`compare_episode_titles`](#compare_episode_titles) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
@@ -97,6 +98,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`list_pending_approvals`](#list_pending_approvals) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`list_pending_items`](#list_pending_items) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`list_plex_sections`](#list_plex_sections) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`list_plugins`](#list_plugins) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`list_seasons`](#list_seasons) | 只读 | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | [`list_setup_proposals`](#list_setup_proposals) | 只读 | ✓ | ✓ | ✓ |  |  |  |
 | [`list_sources`](#list_sources) | 只读 | ✓ | ✓ | ✓ | ✓ |  | ✓ |
@@ -113,6 +115,7 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | [`preview_ignore_rules`](#preview_ignore_rules) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_metadata`](#preview_metadata) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_naming`](#preview_naming) | 只读 | ✓ | ✓ |  |  |  |  |
+| [`preview_plugin`](#preview_plugin) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_recognition`](#preview_recognition) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_renames`](#preview_renames) | 只读 | ✓ | ✓ |  |  |  |  |
 | [`preview_review`](#preview_review) | 只读 | ✓ | ✓ |  |  |  |  |
@@ -301,6 +304,21 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `value` | `string` | 否 |  |
 | `kind` | `string` | 否 |  |
 | `folder` | `string` | 否 |  |
+
+### `change_plugin`
+
+- 副作用：变更（`mutate`）
+- 受众：`operator`、`web`
+- 说明：安装、更新、启停或移除插件。安装和更新时核对预览摘要。
+- 网页确认：涉及 confirm 层的变更需要最近五分钟内的管理员密码验证。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `action` | `string` | 是 |  |
+| `expected_revision` | `string` | 是 |  |
+| `plugin_id` | `string` | 是 |  |
+| `manifest` | `object` | 否 |  |
+| `expected_digest` | `string` | 否 |  |
 
 ### `chat`
 
@@ -1141,6 +1159,14 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 
 无参数。
 
+### `list_plugins`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：列出插件、内容和启用状态。
+
+无参数。
+
 ### `list_seasons`
 
 - 副作用：只读（`read`）
@@ -1333,6 +1359,16 @@ MCP 工具名与能力名相同，参数即下表中的参数。`mediaagent mcp`
 | `template` | `string` | 否 |  |
 | `job_id` | `string` | 否 |  |
 | `index` | `integer` | 否 | `{"minimum": 0}` |
+
+### `preview_plugin`
+
+- 副作用：只读（`read`）
+- 受众：`operator`、`web`
+- 说明：检查插件内容及版本，返回预览摘要和设置版本。
+
+| 参数 | 类型 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| `manifest` | `object` | 是 |  |
 
 ### `preview_recognition`
 

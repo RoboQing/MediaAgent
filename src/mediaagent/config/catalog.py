@@ -31,6 +31,8 @@ class Setting:
     credential: bool
 
     def tier_for(self, audience):
+        if self.path[0] == "plugins" and audience not in {"operator", "web"}:
+            return "read_only"
         if audience != "operator" and self.path[-1].endswith("_env") and not self.credential:
             return "read_only"
         if self.tier == "verified":
@@ -132,6 +134,8 @@ register("state", "path")
 register("ui", "language")
 register("preferences", "ignore corrections categories", list)
 register("preferences", "movie tv")
+register("plugins", "installed filters", list, "confirm")
+register("plugins", "catalog", str, "confirm")
 for listener in ("web", "mcp", "goal_mcp"):
     register(listener, "bind tls_certificate tls_key")
     register(listener, "port", int)

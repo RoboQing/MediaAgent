@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.8.0
+
+现在可以把一套忽略规则分享给另一台电脑，或让 MediaAgent 读懂你已有的授权资源服务。直接整理电影、剧集时，照常选择源目录和媒体库目录即可。
+
+- **先试一个**。到「设置 → 系统 → 插件」启用预装的 Behind the Scenes，在忽略规则里试用。跳过的视频保留在原处，任务记录会说明命中的规则。
+- **自己写插件**。用一个 JSON 文件定义文件夹、后缀或授权资源接口。预览后安装，启用后生效。更新后需要重新启用。两个预装插件也分别提供下载和校验文件。
+- **保留决定权**。插件提供规则或读取资源，MediaAgent 负责检查服务响应、核对授权、请求审阅和操作文件。插件不能运行本机脚本。内容或设置发生变化时，需要重新核对。
+
+[试用插件和编写示例](https://github.com/RoboQing/MediaAgent/blob/v0.8.0/docs/guides/plugins.md)
+
+Share ignore rules or connect an authorized catalog with a JSON plugin. Preview, install and enable plugins in Settings. The host keeps control of permissions, approvals and file operations. Both preinstalled manifests are available separately with checksums. [Plugin guide and examples](https://github.com/RoboQing/MediaAgent/blob/v0.8.0/docs/guides/plugins.en.md).
+
 ## v0.7.0
 
 现在可以选择把 MediaAgent 装在电脑上，或者在 NAS 上把下载器和媒体服务器一起装好。

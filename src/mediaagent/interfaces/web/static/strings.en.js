@@ -6,6 +6,18 @@ export const healthMessages = settingsCatalog.healthMessages;
 export const strings = {
   tmmBusy: settingsCatalog.jobExplanations.tmm_busy[0] + ' ' + settingsCatalog.jobExplanations.tmm_busy[2],
   languageNames: { auto: 'Follow browser', zh: 'Chinese', en: 'English' },
+  plugins: {
+    title: 'Plugins', hint: 'MediaAgent reads JSON rules without running local code. Enable each plugin after installing or updating it.',
+    catalog: 'Resource catalog', ignore: 'Ignore rules', bundled: 'Bundled', custom: 'Installed by you',
+    enabled: 'Enabled', disabled: 'Disabled', enable: 'Enable', disable: 'Disable', remove: 'Remove plugin',
+    replace: name => `Switch to this plugin and disable “${name}”`,
+    catalogHelp: 'Uses your authorized resource service for searches and item details. Only one catalog can be active.',
+    configure: 'Configure resource service', ignoreHelp: 'New plans skip files that match these rules. Your own rules take priority. Source files are kept.',
+    add: 'Add or update a plugin', file: 'Choose JSON file', input: 'Plugin manifest (JSON)',
+    preview: 'Preview plugin', manifest: 'Manifest and checksum', install: 'Confirm installation', update: 'Confirm update',
+    unchanged: 'This plugin is already installed with the same manifest.', invalid: 'Enter a valid JSON object.', tooLarge: 'The manifest must be 16 KiB or smaller.',
+    installed: name => `Saved “${name}”. It is currently disabled.`,
+  },
   metadataEditor: {
     modes: { tmm: 'tinyMediaManager (TMM)', builtin: 'Built-in TMDB', off: 'No scraping' },
     hint: 'The built-in scraper fetches metadata and posters from TMDB in the library language. TMM uses your external service. Turn scraping off to skip automatic metadata updates.',
@@ -155,7 +167,8 @@ export const strings = {
     add: "Add ignore rule", remove: "Remove rule", condition: "Match by", value: "Text to match",
     suffix: "Filename ending", folder: "Folder name", anySource: "All sources",
     source: "Source to test", preview: "Test rules", noSource: "Add a download source to test rules.",
-    none: "All ignore rules are off",
+    none: "All personal ignore rules are off",
+    pluginOrder: "Enabled plugin rules also apply after your personal rules, including during previews.",
     summary: (matched, total) => `Matched ${matched} of ${total} ${total === 1 ? 'video' : 'videos'}`,
   },
   firstRule: "Some rules have custom settings. The first matching rule takes priority.",
@@ -1302,7 +1315,7 @@ export const descriptions = {
   storage: ['clapperboard', 'Library folders and naming'], automation: ['zap', 'Organization and approval after downloading'],
   downloader: ['download', 'Downloader connections and download folders'], media: ['tv', 'Media server refreshes, scraping and metadata sources'],
   models: ['bot', 'Models and costs'], account: ['shield-check', 'Sign-in password and access control'],
-  system: ['server', 'Uploads, external coding assistants and runtime'],
+  system: ['server', 'Plugins, uploads, external coding assistants and runtime'],
 };
 
 export const approvalNames = { manual: 'Manual review', auto: 'Automatic organization', dry_run: 'Preview only' };

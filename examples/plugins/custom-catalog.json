@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "example.catalog",
+  "name": "Example Catalog",
+  "version": "1.0.0",
+  "kind": "catalog",
+  "contributes": {
+    "search": {"path": "/v1/find", "query": "term", "limit": "count", "items": "results"},
+    "item": {"path": "/v1/detail", "id": "resource_id"},
+    "fields": {"id": "resource_id", "title": "name", "size": "bytes", "quality": "resolution", "magnet": "uri"}
+  }
+}

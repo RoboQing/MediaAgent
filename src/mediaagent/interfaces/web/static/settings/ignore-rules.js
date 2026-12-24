@@ -29,7 +29,7 @@ function Preview({ query, change, refresh }) {
     </div>`}`;
 }
 
-export function IgnoreRules({ row, value, roots, revision, refresh, busy, locked, edit }) {
+export function IgnoreRules({ row, value, roots, revision, refresh, busy, locked, edit, pluginsActive }) {
   const [selected, select] = useState('');
   const [query, preview] = useState(null);
   const source = roots.includes(selected) ? selected : roots[0];
@@ -67,6 +67,7 @@ export function IgnoreRules({ row, value, roots, revision, refresh, busy, locked
   return html`<fieldset class="panel" data-key=${ignoreKey} disabled=${busy}>
     <legend>${fieldLabels[ignoreKey]}</legend>
     <p>${copy.help}</p>
+    ${pluginsActive && html`<p>${copy.pluginOrder} <a href="#/settings/system?field=plugins">${t('plugins').title}</a></p>`}
     ${locked && html`<p class="lock-note">${locked}</p>`}
     <fieldset disabled=${Boolean(locked)}>
       <div class="automation-followups">${defaults.map(({ kind }) => html`<label key=${kind}>

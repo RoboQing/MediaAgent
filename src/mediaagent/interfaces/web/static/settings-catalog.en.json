@@ -160,6 +160,9 @@
     "output": "Output price",
     "cache_read": "Cache read price",
     "cache_write": "Cache write price",
+    "plugins.installed": "Installed plugins",
+    "plugins.catalog": "Active resource catalog",
+    "plugins.filters": "Enabled ignore plugins",
     "preferences.categories": "Library routing rules",
     "preferences.movie": "Movie filenames",
     "preferences.tv": "TV filenames",
@@ -255,6 +258,7 @@
       "permissions.refresh_plex"
     ],
     "system": [
+      "plugins",
       "ui.language",
       "uploads",
       "goals",

@@ -6,7 +6,7 @@ MediaAgent can fetch an authorized resource from a service you trust, send it to
 
 ## Resource service API
 
-Choose or provide a resource service with these two endpoints.
+The bundled **MediaAgent Catalog** uses the two endpoints below. For different paths or fields, [switch catalog plugins](plugins.en.md). Test the connection after switching, search again and create fresh proposals for any downloads awaiting approval.
 
 | Endpoint | Response |
 |---|---|
@@ -65,7 +65,7 @@ MCP clients can also use `search_resources`. Use `submit_downloads` from the loc
 
 Submission checks the `submit_downloads` permission, retrieves resource details and verifies the candidate. The job records the resource ID, instance, info hash, size, policy version and the approval and execution modes for later organization. **A direct submission can start a real download even when organization uses `dry_run`.**
 
-Every time the worker handles a download or wait step it rechecks permissions and the policy version, looks up the torrent by hash and confirms that the policy's save path maps to a local folder on an online source. A changed policy triggers `policy_changed`. Repeating the same instance and torrent hash reuses the original job and authorization. If you still intend to carry out the original request, restore the effective policy used to create it and retry the failed job with `mediaagent jobs resume JOB_ID`.
+Every time the worker handles a download or wait step it rechecks permissions and the policy version, looks up the torrent by hash and confirms that the policy's save path maps to a local folder on an online source. A changed policy triggers `policy_changed`. Repeating the same instance and torrent hash reuses the original job and authorization. If the job was cancelled, MediaAgent shows its ID. Check that record and the downloader. MediaAgent will not submit the torrent again. If you still intend to carry out the original request, restore the effective policy used to create it and retry the failed job with `mediaagent jobs resume JOB_ID`.
 
 - **New torrent.** If the hash is absent during `download`, the worker fetches details again and rechecks authorization, resource ID, size limit, allowed quality and magnet format. The info hash and size must match their values at queue time or the job fails with `download_changed`. Free local space must cover the resource plus `reserve_bytes`. Once these checks pass, the worker sends the latest magnet to qBittorrent using the policy's save path and the instance's configured category.
 - **Existing torrent.** The worker skips the resource lookup, candidate size comparison and free space check. It avoids adding the torrent again. It checks the category when configured on the instance, plus the source ID and location mapped from the actual save path. A mismatch triggers `download_denied`. It checks completion and the file list before moving on to `plan`.
@@ -73,4 +73,4 @@ Every time the worker handles a download or wait step it rechecks permissions an
 
 ## Propose a download through a harness
 
-In a goal session, an AI harness can propose a resource ID with `goal_propose_download`. The download policy is checked when the proposal is made. Approve with `mediaagent goals approve GOAL_ID PROPOSAL_ID`. Automatic approval applies only in `autonomous` mode when the goal policy is `auto` plus `apply`. Approving a preview goal never submits the download.
+In a goal session, an AI harness can propose a resource ID with `goal_propose_download`. MediaAgent checks the candidate against the download policy and rechecks the resource and permissions at approval. If you switch catalogs or change download policy, search again and create a new proposal. Review it in the web app or approve with `mediaagent goals approve GOAL_ID PROPOSAL_ID`. Automatic approval requires `autonomous` mode, an `auto` plus `apply` goal and valid permissions. Approving a preview goal never submits the download.

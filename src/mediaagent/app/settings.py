@@ -61,6 +61,11 @@ def same_library_selection(selected, library):
 
 def history_view(entry):
     entry = public_history(entry)
+    if CALL_AUDIENCE.get() not in {"operator", "web"}:
+        for side in ("before", "after"):
+            for key in entry["keys"] or ():
+                if key.startswith("plugins."):
+                    (entry.get(side) or {}).pop(key, None)
     changes = []
     for key in entry["keys"] or ():
         values = {side: entry[side][key] for side in ("before", "after") if key in (entry.get(side) or {})}
@@ -228,6 +233,8 @@ def verification_stamp(config, kind, name):
     parts = [subject_hash(config.data, subject)]
     if kind == "plex":
         parts.append(plex_assignments(config.layout))
+    if kind == "resource_source":
+        parts.append(config.catalog_plugin)
     if kind == "model" and "model_env" in settings:
         parts.append(os.environ.get(settings["model_env"]))
     for field in CREDENTIALS[kind]:
@@ -522,6 +529,8 @@ class SettingsCapabilities:
             return {"settings": {}, "file": self.settings_file.state()}
         config = self.config
         data = {**config.data, "ui": {"language": config.ui_language},
+                "plugins": {"catalog": config.plugins.catalog, "filters": config.plugins.filters,
+                            "installed": config.plugins.installed},
                 "preferences": {"ignore": config.ignore_rules, "corrections": config.corrections,
                                 "categories": config.categories, **config.naming},
                 "automation": {**asdict(config.automation), **config.data.get("automation", {})},
@@ -560,6 +569,11 @@ class SettingsCapabilities:
                 row.update(override=source, tier="read_only", default=False)
                 if spec.path[-1] == "url":
                     value = None  # An environment-provided URL may itself contain private data.
+            if parts[0] == "plugins" and CALL_AUDIENCE.get() not in {"operator", "web"}:
+                # Never forward manifest text or author-defined identifiers to model tools.
+                row["enabled" if parts[1] == "catalog" else "count"] = (
+                    value != "off" if parts[1] == "catalog" else len(value))
+                value = None
             if path == "preferences.ignore":
                 row["default_value"] = default_ignore_rules()
             if path in {"preferences.corrections", "preferences.categories"}:
@@ -1390,7 +1404,7 @@ class SettingsCapabilities:
         # Guide completion holds setup while checking the reviewed fingerprints.
         locks = nullcontext() if locks_held else settings_locks(self.store, setup_held=bool(guide_records))
         preferences_only = bool(requested) and all(
-            key == "ui.language" or key.startswith("preferences.") for key in requested)
+            key == "ui.language" or key.startswith(("preferences.", "plugins.")) for key in requested)
         with locks:
             entry, verification = writer.write_locked(
                 prepare, "cli" if operator else "web", setting_paths=changes, preserve_layout=preferences_only,
@@ -1612,6 +1626,8 @@ class SettingsCapabilities:
                 result["effective"] = self.settings_show()
             return result
         path = key_parts(key)
+        if path[0] == "plugins":
+            raise AgentError("permission_denied", msg("plugin_editor"))
         if path == ("preferences", "corrections") and CALL_AUDIENCE.get() != "operator":
             raise AgentError("permission_denied", msg("config_correction_review"))
         if unset and len(path) == 3 and path[:2] == ("intelligence", "backends"):

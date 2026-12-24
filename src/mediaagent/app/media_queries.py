@@ -65,11 +65,12 @@ class MediaQueryService:
             rules = self.config.ignore_rules
         else:
             validate_ignore_rules(rules, self.config.roots)
+        filters = self.config.enabled_filters
         # Matches come first. Count the whole source but retain only the requested prefix.
         matches, others = [], []
         total = matched = 0
         for path in self._ignore_preview_paths(source, paths):
-            rule = match_ignore(rules, source, path)
+            rule = match_ignore(rules, source, path, filters=filters)
             total += 1
             if rule:
                 matched += 1

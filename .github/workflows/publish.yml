@@ -72,5 +72,5 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --verify-tag --draft --title "MediaAgent $TAG" --notes-file "$notes"
           fi
-          gh release upload "$TAG" "MediaAgent-deploy-$TAG.tar.gz" "MediaAgent-deploy-$TAG.tar.gz.sha256" desktop-installers/MediaAgent-* --clobber
+          gh release upload "$TAG" "MediaAgent-deploy-$TAG.tar.gz" "MediaAgent-deploy-$TAG.tar.gz.sha256" desktop-installers/MediaAgent-* MediaAgent-plugin-*.json MediaAgent-plugin-*.json.sha256 --clobber
           gh release edit "$TAG" --notes-file "$notes" --draft=false

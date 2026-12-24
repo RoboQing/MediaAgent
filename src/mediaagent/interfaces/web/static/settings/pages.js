@@ -9,6 +9,7 @@ import { Models } from './models.js';
 import { Storage } from './storage.js';
 import { matchesPage, sections } from './policy.js';
 import { Engines } from './engines.js';
+import { Plugins } from './plugins.js';
 import { usageReport } from './usage.js';
 import { ServicePage } from './service-pages.js';
 import { DraftScope, PageSave, useDirtyForm, useDraftRegistry, useDraftView, usePageDraft } from './page-draft.js';
@@ -90,7 +91,7 @@ function Account({ data, changePassword }) {
     <${Fields} credentialStates data=${data} matches=${k => k.startsWith('web.') && !access(k)} /></details>`;
 }
 
-function About({ data, versionName }) {
+function About({ data, versionName, version }) {
   const file = data.file;
   const action = useAction();
   const info = [
@@ -103,6 +104,7 @@ function About({ data, versionName }) {
       choices=${['auto', 'zh', 'en']} choiceLabels=${t('languageNames')} />
     <p role="status">${t('activeLanguage')(t('languageNames')[locale === 'en' ? 'en' : 'zh'])}</p>
   </section>
+    <${Plugins} data=${data} version=${version} />
     <section class="panel"><h3>${settingsCopy.uploads}</h3><${Fields} data=${data} matches=${k => k.startsWith('uploads.')} /></section>
     <section class="panel"><h3>${settingsCopy.externalAssistants}</h3><${Engines} data=${data} /></section>
     <section class="panel"><a href="#/setup">${settingsCopy.rerunSetup}</a><h3>${settingsCopy.runtimeInfo}</h3><dl class="facts">${info.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
@@ -136,6 +138,7 @@ export function Content({ page, ...props }) {
 
 export function SettingsPage({ page, settingField, version: versionName, username, changePassword, leaveGuard, connectionsChanged, connections,
                                available, refreshOverview, revealSetting }) {
+  const chatField = settingField === 'plugins' ? 'plugins.installed' : settingField;
   const connectionPage = ['models', 'media', 'downloader'].includes(page);
   const state = useSettings(false, page === 'media', connectionPage ? connectionsChanged : null);
   const status = state.value?.status;
@@ -178,7 +181,7 @@ export function SettingsPage({ page, settingField, version: versionName, usernam
         writable=${state.value.data.file.writable && !state.saving} save=${state.value.data.save} version=${state.version} />`}`;
   return html`<div class="settings-workspace" ref=${root}>
     <div class="page-heading"><h1 tabindex="-1" data-route-heading>${title}</h1>
-      <${SettingsChat} topic=${page || 'overview'} field=${settingField || undefined} available=${available}
+      <${SettingsChat} topic=${page || 'overview'} field=${chatField || undefined} available=${available}
         revealSetting=${revealSetting} refreshOverview=${refreshOverview}
         refresh=${() => { state.refresh(); connectionsChanged(); }} /></div>
     ${['media', 'automation'].includes(page) && html`<p>${t('scrapeHint')}</p>`}

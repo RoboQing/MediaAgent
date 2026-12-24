@@ -22,8 +22,13 @@ allow_insecure_http = true # 允许容器内的 HTTP 监听。
 # [sources]
 # downloads = "/data/downloads" # 下载源在本容器内的路径，名称自定。
 
+# [plugins]
+# installed = [] # 在设置 → 系统 → 插件预览、安装或更新 JSON 插件。
+# catalog = "mediaagent.catalog" # 同时只启用一个已授权的资源目录。设为 "off" 可停用。
+# filters = [] # 可启用多个忽略规则插件，例如 ["mediaagent.bonus"]。
+
 # [preferences]
-# ignore = [{kind = "sample"}, {kind = "trailer"}, {kind = "extras"}] # 默认跳过样片、预告片和花絮。设为 [] 可全部关闭。
+# ignore = [{kind = "sample"}, {kind = "trailer"}, {kind = "extras"}] # 默认跳过样片、预告片和花絮。设为 [] 可关闭个人和默认规则。忽略插件在 plugins.filters 中单独停用。
 # categories = [] # 例 [{library = "动画", genres = [16]}]。请先在设置中添加对应的媒体库。
 # movie = "{title} ({year}){edition}"
 # tv = "{title} ({year}) - S{season}{episodes}"

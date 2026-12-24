@@ -53,6 +53,7 @@ function canonicalPath(hash) {
 // Open, scroll to and focus the setting a "去设置" link names once its page has loaded.
 function revealSetting(field) {
   const aliases = { 'library.defaults.movie': 'library.defaults',
+    'plugins.installed': 'plugins', 'plugins.filters': 'plugins', 'plugins.catalog': 'plugins',
     'library.defaults.tv': 'library.defaults', 'library.exceptions': 'library.libraries', destinations: 'library.libraries' };
   const key = Object.hasOwn(aliases, field) ? aliases[field] : field;
   const target = document.querySelector('[data-key="' + CSS.escape(key) + '"]') || document.getElementById(key)

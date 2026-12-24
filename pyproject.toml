@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mediaagent"
-version = "0.7.0"
+version = "0.8.0"
 description = "Event-driven media organization and link migration"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -28,4 +28,4 @@ mediaagent = "mediaagent.interfaces.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-mediaagent = ["interfaces/web/static/*", "interfaces/web/static/**/*"]
+mediaagent = ["integrations/plugins/*.json", "interfaces/web/static/*", "interfaces/web/static/**/*"]

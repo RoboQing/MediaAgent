@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "home.extras",
+  "name": "Home video extras",
+  "version": "1.0.0",
+  "kind": "ignore",
+  "contributes": {
+    "rules": [
+      {"kind": "folder", "value": "Making of"},
+      {"kind": "suffix", "value": "-interview"}
+    ]
+  }
+}

@@ -143,7 +143,7 @@ def instance_guards(keys, values):
         path = key_parts(key)
         if path[:2] == ("intelligence", "backends"):
             prefixes.add(display(path[:3]) + ".")
-        elif path[0] in {"qbittorrent", "tmm", "plex", "tmdb", "resource_source"}:
+        elif path[0] in {"qbittorrent", "tmm", "plex", "tmdb", "resource_source", "plugins"}:
             prefixes.add(display(path[:2] if path[0] == "qbittorrent" else path[:1]) + ".")
     return {prefix: hashlib.sha256(encode({k: v for k, v in values.items()
                                           if k.startswith(prefix)}).encode()).hexdigest()

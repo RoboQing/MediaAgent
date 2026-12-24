@@ -86,11 +86,20 @@ def validate_ignore_rules(rules, roots):
     return rules
 
 
-def match_ignore(rules, source, path):
-    """Return the first matching rule and the exact text from a checked source path."""
+def match_ignore(rules, source, path, *, filters=()):
+    """Prefer user rules. Save only the matching rule and its plugin's identity."""
     path = Path(path)
     if path.suffix.lower() not in VIDEO:
         return None
+    if matched := _match_rules(rules, source, path):
+        return matched
+    for plugin in filters:
+        if matched := _match_rules(plugin["contributes"]["rules"], source, path):
+            return {**matched, "plugin": {key: plugin[key] for key in ("id", "name", "version")}}
+    return None
+
+
+def _match_rules(rules, source, path):
     folders, stem = path.parts[:-1], path.stem
     episode = EPISODE.search(stem)
     for rule in rules:

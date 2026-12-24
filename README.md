@@ -42,6 +42,10 @@ media/                         媒体库目录
 
 **文件已经在电脑上？** 打开「下载 → 从源目录选择文件」，选好源目录后点「扫描文件」。勾选视频，再选同目录字幕。点「只看效果」可以先看去向，点「创建审阅任务」会等你核对后再整理。
 
+## 想跳过花絮，或接入自己的资源目录
+
+在「设置 → 系统 → 插件」启用 **Behind the Scenes**，让新任务跳过同名文件夹。也可以导入别人分享的规则，或[用一个 JSON 文件写自己的插件](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/plugins.md)。插件只提供规则和资料。批准和文件操作都由 MediaAgent 处理。
+
 ## 安装与连接
 
 **已有 v0.3.3 或更早的部署？** 请保留原来的状态目录。本版需要新的空状态目录，原任务和撤回记录仍需用原版本查看。[已有部署怎么试用](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.md#已有部署怎么试用)

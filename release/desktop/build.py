@@ -23,6 +23,7 @@ def freeze(work, icon):
         "--copy-metadata", "pystray", "--copy-metadata", "Pillow",
         "--distpath", work, "--specpath", work, "--workpath", work / "build",
         "--add-data", f"{ROOT / 'src/mediaagent/interfaces/web/static'}:mediaagent/interfaces/web/static",
+        "--add-data", f"{ROOT / 'src/mediaagent/integrations/plugins'}:mediaagent/integrations/plugins",
         "--add-data", f"{ROOT / 'LICENSE'}:.", "--add-data", f"{ROOT / 'NOTICE'}:.",
         "--hidden-import", "uvicorn.loops.asyncio", "--hidden-import", "uvicorn.protocols.http.h11_impl",
         "--hidden-import", "uvicorn.lifespan.on", "--hidden-import", "anyio._backends._asyncio",

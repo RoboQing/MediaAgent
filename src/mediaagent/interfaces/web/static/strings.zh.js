@@ -6,6 +6,18 @@ export const healthMessages = settingsCatalog.healthMessages;
 export const strings = {
   tmmBusy: settingsCatalog.jobExplanations.tmm_busy[0] + settingsCatalog.jobExplanations.tmm_busy[2],
   languageNames: { auto: '跟随浏览器', zh: '中文', en: '英文' },
+  plugins: {
+    title: '插件', hint: '只读取 JSON 清单中的规则，不运行本机代码。安装或更新后需单独启用。',
+    catalog: '资源目录', ignore: '忽略规则', bundled: '预装', custom: '自行安装',
+    enabled: '已启用', disabled: '已停用', enable: '启用', disable: '停用', remove: '移除插件',
+    replace: name => `切换到此插件，停用「${name}」`,
+    catalogHelp: '使用已配置的授权资源服务搜索并查看详情。同一时间只能启用一个资源目录。',
+    configure: '设置资源服务', ignoreHelp: '新方案会跳过符合以下规则的文件。个人规则优先，源文件保留。',
+    add: '添加或更新插件', file: '选择 JSON 文件', input: '插件清单（JSON）',
+    preview: '预览插件', manifest: '清单和校验值', install: '确认安装', update: '确认更新',
+    unchanged: '已经安装了相同的插件。', invalid: '请提供有效的 JSON 对象。', tooLarge: '插件清单不能超过 16 KiB。',
+    installed: name => `已保存「${name}」，当前未启用。`,
+  },
   metadataEditor: {
     modes: { tmm: 'tinyMediaManager（TMM）', builtin: '内置 TMDB', off: '不刮削' },
     hint: '内置刮削会按媒体库语言从 TMDB 获取资料和海报。TMM 使用已配置的外部服务。关闭后不再自动刮削。',
@@ -155,7 +167,8 @@ export const strings = {
     add: "添加忽略规则", remove: "移除规则", condition: "匹配条件", value: "匹配文字",
     suffix: "文件名末尾", folder: "文件夹名称", anySource: "所有下载源",
     source: "试用下载源", preview: "试用规则", noSource: "添加下载源后可试用规则。",
-    none: "所有忽略规则均已关闭",
+    none: "个人忽略规则均已关闭",
+    pluginOrder: "试用和整理时先检查个人规则，再检查已启用的插件规则。",
     summary: (matched, total) => `共 ${total} 个视频，命中 ${matched} 个`,
   },
   firstRule: "有单独设置的规则。多条规则同时匹配时，按第一条处理。",
@@ -1302,7 +1315,7 @@ export const descriptions = {
   storage: ['clapperboard', '媒体库位置与命名规则'], automation: ['zap', '下载完成后的整理与审批方式'],
   downloader: ['download', '下载器连接与下载目录'], media: ['tv', '媒体服务器通知、刮削与影片资料来源'],
   models: ['bot', '模型配置与花费统计'], account: ['shield-check', '登录密码与访问控制'],
-  system: ['server', '上传、外部编程助手与运行信息'],
+  system: ['server', '插件、上传、外部编程助手与运行信息'],
 };
 
 export const approvalNames = { manual: '人工审阅', auto: '自动整理', dry_run: '只看效果' };

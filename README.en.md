@@ -42,6 +42,10 @@ MediaAgent starts with filenames and checks titles and episodes against TMDB. Wh
 
 **Files already on your computer?** Open **Downloads → Choose files from a source folder**. Select your source, click **Scan files** and choose videos, then subtitles in the same folder. Use **Preview only** to check destinations or **Create review task** to approve them before organizing.
 
+## Skip extras or connect your own catalog
+
+Enable **Behind the Scenes** under **Settings → System → Plugins** to skip matching folders in new jobs. You can also import shared rules or [write a plugin in one JSON file](https://github.com/RoboQing/MediaAgent/blob/main/docs/guides/plugins.en.md). Plugins supply rules and information. MediaAgent handles approvals and file operations.
+
 ## Install and connect
 
 **Coming from v0.3.3 or earlier?** Keep your existing state directory intact. Start this version with a new, empty state directory and use the old version for earlier jobs and rollback records. [Try this version alongside your current setup](https://github.com/RoboQing/MediaAgent/blob/main/docs/getting-started/deploy.en.md#existing-installations)

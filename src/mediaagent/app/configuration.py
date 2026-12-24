@@ -360,7 +360,13 @@ class ConfigurationService:
             add("health", {"complete": health["complete"], "findings": findings})
             if page != "overview":
                 shown = self.settings_show(field)
+                if page == "system" and (not field or field.startswith("plugins.")):
+                    add("plugins", {"catalog_enabled": self.config.catalog_plugin is not None,
+                                    "active_filters": len(self.config.enabled_filters),
+                                    "installed": len(self.config.plugins.installed)})
                 for key, row in shown["settings"].items():
+                    if key.startswith("plugins."):
+                        continue
                     if not field and setting_page(key) != page:
                         continue
                     if not field and row.get("value") is None and row.get("status", "missing") == "missing":

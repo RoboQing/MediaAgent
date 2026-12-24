@@ -17,6 +17,7 @@ from xml.etree.ElementTree import ParseError
 from ..i18n import cli_language, language, msg, settings_catalog, use_language
 from ..domain import VIDEO, JobStatus, TaskPolicy
 from ..errors import AgentError, PlanImpact
+from ..app.plugins import read_plugin
 from ..app.explanations import HEALTH_MESSAGES, HOST_ACCESS, PROBLEMS, TASK_MESSAGES, explain, field_location, file_title, status_text
 from ..app.configuration import REVIEW, parse_authority
 from ..app.secrets import private_reference
@@ -224,7 +225,7 @@ PLAN_COMMANDS = {"apply": "apply_plan", "validate": "validate_plan", "show": "ge
 def command_path(args):
     if args.command == "storage" and args.storage_command:
         return "storage " + args.storage_command
-    nested = {"library": "library_command", "goals": "goal_command", "jobs": "job_command", "config": "config_command",
+    nested = {"plugins": "plugin_command", "library": "library_command", "goals": "goal_command", "jobs": "job_command", "config": "config_command",
               "services": "services_command", "credentials": "credentials_command", "sessions": "session_command", "models": "models_command"}.get(args.command)
     return f"{args.command} {getattr(args, nested)}" if nested else args.command
 
@@ -232,6 +233,18 @@ def command_path(args):
 def capability_call(args):
     """Translate a parsed subcommand into a capability name and its arguments."""
     command = command_path(args)
+    if command == "plugins list":
+        return "list_plugins", {}
+    if command == "plugins preview":
+        return "preview_plugin", {"manifest": read_plugin(args.manifest)}
+    if args.command == "plugins":
+        payload = {"action": args.plugin_command, "expected_revision": args.revision}
+        if args.plugin_command in ("install", "update"):
+            manifest = read_plugin(args.manifest)
+            payload.update(plugin_id=manifest.get("id"), manifest=manifest, expected_digest=args.digest)
+        else:
+            payload["plugin_id"] = args.plugin_id
+        return "change_plugin", payload
     if command == "overview":
         return "work_summary", {}
     if command == "health":
@@ -709,6 +722,17 @@ def build_parser(parser_type=ArgumentParser):
     discard = commands.add_parser("discard-upload")
     discard.add_argument("path")
     discard.add_argument("identity")
+    plugins = commands.add_parser("plugins").add_subparsers(dest="plugin_command", required=True)
+    plugins.add_parser("list")
+    plugins.add_parser("preview").add_argument("manifest")
+    for action in ("install", "update", "enable", "disable", "remove"):
+        plugin = plugins.add_parser(action)
+        if action in ("install", "update"):
+            plugin.add_argument("manifest")
+            plugin.add_argument("--digest", required=True)
+        else:
+            plugin.add_argument("plugin_id")
+        plugin.add_argument("--revision", required=True)
     options = commands.add_parser("placement-options")
     options.add_argument("--root")
     options.add_argument("--path")

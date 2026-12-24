@@ -84,6 +84,20 @@ def bundle(compose_yaml, tag, output=Path(".")):
     return filename
 
 
+def bundle_plugins(output=Path(".")):
+    """Attach each reviewed manifest byte-for-byte, independently of the host version."""
+    source = Path(__file__).resolve().parents[1] / "src/mediaagent/integrations/plugins"
+    for kind in ("catalog", "bonus"):
+        raw = (source / f"{kind}.json").read_bytes()
+        plugin = json.loads(raw)
+        key, version = plugin["id"], plugin["version"]
+        if key != f"mediaagent.{kind}" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            raise SystemExit(f"Unexpected bundled plugin {kind}")
+        file = output / f"MediaAgent-plugin-{key}-{version}.json"
+        file.write_bytes(raw)
+        file.with_suffix(".json.sha256").write_text(hashlib.sha256(raw).hexdigest() + "  " + file.name + "\n")
+
+
 def check_version(tag, version):
     if tag != f"v{version}" or not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise SystemExit("Expected vMAJOR.MINOR.PATCH matching project.version")
@@ -161,6 +175,7 @@ def main():
     repo = os.environ["GITHUB_REPOSITORY"]
     version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
     check_version(tag, version)
+    bundle_plugins()
     image = "ghcr.io/" + repo.lower()
     compose = yaml.safe_load(Path("compose.yaml").read_text())
     refs = {name: pin_external(spec["image"]) for name, spec in compose["services"].items() if "build" not in spec}

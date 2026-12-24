@@ -16,6 +16,7 @@ from .libraries import library_layout, requires_legacy_routing, routing_rules
 from .preferences import (DEFAULT_TEMPLATES, default_ignore_rules, validate_categories, validate_corrections,
                           validate_ignore_rules, validate_template)
 from .web_hosts import parse_authority
+from .plugins import Plugins, digest as plugin_digest
 from .document import Document
 from .catalog import PERMISSIONS, VALIDATION_MESSAGES, display, key_parts, lookup, validate_catalog, validate_types, entries
 from .catalog import MODEL_DEFAULTS, MODEL_PRESETS, MODEL_URLS, SETTINGS_CATALOG, backend_selection
@@ -471,6 +472,9 @@ class Config:
             raise SettingError("configuration", "ui.language", msg("invalid_language"))
         self.ui_language = ui.get("language", "auto")
         preferences = data.get("preferences", {})
+        self.plugins = Plugins(data.get("plugins", {}))
+        self.catalog_plugin = self.plugins.packages.get(self.plugins.catalog)
+        self.enabled_filters = [self.plugins.packages[key] for key in self.plugins.filters]
         self.ignore_rules = validate_ignore_rules(preferences.get("ignore", default_ignore_rules()), self.roots)
         self.corrections = validate_corrections(preferences.get("corrections", []), self.roots)
         self.naming = {kind: validate_template(kind, preferences.get(kind, default))
@@ -515,6 +519,8 @@ class Config:
                     self.data.get("qbittorrent", {}), self.data.get("automation", {}),
                     self.data.get("intelligence", {}).get("routing", {}),
                     self.data.get("intelligence", {}).get("reviewer"), self.data.get("destinations", [])]
+        if self.data.get("resource_source"):
+            snapshot.append({"catalog": plugin_digest(self.catalog_plugin)})
         if self.metadata_mode != "tmm":
             snapshot.append(self.metadata_mode)
         if "libraries" in data.get("library", {}):

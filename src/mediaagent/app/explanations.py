@@ -21,13 +21,19 @@ SETTINGS_PAGES = CatalogSection("settingsPages")
 HOST_ACCESS = CatalogSection("hostAccess")
 
 
+def _filter_source(rule, reason):
+    if plugin := rule.get("plugin"):
+        return msg("plugin_ignore_reason", name=plugin["name"], reason=reason)
+    return reason
+
+
 def ignore_rule_text(rule):
     """Render the evidence saved with this file, irrespective of today's rules."""
     labels = SETTINGS_CATALOG["ignoreRules"]
     if not rule:
         return labels["keep"]
     template = labels.get(rule.get("kind"), labels["other"])
-    return template.format(matched=rule.get("matched", ""))
+    return _filter_source(rule, template.format(matched=rule.get("matched", "")))
 
 
 def web_change_note(key, row, writable, data):
@@ -301,7 +307,8 @@ def correction_text(correction):
     if reason in {"correction_ambiguous", "correction_cache_conflict"}:
         return text + " " + msg(reason, other=work(correction["other"]))
     if reason == "correction_ignore_conflict":
-        return text + " " + msg(reason, matched=correction["ignored"]["matched"])
+        ignored = correction["ignored"]
+        return text + " " + _filter_source(ignored, msg(reason, matched=ignored["matched"]))
     if reason:
         return text + " " + msg(reason)
     if correction.get("risks"):

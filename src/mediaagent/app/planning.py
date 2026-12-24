@@ -216,13 +216,14 @@ class PlanningService:
             records[i] = row
         return selected
 
-    def _apply_ignore_rule(self, row):
-        # A batch with no feature retains its tentative matches for manual review.
-        rule = (row.skip_evidence or {}).get("rule") or match_ignore(self.config.ignore_rules, row.source.root, row.source.path)
-        if rule:
-            return replace(row, origin="rule", skip_reason="packaged_extra", skip_evidence={"rule": rule},
-                           review_reason=None, review_detail=None)
-        return row
+    def _ignore_rule(self, row):
+        return match_ignore(self.config.ignore_rules, row.source.root, row.source.path,
+                            filters=self.config.enabled_filters)
+
+    @staticmethod
+    def _apply_ignore_rule(row, rule):
+        return replace(row, origin="rule", skip_reason="packaged_extra", skip_evidence={"rule": rule},
+                       review_reason=None, review_detail=None)
 
     def _verify_correction(self, tmdb, mapping):
         """Preview and planning verify the file's own episodes with the same provider checks."""
@@ -250,7 +251,7 @@ class PlanningService:
         row = replace(row, origin="correction", rule_hint=hint)
         if len(matches) > 1:
             evidence.update(reason="correction_ambiguous", other=matches[1][0])
-        elif ignored := match_ignore(self.config.ignore_rules, row.source.root, row.source.path):
+        elif ignored := self._ignore_rule(row):
             evidence.update(reason="correction_ignore_conflict", ignored=ignored)
         elif confirmed and media_identity(confirmed.record()) != mapping:
             evidence.update(reason="correction_cache_conflict", other=confirmed.record())
@@ -284,8 +285,9 @@ class PlanningService:
             return self._apply_correction(row, tmdb, matches, confirmed)
         if confirmed:
             return replace(row, identity=confirmed, origin="inherited", review="confirmed")
-        row = self._apply_ignore_rule(row)
-        if row.skip_reason or goal != "organize_and_scrape":
+        if rule := self._ignore_rule(row):
+            return self._apply_ignore_rule(row, rule)
+        if goal != "organize_and_scrape":
             return row
         parsed = parse(Path(row.source.path).stem)
         try:
@@ -473,9 +475,11 @@ class PlanningService:
             videos = [i for i in videos if i not in placed]
             for i in videos:
                 row = records[i]
-                if not job.plan_id and not (row.identity or row.skip_reason or row.review or row.review_reason
-                                            or row.origin == "correction"):
-                    records[i] = self._apply_ignore_rule(row)
+                # Partial review can restore a tentative match, but never apply a newly enabled rule.
+                rule = (row.skip_evidence or {}).get("rule")
+                if rule and not job.plan_id and not (row.identity or row.skip_reason or row.review or row.review_reason
+                                                     or row.origin == "correction"):
+                    records[i] = self._apply_ignore_rule(row, rule)
         else:
             with recognition_request():
                 batch, unresolved = self._identify(refs, records, videos, pairs, tmdb, task_id,

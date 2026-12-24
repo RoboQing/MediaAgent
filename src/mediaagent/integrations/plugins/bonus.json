@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "id": "mediaagent.bonus",
+  "name": "Behind the Scenes",
+  "version": "1.0.0",
+  "kind": "ignore",
+  "contributes": {
+    "rules": [{"kind": "folder", "value": "Behind the Scenes"}]
+  }
+}

@@ -27,7 +27,7 @@ from ..integrations.downloaders import (
     session_secrets, torrent_digest,
 )
 from ..integrations.http import contains_secret
-from ..integrations.resources import resource_object
+from ..integrations.resources import catalog_settings, check_resource_id, resource_object
 from ..paths.directories import open_directory
 from ..paths.topology import absolute
 from ..paths.validation import source_relative
@@ -86,11 +86,11 @@ class DownloadService:
                 for entry in items[:limit]]
 
     def _resources(self):
-        return self.integrations.resources(self.settings("resource_source"))
+        settings = catalog_settings(self.settings("resource_source"), self.config.catalog_plugin)
+        return self.integrations.resources(settings)
 
     def _candidate(self, resource_id, policy):
-        if not isinstance(resource_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", resource_id):
-            raise AgentError("invalid_arguments", msg("app_resource_id"))
+        check_resource_id(resource_id)
         candidate = resource_object(self._resources().item(resource_id))
         magnet = candidate.get("magnet", "")
         size, quality = candidate.get("size"), candidate.get("quality")

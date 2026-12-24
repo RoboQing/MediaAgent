@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "mediaagent.catalog",
+  "name": "MediaAgent Catalog",
+  "version": "1.0.0",
+  "kind": "catalog",
+  "contributes": {
+    "search": {"path": "/search", "query": "q", "limit": "limit", "items": "items"},
+    "item": {"path": "/items/{id}"},
+    "fields": {"id": "id", "title": "title", "size": "size", "quality": "quality", "magnet": "magnet"}
+  }
+}

@@ -492,6 +492,9 @@ class TaskService:
                 text = ignore_rule_text(rule)
             elif state == "unrecognized" and not changed and (row.skip_evidence or {}).get("rule"):
                 text = msg("only_extras")
+                if plugin := row.skip_evidence["rule"].get("plugin"):
+                    rule = row.skip_evidence["rule"]
+                    text += " " + msg("plugin_ignore_review", name=plugin["name"], matched=rule["matched"])
             correction = None if changed else corrections.get(key) or (row.rule_hint or {}).get("correction")
             classification = None if changed else classifications.get(key)
             if correction and (state in {"approval", "planned", "preview", "placed"}

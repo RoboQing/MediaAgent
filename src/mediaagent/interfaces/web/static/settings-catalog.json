@@ -160,6 +160,9 @@
     "output": "输出单价",
     "cache_read": "缓存读取单价",
     "cache_write": "缓存写入单价",
+    "plugins.installed": "已安装的插件",
+    "plugins.catalog": "启用的资源目录",
+    "plugins.filters": "已启用的忽略规则插件",
     "preferences.categories": "媒体库分类规则",
     "preferences.movie": "电影文件名",
     "preferences.tv": "剧集文件名",
@@ -255,6 +258,7 @@
       "permissions.refresh_plex"
     ],
     "system": [
+      "plugins",
       "ui.language",
       "uploads",
       "goals",

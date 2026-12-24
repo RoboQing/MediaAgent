@@ -145,9 +145,19 @@ The storage form can repair several sources, the library and mount markers toget
 |---|---|
 | Source ID or `library` | Marker filename under the root. A missing file indicates offline storage |
 
+## `[plugins]`
+
+Use **Settings → System → Plugins** to preview and install a manifest. Enable it separately. Updating an active plugin disables it and retains the previous contents in settings history.
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `installed` | `[]` | Complete custom manifests, up to 24. The application supplies bundled plugins. |
+| `catalog` | `"mediaagent.catalog"` | Choose a single authorized catalog plugin or set `"off"`. An administrator configures the endpoint and credentials separately. |
+| `filters` | `[]` | Enabled ignore plugins in order. Personal rules run first, followed by the first matching plugin. |
+
 ## `[preferences]`
 
-`ignore` lists the rules checked in order for a new plan. Defaults cover samples (`sample`), trailers (`trailer`) and extras folders (`extras`). Set it to `[]` to disable all rules. Only the first match is recorded for each video. Existing plans retain their file selections until you regenerate them.
+`ignore` lists the rules checked in order for a new plan. Defaults cover samples (`sample`), trailers (`trailer`) and extras folders (`extras`). Set it to `[]` to disable personal and default rules. To include every video, also disable ignore plugins under **Settings → System → Plugins**. Only the first match is recorded for each video. Existing plans retain their file selections until you regenerate them.
 
 ```toml
 [preferences]

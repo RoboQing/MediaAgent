@@ -9,7 +9,8 @@ export function preferenceDependencies(keys) {
   const sources = ['sources', 'pathspace', 'mount_markers'];
   if (keys.includes('preferences.movie') || keys.includes('preferences.tv')) return [...sources, 'library', categoriesKey];
   if (keys.includes(categoriesKey)) return [...sources, 'library'];
-  return keys.includes(ignoreKey) || keys.includes(correctionsKey) ? sources : [];
+  if (keys.includes(ignoreKey)) return [...sources, 'plugins.filters', 'plugins.installed'];
+  return keys.includes(correctionsKey) ? sources : [];
 }
 
 export function matchesPage(page, key) {

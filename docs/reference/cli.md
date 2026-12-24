@@ -607,6 +607,73 @@ Compose 部署请在容器内运行 CLI，例如 `docker compose exec mediaagent
 | `files` | 位置参数 | 是 |  |  |
 | `--mappings` | 选项 | 否 |  |  |
 
+### `mediaagent plugins`
+
+查看、试用和管理插件。
+
+子命令：`disable`、`enable`、`install`、`list`、`preview`、`remove`、`update`。
+
+#### `mediaagent plugins disable`
+
+按标识停用插件，保留已安装的内容。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `plugin_id` | 位置参数 | 是 |  |  |
+| `--revision` | 选项 | 是 |  |  |
+
+#### `mediaagent plugins enable`
+
+按标识启用插件。启用新的资源目录会替换当前目录。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `plugin_id` | 位置参数 | 是 |  |  |
+| `--revision` | 选项 | 是 |  |  |
+
+#### `mediaagent plugins install`
+
+使用预览的摘要和设置版本安装插件。安装后需单独启用。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `manifest` | 位置参数 | 是 |  |  |
+| `--digest` | 选项 | 是 |  |  |
+| `--revision` | 选项 | 是 |  |  |
+
+#### `mediaagent plugins list`
+
+列出插件、启用状态及当前设置版本。
+
+无参数。
+
+#### `mediaagent plugins preview`
+
+在本地检查 JSON 插件。返回操作、内容摘要 digest 和设置版本 revision。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `manifest` | 位置参数 | 是 |  |  |
+
+#### `mediaagent plugins remove`
+
+移除自定义插件，保留已有任务。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `plugin_id` | 位置参数 | 是 |  |  |
+| `--revision` | 选项 | 是 |  |  |
+
+#### `mediaagent plugins update`
+
+核对文件并更新插件，更新后需重新启用。
+
+| 参数 | 形式 | 必填 | 取值 | 默认值 |
+| --- | --- | --- | --- | --- |
+| `manifest` | 位置参数 | 是 |  |  |
+| `--digest` | 选项 | 是 |  |  |
+| `--revision` | 选项 | 是 |  |  |
+
 ### `mediaagent preview-subtitles`
 
 核对字幕整理方案的目标状态并返回确认摘要。
